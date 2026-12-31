@@ -86,7 +86,12 @@ type
     procedure TestReadOnlyPathsReachOpenHandlesAndForks;
     procedure TestWholeFileWritesHoldExactlyTheirBytes;
     procedure TestHandleWritesStillGrowByDoubling;
-    procedure TestWholeFileWriteRefusedByQuotaAllocatesNothing;
+    procedure TestWriteRefusedByQuotaChangesNothing;
+    procedure TestRefusedStoreMakesNoDirectory;
+    procedure TestCopyOntoAnOpenFileIsRefused;
+    procedure TestFileMadeShorterGivesItsBufferBack;
+    procedure TestNamesHaveALongestLength;
+    procedure TestPathsHaveALongestLength;
     procedure TestNamesDifferingInNonASCIICharactersAreTwoEntries;
     procedure TestNamesDifferingInUnpairedSurrogatesAreTwoEntries;
     procedure TestNamesDifferingInCaseAreTwoEntries;
@@ -172,8 +177,14 @@ begin
     TestWholeFileWritesHoldExactlyTheirBytes);
   Test('Writes through a handle still grow by doubling',
     TestHandleWritesStillGrowByDoubling);
-  Test('A whole-file write the quota refuses allocates nothing',
-    TestWholeFileWriteRefusedByQuotaAllocatesNothing);
+  Test('A write the quota refuses changes nothing',
+    TestWriteRefusedByQuotaChangesNothing);
+  Test('A refused store makes no directory', TestRefusedStoreMakesNoDirectory);
+  Test('A copy onto an open file is refused', TestCopyOntoAnOpenFileIsRefused);
+  Test('A file made shorter gives its buffer back',
+    TestFileMadeShorterGivesItsBufferBack);
+  Test('A new name has at most 255 code units', TestNamesHaveALongestLength);
+  Test('A new path has at most 8,192 code units', TestPathsHaveALongestLength);
   Test('Names that differ only in a non-ASCII character are two entries ' +
     'whatever the system code page',
     TestNamesDifferingInNonASCIICharactersAreTwoEntries);
@@ -460,19 +471,34 @@ begin
 end;
 
 procedure TTestSandboxVirtualFileSystem.TestUnixNanosecondsConvertToDateTime;
+var
+  Milliseconds: Int64;
+  Exact: Integer;
 begin
   Expect<Boolean>(SandboxUnixNanosecondsToDateTime(0) =
     EncodeDate(1970, 1, 1)).ToBe(True);
   Expect<Double>(SandboxDateTimeToUnixMilliseconds(
     SandboxUnixNanosecondsToDateTime(0))).ToBe(0);
   { A day and a half second past the epoch, and the same before it. }
-  Expect<Double>(Round(SandboxDateTimeToUnixMilliseconds(
-    SandboxUnixNanosecondsToDateTime(86400500000000)))).ToBe(86400500);
-  Expect<Double>(Round(SandboxDateTimeToUnixMilliseconds(
-    SandboxUnixNanosecondsToDateTime(-86400500000000)))).ToBe(-86400500);
-  Expect<Double>(Round(SandboxDateTimeToUnixMilliseconds(
-    SandboxUnixNanosecondsToDateTime(1700000000123000000)))).ToBe(
-    1700000000123);
+  Expect<Double>(SandboxDateTimeToUnixMilliseconds(
+    SandboxUnixNanosecondsToDateTime(86400500000000))).ToBe(86400500);
+  Expect<Double>(SandboxDateTimeToUnixMilliseconds(
+    SandboxUnixNanosecondsToDateTime(-86400500000000))).ToBe(-86400500);
+  { A whole millisecond comes back as itself, from 1970 to 2262. }
+  Exact := 0;
+  Milliseconds := 1;
+  while Milliseconds < 9223372036854 do
+  begin
+    if SandboxDateTimeToUnixMilliseconds(SandboxUnixNanosecondsToDateTime(
+      Milliseconds * 1000000)) = Milliseconds then
+      Inc(Exact);
+    Inc(Milliseconds, 922337203);
+  end;
+  Expect<Integer>(Exact).ToBe(10001);
+  { and a microsecond before one does not }
+  Expect<Boolean>(SandboxDateTimeToUnixMilliseconds(
+    SandboxUnixNanosecondsToDateTime(1700000000122999000)) <
+    1700000000123).ToBe(True);
 end;
 
 procedure TTestSandboxVirtualFileSystem.TestDefaultQuotasAreBounded;
@@ -506,6 +532,32 @@ begin
     Expect<Boolean>(Raised).ToBe(True);
     Expect<Integer>(LimitedFs.NodeCount).ToBe(1);
     Expect<Boolean>(LimitedFs.Exists('/second')).ToBe(False);
+  finally
+    LimitedFs.Free;
+  end;
+
+  { Only a recursive call would make the missing parent, so the count has room
+    for what this one makes. }
+  LimitedFs := TSandboxVirtualFileSystem.Create(0, 2, FClock);
+  try
+    LimitedFs.MakeDirectory('/first');
+    Raised := False;
+    try
+      LimitedFs.MakeDirectory('/missing/child');
+    except
+      on E: ESandboxFsNotFound do
+        Raised := True;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
+    Raised := False;
+    try
+      LimitedFs.MakeDirectory('/missing/child', True);
+    except
+      on E: ESandboxFsQuotaExceeded do
+        Raised := True;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
+    Expect<Integer>(LimitedFs.NodeCount).ToBe(1);
   finally
     LimitedFs.Free;
   end;
@@ -995,32 +1047,214 @@ begin
   Expect<Int64>(FFs.UsedBytes).ToBe(167);
 end;
 
-procedure TTestSandboxVirtualFileSystem.TestWholeFileWriteRefusedByQuotaAllocatesNothing;
+procedure TTestSandboxVirtualFileSystem.TestWriteRefusedByQuotaChangesNothing;
 var
   LimitedFs: TSandboxVirtualFileSystem;
-  Raised: Boolean;
-begin
-  LimitedFs := TSandboxVirtualFileSystem.Create(100, FClock);
-  try
-    LimitedFs.WriteAllBytes('/file.bin', FilledBytes(50));
+
+  procedure ExpectRefused(const APath: string; const AAppend: Boolean);
+  var
+    Raised: Boolean;
+  begin
     Raised := False;
     try
-      LimitedFs.WriteAllBytes('/file.bin', FilledBytes(1000));
+      if AAppend then
+        LimitedFs.AppendAllText(APath, StringOfChar('x', 1000))
+      else
+        LimitedFs.WriteAllBytes(APath, FilledBytes(1000));
     except
       on E: ESandboxFsQuotaExceeded do
         Raised := True;
     end;
     Expect<Boolean>(Raised).ToBe(True);
-    Expect<Boolean>(LimitedFs.SnapshotAllocatedBytes('/file.bin') <
-      1000).ToBe(True);
-    Expect<Int64>(LimitedFs.UsedBytes).ToBe(0);
+  end;
 
-    LimitedFs.WriteAllBytes('/file.bin', FilledBytes(100));
-    Expect<Int64>(LimitedFs.SnapshotAllocatedBytes('/file.bin')).ToBe(100);
+begin
+  LimitedFs := TSandboxVirtualFileSystem.Create(100, FClock);
+  try
+    LimitedFs.WriteAllText('/file.txt', StringOfChar('a', 50));
+    ExpectRefused('/file.txt', False);
+    ExpectRefused('/file.txt', True);
+    Expect<string>(LimitedFs.ReadAllText('/file.txt')).ToBe(
+      StringOfChar('a', 50));
+    Expect<Int64>(LimitedFs.SnapshotAllocatedBytes('/file.txt')).ToBe(50);
+    Expect<Int64>(LimitedFs.UsedBytes).ToBe(50);
+
+    ExpectRefused('/new.bin', False);
+    ExpectRefused('/new.bin', True);
+    Expect<Boolean>(LimitedFs.Exists('/new.bin')).ToBe(False);
+    Expect<Integer>(LimitedFs.NodeCount).ToBe(1);
+
+    { The new content counts instead of the old, not beside it. }
+    LimitedFs.WriteAllBytes('/file.txt', FilledBytes(100));
+    Expect<Int64>(LimitedFs.SnapshotAllocatedBytes('/file.txt')).ToBe(100);
     Expect<Int64>(LimitedFs.UsedBytes).ToBe(100);
   finally
     LimitedFs.Free;
   end;
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestRefusedStoreMakesNoDirectory;
+var
+  LimitedFs: TSandboxVirtualFileSystem;
+
+  procedure ExpectRefused(const APath: string; const ALength: Integer;
+    const AError: string);
+  var
+    Raised: string;
+  begin
+    Raised := '';
+    try
+      LimitedFs.StoreAllBytes(APath, FilledBytes(ALength));
+    except
+      on E: ESandboxFsError do
+        Raised := E.ClassName;
+    end;
+    Expect<string>(Raised).ToBe(AError);
+    Expect<Integer>(LimitedFs.NodeCount).ToBe(1);
+  end;
+
+begin
+  LimitedFs := TSandboxVirtualFileSystem.Create(100, 3, FClock);
+  try
+    { A read-only path below a new directory does not get in the way of the
+      quota's error. }
+    LimitedFs.AddReadOnlyPath('/new/config.json');
+    LimitedFs.StoreAllBytes('/file.bin', FilledBytes(50));
+    ExpectRefused('/new/big.bin', 51, 'ESandboxFsQuotaExceeded');
+    ExpectRefused('/new/deep/small.bin', 1, 'ESandboxFsQuotaExceeded');
+    ExpectRefused('/new/config.json', 1, 'ESandboxFsReadOnly');
+    ExpectRefused('/new/' + StringOfChar('n', 256), 1,
+      'ESandboxFsNameTooLong');
+    ExpectRefused('/file.bin/below/small.bin', 1, 'ESandboxFsNotADirectory');
+    LimitedFs.StoreAllBytes('/new/fits.bin', FilledBytes(50));
+    Expect<Integer>(Length(LimitedFs.ReadAllBytes('/new/fits.bin'))).ToBe(50);
+  finally
+    LimitedFs.Free;
+  end;
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestCopyOntoAnOpenFileIsRefused;
+var
+  AccessedAt: TDateTime;
+  Handle: TSandboxFsFile;
+begin
+  FFs.WriteAllText('/source.txt', 'source');
+  FFs.WriteAllText('/open.txt', 'open');
+  AccessedAt := FFs.Stat('/source.txt').AccessedAt;
+  FClock.Value := FClock.Value + 1;
+  Handle := FFs.Open('/open.txt', omRead);
+  try
+    Expect<string>(ProbeError(ProbeCopy, '/source.txt', '/open.txt')).ToBe(
+      'ESandboxFsBusy: /open.txt: resource busy (open handle)');
+  finally
+    Handle.Free;
+  end;
+  { It is refused before the copy is made, which reads the source. }
+  Expect<Boolean>(FFs.Stat('/source.txt').AccessedAt = AccessedAt).ToBe(True);
+  Expect<string>(FFs.ReadAllText('/open.txt')).ToBe('open');
+  Expect<Int64>(FFs.UsedBytes).ToBe(10);
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestFileMadeShorterGivesItsBufferBack;
+var
+  Handle: TSandboxFsFile;
+begin
+  FFs.WriteAllBytes('/opened.bin', FilledBytes(1000));
+  FFs.Open('/opened.bin', omWrite).Free;
+  Expect<Int64>(FFs.SnapshotAllocatedBytes('/opened.bin')).ToBe(0);
+
+  FFs.WriteAllBytes('/cut.bin', FilledBytes(1000));
+  Handle := FFs.Open('/cut.bin', omReadWrite);
+  try
+    Handle.Truncate(501);
+    Expect<Boolean>(FFs.SnapshotAllocatedBytes('/cut.bin') <= 2 * 501).ToBe(
+      True);
+    Handle.Truncate(500);
+    Expect<Int64>(FFs.SnapshotAllocatedBytes('/cut.bin')).ToBe(500);
+    Expect<Integer>(FFs.ReadAllBytes('/cut.bin')[499]).ToBe(
+      FilledBytes(1000)[499]);
+    Handle.Truncate(0);
+    Expect<Int64>(FFs.SnapshotAllocatedBytes('/cut.bin')).ToBe(0);
+    { What was cut off does not come back. }
+    Handle.Truncate(3);
+    Expect<Integer>(FFs.ReadAllBytes('/cut.bin')[2]).ToBe(0);
+  finally
+    Handle.Free;
+  end;
+  Expect<Int64>(FFs.UsedBytes).ToBe(3);
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestNamesHaveALongestLength;
+const
+  TOO_LONG = 'ESandboxFsNameTooLong: ' +
+    'nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn...: name too long: ' +
+    '256 UTF-16 code units, at most 255 are allowed';
+var
+  Longest, TooLong: string;
+begin
+  Longest := '/' + StringOfChar('n', 255);
+  TooLong := '/' + StringOfChar('n', 256);
+  FFs.MakeDirectory(Longest);
+  FFs.WriteAllText(Longest + Longest, 'x');
+  Expect<string>(FFs.ReadAllText(Longest + Longest)).ToBe('x');
+  FFs.WriteAllText('/file.txt', 'x');
+
+  Expect<string>(ProbeError(ProbeWriteAllBytes, TooLong, '')).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeTouch, TooLong, '')).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeMakeDirectory, TooLong, '')).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeMove, '/file.txt', TooLong)).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeCopy, '/file.txt', TooLong)).ToBe(TOO_LONG);
+  { No directory of a path is made when a name in it is too long. }
+  Expect<string>(ProbeError(ProbeMakeDirectoryRecursive,
+    '/a/b' + TooLong, '')).ToBe(
+    TOO_LONG);
+  Expect<Boolean>(FFs.Exists('/a')).ToBe(False);
+  Expect<Boolean>(FFs.Exists(TooLong)).ToBe(False);
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestPathsHaveALongestLength;
+const
+  TOO_LONG = 'ESandboxFsNameTooLong: ' +
+    '/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn...: path too long: ' +
+    '8193 UTF-16 code units, at most 8192 are allowed';
+var
+  Deep: string;
+  Index, Nodes: Integer;
+begin
+  { 31 directories, whose path has 7,936 code units }
+  Deep := '';
+  for Index := 1 to 31 do
+    Deep := Deep + '/' + StringOfChar('n', 255);
+  FFs.MakeDirectory(Deep, True);
+  FFs.WriteAllText(Deep + '/' + StringOfChar('n', 255), 'x');
+  FFs.DeletePath(Deep + '/' + StringOfChar('n', 255));
+  FFs.MakeDirectory(Deep + '/' + StringOfChar('n', 200));
+  FFs.WriteAllText('/file.txt', 'x');
+  FFs.MakeDirectory('/dir');
+  FFs.WriteAllText('/dir/' + StringOfChar('f', 50), 'x');
+  Deep := Deep + '/' + StringOfChar('n', 200) + '/';
+  Nodes := FFs.NodeCount;
+
+  { 8,138 code units so far, the last separator included }
+  Expect<string>(ProbeError(ProbeWriteAllBytes, Deep + StringOfChar('a', 55),
+    '')).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeTouch, Deep + StringOfChar('a', 55),
+    '')).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeMakeDirectory, Deep + StringOfChar('a', 55),
+    '')).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeMakeDirectoryRecursive,
+    Deep + 'a/' + StringOfChar('a', 53), '')).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeMove, '/file.txt',
+    Deep + StringOfChar('a', 55))).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeCopy, '/file.txt',
+    Deep + StringOfChar('a', 55))).ToBe(TOO_LONG);
+  { A directory's longest path below it counts too. }
+  Expect<string>(ProbeError(ProbeMove, '/dir', Deep + 'aaaa')).ToBe(TOO_LONG);
+  Expect<Integer>(FFs.NodeCount).ToBe(Nodes);
+
+  FFs.MovePath('/dir', Deep + 'aaa');
+  Expect<Boolean>(FFs.IsFile(Deep + 'aaa/' + StringOfChar('f', 50))).ToBe(
+    True);
 end;
 
 { AFirst and ASecond, two names in ADirectory, hold their own contents, list
@@ -1102,10 +1336,12 @@ begin
         HIGH_SURROGATE_SECOND + '.txt');
       ExpectTwoEntries(Directory + '/low', LOW_SURROGATE_FIRST + '.txt',
         LOW_SURROGATE_SECOND + '.txt');
-      { UTF-8 has U+FFFD where a lone surrogate was; an ASCII or Latin code
-        page drops the surrogate }
+      { converted, a lone surrogate would be U+FFFD in UTF-8 and `?` in an
+        ASCII or Latin code page, or nothing where a conversion drops it }
       ExpectTwoEntries(Directory + '/replaced', HIGH_SURROGATE_FIRST + '.txt',
         REPLACEMENT_CHARACTER + '.txt');
+      ExpectTwoEntries(Directory + '/question', HIGH_SURROGATE_FIRST + '.txt',
+        '?.txt');
       ExpectTwoEntries(Directory + '/dropped', HIGH_SURROGATE_FIRST + '.txt',
         '.txt');
     end;

@@ -145,6 +145,12 @@ end;
 function PartsArray(var Refused: Boolean; const P: TIntlFormatPartArray): TValue;
 var I: Integer; V: TValue;
 begin
+  { ListFormat's list decides how many parts there are }
+  if not ReserveElements(Length(P) + 1) then
+  begin
+    Refused := True;
+    Exit(VUndefined);
+  end;
   PushRoot(MkPtr(NewArray(0, Length(P) + 1)));
   for I := 0 to High(P) do
   begin
@@ -423,8 +429,11 @@ begin
         S := CanonicalizeUnicodeLocaleId(SArg(Args, Argc, 2));
         if S = '' then Res := VNull else Res := UStr(Refused, S);
       end;
-    2: Res := MkBool(IsAvailableLocale(SArg(Args, Argc, 2)));
-    3: Res := UStr(Refused, DefaultLocale);
+    { a host's locale in place of the system's: neither the default nor available for being the system's }
+    2: Res := MkBool(IsAvailableLocale(SArg(Args, Argc, 2), LocaleOverride = ''));
+    3:
+      if LocaleOverride <> '' then Res := UStr(Refused, string(LocaleOverride))
+      else Res := UStr(Refused, DefaultLocale);
     4:
       if TryICUGetLocaleCalendars(SArg(Args, Argc, 2), A) then Res := StrArray(Refused, A)
       else Res := StrArray(Refused, nil);

@@ -11,6 +11,7 @@
 | [Tooling](docs/contributing/tooling.md) | Auto-formatting, Lefthook, editor config, platform-specific pitfalls |
 | [Benchmark Driver Temp Directories](docs/contributing/temp-directories.md) | How the benchmark drivers remove their temp directories, and how to remove a leftover safely |
 | [Memory Caps on a Shared Linux Machine](docs/contributing/memory-caps.md) | How to cap and budget heavy runs so a runaway is unlikely to reach the machine-wide OOM killer, and how to read a kernel OOM report |
+| [The C Interface's Definition](docs/contributing/library-interface.md) | How libgoccia's C interface is defined, generated, changed and numbered |
 | [CLI Conventions](docs/contributing/cli-conventions.md) | Stdin and no-argument rules, exit codes, stdout/stderr discipline, help output |
 
 ## Documentation
@@ -29,7 +30,7 @@ When your change affects behavior visible to users or contributors, update the r
 
 **Documentation standards:**
 
-- **Executive summary** — Every `docs/` file except ADR files must include a `## Executive Summary` heading with 3–6 bulleted key points, placed after the title and subtitle. Root-level files (README, CONTRIBUTING, AGENTS) are navigation entry points and are exempt. An italic subtitle alone does not satisfy this requirement.
+- **Executive summary** — Every `docs/` file except ADRs and spikes must include a `## Executive Summary` heading with 3–6 bulleted key points, placed after the title and subtitle. Root-level files (README, CONTRIBUTING, AGENTS) are navigation entry points and are exempt. An italic subtitle alone does not satisfy this requirement.
 - **No duplication** — Each topic has one authoritative document with the full detail. Other documents that reference it use a one-liner and link back. Do not maintain the same content in two places.
 - **No hand-typed conformance numbers** — Never type a test262 pass rate, pass count, or percentage into documentation or website copy. Link the [compatibility dashboard](https://www.gocciascript.dev/compatibility) or render the figure from the generated reports; a frozen number is stale by the next main-branch run. `scripts/check-conformance-claims.ts` enforces this in the pre-commit hook and in CI (pull requests and pushes to `main`). The script's header lists what it scans: markdown anywhere, the website, `scripts/` and the workflows. A deliberate version-stamped figure needs an explicit `conformance-claim-ok: <reason>` comment, placed on the claim line or on the nearest non-blank line above it.
 - **No performance targets** — Public text (the README, `VISION.md`, `docs/`, the website, issues and release notes) reports measured performance and sets no performance target.

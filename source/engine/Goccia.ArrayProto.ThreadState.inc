@@ -8,5 +8,5 @@ ThreadStateAdd(ObjProtoToStringFn, SizeOf(ObjProtoToStringFn), 'Goccia.ArrayProt
 ThreadStateAdd(ArrayCtorV, SizeOf(ArrayCtorV), 'Goccia.ArrayProto.ArrayCtorV');
 ThreadStateAdd(ArraySpeciesFn, SizeOf(ArraySpeciesFn), 'Goccia.ArrayProto.ArraySpeciesFn');
 ThreadStateAdd(JoinStack, SizeOf(JoinStack), 'Goccia.ArrayProto.JoinStack');
-{$IFDEF GOCCIA_HIDDEN_CALL_STACK}ThreadStateAdd(FlattenNesting, SizeOf(FlattenNesting), 'Goccia.ArrayProto.FlattenNesting');{$ENDIF}
+ThreadStateAdd(JoinIndex, SizeOf(JoinIndex), 'Goccia.ArrayProto.JoinIndex');
 ThreadStateAdd(SortFn, SizeOf(SortFn), 'Goccia.ArrayProto.SortFn');

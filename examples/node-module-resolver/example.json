@@ -1,0 +1,13 @@
+{
+  "title": "Node module resolver",
+  "text": "This is a small version of Node's `require()`, in one file. With it and two stand-ins for Node's globals, React from npm renders a page to HTML. It looks for packages in `node_modules`, starting in the folder of the file and going up.",
+  "files": ["require.ts", "app.tsx", "package.json", "goccia.json"],
+  "network": "https://registry.npmjs.org/react",
+  "setup": "npm install",
+  "runs": [
+    {
+      "command": "GocciaRunner app.tsx --copy .=/ --unsafe-function-constructor",
+      "output": ["<ul class=\"receipt\"><li>Espresso: €3</li><li>Cornetto: €2</li><li>Total: €5</li></ul>"]
+    }
+  ]
+}

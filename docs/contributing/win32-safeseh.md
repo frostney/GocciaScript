@@ -43,8 +43,8 @@ the sources and pinned toolchain objects must remain available for checking.
 
 ## Reviewed registrations
 
-The manifest records the exact `-iW` version (`3.3.1+22`) and complete object
-SHA-256 values from the `3.3.1-b22` toolchain release. It covers supported
+The manifest records the exact `-iW` version (`3.3.1+24`) and complete object
+SHA-256 values from the `3.3.1-b24` toolchain release. It covers supported
 linked units that register handlers as well as the objects defining them.
 The map supplies their final addresses; it is not the completeness proof.
 
@@ -74,7 +74,7 @@ SEH handler until the manifest classifies it. An ordinary routine gets a
 implementation, and its section:
 
 ```text
-source-nonseh ../../source/app/Goccia.CLI.SandboxHost.pas <sha256> .text.n_goccia.cli.sandboxhost$_$tgocciasandboxrun_$__$$_handlerootclamp$hz1z1piekcdc
+source-nonseh ../../source/shared/Goccia.SandboxVirtualFileSystem.Test.pas <sha256> .text.n_p$sandboxvirtualfilesystemtest$_$ttestsandboxvirtualfilesystem_$__$$_handlerootclamp$hz1z1piekcdc
 ```
 
 The digest covers the routine from its header through the semicolon after its

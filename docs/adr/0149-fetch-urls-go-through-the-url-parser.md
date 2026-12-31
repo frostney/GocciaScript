@@ -4,6 +4,10 @@
 **Area:** `runtime`, `embedding`
 **Related:** [ADR 0146](0146-embedder-fetch-transport.md), [#1786](https://github.com/frostney/GocciaScript/issues/1786), [#1805](https://github.com/frostney/GocciaScript/issues/1805)
 
+**Refined by [ADR 0434](0434-one-parser-reads-every-fetch-url.md):** the client's
+second reading of the URL is gone, so what `new URL()` refuses is refused
+before the `net` checks, and what it accepts is accepted.
+
 ## Context
 
 The built-in client resolved a path-relative redirect `Location` against the

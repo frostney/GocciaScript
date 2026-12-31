@@ -11,12 +11,13 @@
   if (mode === undefined || makeTimers === undefined) return;
   // 'module-only': the opt-in of an embedding, which runs no pass that hoists module mocks
   const MODULE_ONLY = mode === 'module-only';
-  const { Date, Error, String } = G;
+  const { Date, Error, String, WeakSet } = G;
   const defineProperty = Object.defineProperty, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   const setPrototypeOf = Object.setPrototypeOf, apply = Reflect.apply;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const hasOwn = uncurryThis(Object.prototype.hasOwnProperty);
   const DatePrototypeGetTime = uncurryThis(Date.prototype.getTime);
+  const WeakSetPrototypeAdd = uncurryThis(WeakSet.prototype.add), WeakSetPrototypeHas = uncurryThis(WeakSet.prototype.has);
   // a list append that defines the index (a setter on Array.prototype must not see it)
   const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
   const isDate = (v) => { try { DatePrototypeGetTime(v); return true; } catch { return false; } };
@@ -48,6 +49,11 @@
     'primitive: await is a synchronous drain, and the virtual timer queue only moves when a test moves it, so a ' +
     'poll loop would spin without anything being able to change the condition.';
   const CONFIG = 'GocciaScript has no runtime-mutable test configuration.';
+  const AUTOMOCK = 'vi.fn and vi.spyOn are supported, but this member builds a deep automock of an object (each ' +
+    'method replaced, classes and prototype chains walked), which the shim does not implement. Replace the methods ' +
+    'a test needs with vi.fn or vi.spyOn instead.';
+  const IMPORTS_IN_FLIGHT = 'the engine keeps no list of the dynamic imports still loading that this member could ' +
+    'wait for. Await the promise import() returns instead.';
 
   const makeShim = () => {
     // the test runner's InstallTestingAPI, or goccia:test's first import, makes the library
@@ -55,52 +61,57 @@
     if (makeTesting === undefined) throw new Error('vitest needs goccia:test, which this host has not installed');
     const { describe, test, it, expect, beforeAll, beforeEach, afterEach, afterAll, onTestFinished, mock, spyOn } =
       makeTesting();
+    const { isMockFunction: isMock, spyUnless } = shared;
     // the virtual timer queue: goccia:timers speaks in epoch milliseconds; wrapping those in Date and returning `vi`
     // for chaining is this shim
     const timers = makeTimers();
 
-    // vi.fn and vi.spyOn are the registry Vitest drains in clearAllMocks, resetAllMocks and restoreAllMocks, so
-    // registration happens here rather than inside `mock` and `spyOn` themselves: those are also GocciaScript globals,
-    // and a suite that never touches `vi` should not pay for a registry it cannot drain
-    const createdMocks = [], createdSpies = [];
+    // what vi.fn and vi.spyOn register, as Vitest 4.1.10 does (@vitest/spy): every mock, spies included, for
+    // clearAllMocks and resetAllMocks, which reach it for as long as the file runs, and what each spy put aside, for
+    // the next restoreAllMocks alone. Registration happens here rather than inside `mock` and `spyOn` themselves:
+    // those are also GocciaScript globals, and a suite that never touches `vi` should not pay for a registry it cannot
+    // drain
+    const createdMocks = [], registered = new WeakSet(), displaced = [];
+    const register = (created) => { append(createdMocks, created); WeakSetPrototypeAdd(registered, created); };
+    const isRegistered = (fn) => WeakSetPrototypeHas(registered, fn);
     const registerMock = (...args) => {
       const created = apply(mock, undefined, args);
-      append(createdMocks, created);
+      register(created);
       return created;
     };
-    // the spy records the descriptor it displaced, because restoreAllMocks puts that descriptor back without touching
-    // the recorded calls. Calling mockRestore() there instead would clear them, which is what the direct member does
-    // and the bulk one does not
-    const registerSpy = (target, key, ...rest) => {
+    // a method or accessor that is a mock of vi's already stays the mock it is, as in Vitest; one of the engine's own
+    // `mock` or `spyOn`, which no bulk member reaches, gets a spy. The descriptor the spy displaced is recorded, because
+    // restoreAllMocks puts it back without touching the recorded calls. Calling mockRestore() there instead would clear
+    // them, which is what the direct member does and the bulk one does not
+    const registerSpy = (target, key, access) => {
       const previous = getOwnPropertyDescriptor(target, key);
       if (previous !== undefined) setPrototypeOf(previous, null);
-      const args = [target, key];
-      for (let i = 0; i < rest.length; i++) append(args, rest[i]);
-      const created = apply(spyOn, undefined, args);
-      append(createdSpies, { mock: created, target, key, previous });
+      const created = spyUnless(isRegistered, target, key, access);
+      if (isRegistered(created)) return created;
+      register(created);
+      append(displaced, { target, key, previous });
       return created;
     };
     // Vitest semantics: clear drops recorded calls, reset also drops the implementations added after creation, and
     // restore reverts a spy to the method it replaced while leaving bare vi.fn mocks alone
     const clearAllMocks = () => {
       for (let i = 0; i < createdMocks.length; i++) createdMocks[i].mockClear();
-      for (let i = 0; i < createdSpies.length; i++) createdSpies[i].mock.mockClear();
       return vi;
     };
     const resetAllMocks = () => {
       for (let i = 0; i < createdMocks.length; i++) createdMocks[i].mockReset();
-      for (let i = 0; i < createdSpies.length; i++) createdSpies[i].mock.mockReset();
       return vi;
     };
     // descriptor-only, and deliberately not mock.mockRestore(): the bulk member reverts the target and leaves the spy
-    // reporting the calls it recorded, so a suite can still assert on them afterwards. The spies stay registered, as
-    // they do in Vitest, so a later clearAllMocks still reaches that history
+    // reporting the calls it recorded, so a suite can still assert on them afterwards. A spy is restored once: what the
+    // file puts in the method's place after that stays
     const restoreAllMocks = () => {
-      for (let i = 0; i < createdSpies.length; i++) {
-        const { target, key, previous } = createdSpies[i];
+      for (let i = 0; i < displaced.length; i++) {
+        const { target, key, previous } = displaced[i];
         if (previous !== undefined) defineProperty(target, key, previous);
         else delete target[key];
       }
+      displaced.length = 0;
       return vi;
     };
 
@@ -177,6 +188,18 @@
       spyOn: registerSpy,
       // a TypeScript type helper: at runtime it is the identity function, and Vitest defines it that way too
       mocked: (value) => value,
+      // whether fn is a mock or a spy (vi.fn, vi.spyOn, the engine's mock and spyOn), as Vitest 4.1.10's is
+      isMockFunction: (fn) => isMock(fn),
+      // Vitest 4.1.10's: fn called with the helper's this and arguments, a thenable it returns awaited in a promise of
+      // the helper's own. Vitest's names the frame so a failure points at the helper's caller; GocciaScript's stack is
+      // left as it is
+      defineHelper: (fn) => function (...args) {
+        const result = apply(fn, this, args);
+        if (result && typeof result === 'object' && typeof result.then === 'function') return (async () => await result)();
+        return result;
+      },
+      mockObject: unsupported('mockObject', AUTOMOCK),
+      dynamicImportSettled: unsupported('dynamicImportSettled', IMPORTS_IN_FLIGHT),
 
       mock: MODULE_ONLY ? unsupported('mock', NOT_HOISTED) : hoistedDirective,
       unmock: MODULE_ONLY ? unsupported('unmock', NOT_HOISTED) : hoistedDirective,

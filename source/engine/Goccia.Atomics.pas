@@ -56,7 +56,7 @@ implementation
 
 uses
   Goccia.Builtins2, Goccia.Promise, Goccia.ThreadCleanupRegistry,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState, Goccia.TimingUtils;
 
 threadvar
   SharedBufferProto: TValue;
@@ -108,7 +108,7 @@ var D: Double;
 begin
   if V = VUndefined then begin R := 0; Exit(True); end;
   if not ToNumberV(V, D) then Exit(False);
-  if IsNaN(D) then D := 0 else D := Int(D);
+  if IsNaN(D) then D := 0 else D := WholePart(D);
   if (D < 0) or (D > 9007199254740991.0) then Exit(ThrowError('RangeError', 'Invalid index'));
   R := Trunc(D);
   Result := True;
@@ -118,7 +118,7 @@ end;
 function ToIntegerOrInf(V: TValue; var D: Double): Boolean;
 begin
   if not ToNumberV(V, D) then Exit(False);
-  if IsNaN(D) then D := 0 else if not IsInfinite(D) then D := Int(D);
+  if IsNaN(D) then D := 0 else if not IsInfinite(D) then D := WholePart(D);
   if D = 0 then D := 0;   { -0 -> +0 }
   Result := True;
 end;
@@ -573,6 +573,8 @@ begin
     AsyncCount := 0;
   end;
   Token := AsyncCount;
+  { the promise list's growth reserved before the wait is added, which nothing takes back }
+  if not EnsureElementsCapChecked(ObjOf(AsyncPromises), Token + 1) then begin PopRoots(1); Exit(False); end;
   if SharedWaitAsyncAdd(SharedBlockOf(ObjOf(Args[1])^.Aux1), ByteIdx, @CellStillHolds, @Cell, Token) = wrNotEqual then
   begin
     PopRoots(1);
@@ -635,7 +637,7 @@ begin
     { a host's cancellation before the poll's charge: a budget spent by the entry is not the limit that ended it }
     if (Interrupt <> 0) and RunAbortRequested then Exit(AbortInterrupted);
     if (Interrupt <> 0) and not PollInterrupt then Exit(False);
-    Now_ := GetTickCount64;
+    Now_ := GetTickMilliseconds;
     if Next <= Now_ then Wait := 0
     else if Next - Now_ > 1000 then Wait := 1000
     else Wait := Next - Now_;
@@ -646,7 +648,7 @@ begin
     if (Interrupt <> 0) and RunAbortRequested then Exit(AbortInterrupted);
     if (Interrupt <> 0) and not PollInterrupt then Exit(False);
     for I := 0 to High(Done) do SettleAsync(Done[I], 'ok');
-    Now_ := GetTickCount64;
+    Now_ := GetTickMilliseconds;
     for I := 0 to AsyncCount - 1 do
       if AsyncLive[I] and (AsyncDeadlines[I] <= Now_) and SharedAsyncCancel(I) then SettleAsync(I, 'timed-out');
     if Assigned(HostCheckpoint) then
@@ -685,7 +687,7 @@ begin
   Due := High(QWord);
   if AsyncPending <= 0 then Exit(False);
   Due := NextAsyncDeadline;
-  Result := SharedAsyncNotified or (Due <= GetTickCount64);
+  Result := SharedAsyncNotified or (Due <= GetTickMilliseconds);
 end;
 
 procedure PumpAsyncWaits;
@@ -695,7 +697,7 @@ begin
   DropUnreachableWaits;
   Done := SharedAsyncPoll(0, @WaitForRunEvent);
   for I := 0 to High(Done) do SettleAsync(Done[I], 'ok');
-  Now_ := GetTickCount64;
+  Now_ := GetTickMilliseconds;
   for I := 0 to AsyncCount - 1 do
     if AsyncLive[I] and (AsyncDeadlines[I] <= Now_) and SharedAsyncCancel(I) then SettleAsync(I, 'timed-out');
 end;
@@ -705,7 +707,7 @@ function Atomics_Pause(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var V: TValue;
 begin
   V := Arg(Args, Argc, 1);
-  if (V <> VUndefined) and (not IsNumber(V) or IsNaN(NumOf(V)) or IsInfinite(NumOf(V)) or (Frac(NumOf(V)) <> 0)) then
+  if (V <> VUndefined) and (not IsNumber(V) or IsNaN(NumOf(V)) or IsInfinite(NumOf(V)) or not IsWhole(NumOf(V))) then
     Exit(ThrowTypeError('Atomics.pause argument must be an integral Number'));
   ReadWriteBarrier;
   Res := VUndefined;
@@ -728,7 +730,7 @@ procedure InitAtomics;
 var Sym, C, Tag: TValue; TagKey: PStr;
 begin
   AddRoot(@SharedBufferProto); AddRoot(@AtomicsObj); AddRoot(@Scratch); AddRoot(@AsyncPromises); AddRoot(@SABCtor);
-  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor]);
+  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor, @Scratch]);
   if not RealmInit then
   begin
     { the agent's Atomics.waitAsync waiters }

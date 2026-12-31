@@ -1,8 +1,8 @@
 program GocciaREPL;
 
 { GocciaREPL: the options and config, one
-  engine for the session on a thread of its own (an engine's state is its thread's), each input run on it as a
-  Script, so its declarations and imports stay for the next one. `lwpt build repl` builds it as
+  engine for the session on a thread of its own (an engine's state is its thread's; on macOS the main thread), each
+  input run on it as a Script, so its declarations and imports stay for the next one. `lwpt build repl` builds it as
   build/GocciaREPL. }
 
 {$I Goccia.inc}
@@ -27,8 +27,9 @@ uses
   Goccia.CLI.Permissions,
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
+  Goccia.ConsoleStreams,
+  Goccia.DiagnosticPaths,
   Goccia.FileExtensions,
-  Goccia.Modules.Configuration,
   Goccia.Modules.Resolver,
   Goccia.REPL.LineEditor,
   Goccia.Terminal.Colors,
@@ -49,8 +50,9 @@ type
     FTiming: TFlagOption;
     { the build's prelude snapshot run (GOCCIA_SNAPSHOT_OUT): this file run once, no prompt }
     FSnapshotFile: string;
-    { the session, run by the REPL thread }
+    { the session, run by the REPL thread, or on macOS by the main thread }
     procedure RunSession;
+    procedure RunSessionOnMainThread;
   protected
     procedure Configure; override;
     function UsageLine: string; override;
@@ -70,9 +72,10 @@ type
 
 procedure TGocciaREPLThread.Execute;
 begin
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
+  SerializeStandardStreams;
   try
     try
-      JitTakeThread;
       FApp.RunSession;
     except
       on E: Exception do
@@ -130,6 +133,11 @@ begin
     WriteLn('Goccia REPL v' + GetVersion + ' (bytecode)');
   { each thread buffers its own output: the banner goes out before the session thread writes }
   Flush(Output);
+  if MainThreadRunsOnlyWork(FILE_THREAD_STACK) then
+  begin
+    RunSessionOnMainThread;
+    Exit;
+  end;
   Worker := TGocciaREPLThread.Create(True, FILE_THREAD_STACK);
   try
     Worker.FApp := Self;
@@ -144,9 +152,33 @@ begin
     raise ErrorClass.Create(ErrorMessage);
 end;
 
+{ what TGocciaREPLThread.Execute does, on the main thread }
+procedure TGocciaREPLApp.RunSessionOnMainThread;
+var
+  PathRoot: UnicodeString;
+begin
+  { how the main thread's own messages show paths, which the session and the clean-ups change }
+  PathRoot := StackPathRoot;
+  try
+    try
+      RunSession;
+    except
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then
+          AbortOnEngineFault(REPL_FILE_NAME, E);
+        raise;
+      end;
+    end;
+  finally
+    RunThreadvarCleanupsOrAbort(REPL_FILE_NAME);
+    SetStackPathRoot(PathRoot);
+  end;
+end;
+
 procedure TGocciaREPLApp.RunSession;
 var
-  FileConfigPath, AliasBaseDirectory, Line, SetupError: string;
+  FileConfigPath, Line, SetupError: string;
   FileConfig: TConfigEntryArray;
   Verdict: TGocciaConfigTrustVerdict;
   Capabilities: TGocciaCapabilities;
@@ -175,12 +207,7 @@ begin
   Resolver.ProviderGrant := Grant.GrantProvider;
   Resolver.ProviderAudit := Grant.AuditProvider;
   Resolver.ProviderCachedOnly := ResolveFlagOption(EngineOptions.CachedOnly, FileConfig);
-  if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-    AliasBaseDirectory := HostCurrentDirectory
-  else
-    AliasBaseDirectory := ExtractFilePath(RootConfigPath);
-  ConfigureModuleResolver(Resolver, REPL_FILE_NAME, EngineOptions.ImportMap.ValueOr(''),
-    EngineOptions.Aliases.Values, AliasBaseDirectory);
+  ConfigureResolver(Resolver, REPL_FILE_NAME);
   Source := TStringList.Create;
   Editor := TLineEditor.Create;
   Engine := TGocciaEngine.Create;
@@ -203,7 +230,7 @@ begin
     if Engine.SourceKind = gskDetect then
       Engine.SourceKind := gskScript;
     ApplyLimits(Engine, Settings);
-    Engine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, FileConfig);
+    ApplyDeterministic(Engine, EngineOptions, FileConfig);
     { an input that leaves a rejection nothing handles reports it as its error, and the session goes on }
     Engine.FailOnUnhandledRejection := True;
     if IsColorTerminal then
@@ -247,7 +274,7 @@ begin
       if RunResult.Ok then
       begin
         if RunResult.HasResult then
-          WriteLn(UTF8Encode(RunResult.ResultText));
+          WriteLn(RunResult.ResultText);
       end
       else
         WriteLn(FailureText(REPL_FILE_NAME, RunResult, Source, Engine, '', nil, True, True, IsColorTerminal,

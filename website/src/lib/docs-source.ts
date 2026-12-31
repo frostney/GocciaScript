@@ -1,4 +1,5 @@
 import { loader } from "fumadocs-core/source";
+import { plainText } from "@/lib/inline-text";
 import { docs } from "../../.source/server";
 import {
   DOCS_PARTS,
@@ -47,7 +48,7 @@ function docsPlaceTitle(page: DocsPage): string | undefined {
 export function docsPageDescription(page: DocsPage): string {
   const { entry } = docsPlace(page.path);
   return entry.path === page.path
-    ? entry.text
+    ? plainText(entry.text)
     : "A design decision of GocciaScript, with its context and its consequences.";
 }
 

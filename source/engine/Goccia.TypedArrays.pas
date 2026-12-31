@@ -40,7 +40,7 @@ implementation
 
 uses
   Math, Goccia.BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 const
   MAX_SAFE = 9007199254740991.0;
@@ -76,7 +76,7 @@ begin
   if V = VUndefined then begin R := 0; Exit(True); end;
   if IsInt(V) and (IntOf(V) >= 0) then begin R := IntOf(V); Exit(True); end;
   if not ToNumberV(V, D) then Exit(False);
-  if IsNaN(D) then D := 0 else D := Int(D);
+  if IsNaN(D) then D := 0 else D := WholePart(D);
   if (D < 0) or (D > MAX_SAFE) then Exit(ThrowError('RangeError', 'Invalid index'));
   R := Trunc(D);
   Result := True;
@@ -88,7 +88,7 @@ begin
   if IsInt(V) then begin D := IntOf(V); Exit(True); end;
   if not ToNumberV(V, D) then Exit(False);
   if IsNaN(D) then D := 0
-  else if not IsInfinite(D) then D := Int(D);
+  else if not IsInfinite(D) then D := WholePart(D);
   if D = 0 then D := 0;
   Result := True;
 end;
@@ -532,7 +532,7 @@ begin
       Exit(False);
     end;
     if Done then Break;
-    ArrayPush(ObjOf(RootAt(Base)), V);
+    if not ArrayPushChecked(ObjOf(RootAt(Base)), V) then begin PopRoots(3); Exit(False); end;
   end;
   L := RootAt(Base);
   PopRoots(3);

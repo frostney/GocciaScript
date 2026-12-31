@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "postinstall": "fumadocs-mdx && bun scripts/ensure-generated-manifest.ts",
+    "postinstall": "fumadocs-mdx && bun scripts/ensure-generated-manifest.ts && bun scripts/build-examples.ts",
     "publish-test262": "bun scripts/publish-test262-results.ts",
     "publish-awfy": "bun scripts/publish-awfy-report.ts",
     "publish-jetstream": "bun scripts/publish-jetstream-report.ts",
@@ -11,13 +11,13 @@
     "rebuild-history": "bun scripts/rebuild-history-snapshots.ts",
     "backfill-test262": "bun scripts/backfill-test262-dashboard.ts",
     "prebuild": "bun scripts/fetch-binaries.ts",
-    "dev": "bun scripts/build-docs-search.ts && bun --bun next dev",
-    "build": "bun scripts/build-docs-search.ts && bun --bun next build && bun scripts/check-function-traces.ts && bun scripts/check-component-styles.ts && bun scripts/check-page-weight.ts",
+    "dev": "bun scripts/build-examples.ts && bun scripts/build-docs-search.ts && bun --bun next dev",
+    "build": "bun scripts/build-examples.ts && bun scripts/build-docs-search.ts && bun --bun next build && bun scripts/check-function-traces.ts && bun scripts/check-component-styles.ts && bun scripts/check-page-weight.ts",
     "start": "bun --bun next start",
     "lint": "biome check",
     "format": "biome format --write",
-    "test": "fumadocs-mdx && bun test",
-    "typecheck": "next typegen && fumadocs-mdx && tsc --noEmit"
+    "test": "fumadocs-mdx && bun scripts/build-examples.ts && bun test",
+    "typecheck": "next typegen && fumadocs-mdx && bun scripts/build-examples.ts && tsc --noEmit"
   },
   "browserslist": {
     "production": [
@@ -53,6 +53,9 @@
     "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@examples/hono": "npm:hono@5.0.6",
+    "@examples/react": "npm:react@19.3.1",
+    "@examples/react-dom": "npm:react-dom@19.3.1",
     "@astryxdesign/cli": "0.7.33",
     "@biomejs/biome": "2.4.13",
     "@mdx-js/mdx": "^3.1.1",
@@ -64,6 +67,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "gpt-tokenizer": "^3.4.0",
+    "linkedom": "0.18.15",
     "micromark-util-types": "^2.0.2",
     "tailwindcss": "^4",
     "typescript": "^5"

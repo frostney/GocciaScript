@@ -42,6 +42,7 @@ uses
 {$I Goccia.RegExpPrelude.inc}
 
 type
+  PExceptClass = ^ExceptClass;
   PCompiled = ^TCompiled;
   TCompiled = record
     { first: the last major collection that found a RegExp using it (Goccia.Core's ScanCell sets it, okRegExp) }
@@ -96,13 +97,11 @@ begin
   end;
 end;
 
-{ the compiled pattern (cached), or False with the SyntaxError's message in Msg; Transient when that is want of memory
-  or of native stack, not an error of the pattern }
+{ the compiled pattern (cached), or False with the SyntaxError's message in Msg and the exception's class in Refusal^ }
 function TryCompile(const Pattern, Flags: UnicodeString; var C: PCompiled; var Msg: UnicodeString;
-  out Transient: Boolean; Step: TRegExpCompileStep = nil; Limit: PBoolean = nil): Boolean;
+  Step: TRegExpCompileStep = nil; Refusal: PExceptClass = nil): Boolean;
 var Key: UnicodeString; Entry: PCompiled; Prog: TRegExpProgram; TextBytes: Int64;
 begin
-  Transient := False;
   TextBytes := (Int64(Length(Flags)) + Length(Pattern)) * SizeOf(WideChar);
   CheckRegExpWorkspace(TextBytes + SizeOf(WideChar));
   Key := Flags + '/' + Pattern;
@@ -123,12 +122,12 @@ begin
       on E: EHeapExternalMemoryLimit do raise;
       { the step's stop is not the pattern's error }
       on E: ECompileStopped do raise;
+      on E: ENativeWorkStopped do raise;
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
-        Transient := (E is EOutOfMemory) or (E.Message = SErrorRegExpNestingStack);
-        { the repetition-count limit is told apart by its kind (Goccia.RegExp.Compiler), not its message }
-        if Limit <> nil then Limit^ := E is ERegExpQuantifierLimit;
+        { a limit is told apart by its kind (Goccia.RegExp.Compiler), not its message }
+        if Refusal <> nil then Refusal^ := ExceptClass(E.ClassType);
         Msg := 'Invalid regular expression: /' + Pattern + '/' + Flags + ': ' + UnicodeString(E.Message);
         Exit(False);
       end;
@@ -159,13 +158,16 @@ begin
   end;
 end;
 
+{ a pattern compiled while a script runs: the run's limits looked at as it goes, charging no instruction units, as for
+  any built-in that reads a whole string }
 function GetCompiled(const Pattern, Flags: UnicodeString; var C: PCompiled): Boolean;
-var Msg: UnicodeString; Transient: Boolean;
+var Msg: UnicodeString;
 begin
   try
-    Result := TryCompile(Pattern, Flags, C, Msg, Transient);
+    Result := TryCompile(Pattern, Flags, C, Msg, @CheckNativeLimits);
   except
     on EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
+    on ENativeWorkStopped do Exit(False);
   end;
   if not Result then ThrowError('SyntaxError', Msg);
 end;
@@ -186,31 +188,39 @@ begin
   Result := MkPtr(O);
 end;
 
-{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message (Transient: see
-  TryCompile) }
-function ValidateLiteral(const Pattern, Flags: UnicodeString; out Transient: Boolean): UnicodeString;
-var C: PCompiled; Canon, Shown: UnicodeString; Limit: Boolean;
+{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message. LimitIsError and
+  Transient: see Goccia.VM's RegExpValidateHook }
+function ValidateLiteral(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+  out Transient: Boolean): UnicodeString;
+var C: PCompiled; Canon, Shown: UnicodeString; Refusal: ExceptClass;
 begin
   Result := '';
-  Limit := False;
+  Transient := False;
+  Refusal := nil;
   { the literal is created with its flags in the order dgimsuvy (opRegExp keeps them as a bitmask), so it is compiled
     and cached under that string; flags that are not each one of dgimsuvy once keep their own order, for the error }
   Canon := DecodeRegExpFlags(EncodeRegExpFlags(Flags));
   if Length(Canon) <> Length(Flags) then Canon := Flags;
   { a literal is compiled as its script is: the run's limits looked at as it goes (Goccia.NativeLimits) }
-  if not TryCompile(Pattern, Canon, C, Result, Transient, @CheckCompileLimitsNow, @Limit) then
-  begin
-    { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
-      the order dgimsuvy: opRegExp keeps only which flags are set) }
-    Shown := 'Invalid regular expression: /' + Pattern + '/';
-    if (Canon <> Flags) and (Copy(Result, 1, Length(Shown) + Length(Canon)) = Shown + Canon) then
-      Result := Shown + Flags + Copy(Result, Length(Shown) + Length(Canon) + 1, MaxInt);
-    { an implementation limit (a repetition count Goccia's RegExp compiler cannot copy) is not a syntax error of
-      the literal: it throws when the literal is evaluated }
-    if Limit then Result := '';
-    Exit;
+  try
+    if TryCompile(Pattern, Canon, C, Result, @CheckCompileLimitsNow, @Refusal) then Exit('');
+  except
+    on EHeapExternalMemoryLimit do
+    begin
+      if LimitIsError then raise;
+      Exit('');
+    end;
   end;
-  Result := '';
+  Transient := Refusal.InheritsFrom(EOutOfMemory) or Refusal.InheritsFrom(ERegExpStackLimit);
+  { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
+    the order dgimsuvy: opRegExp keeps only which flags are set) }
+  Shown := 'Invalid regular expression: /' + Pattern + '/';
+  if (Canon <> Flags) and (Copy(Result, 1, Length(Shown) + Length(Canon)) = Shown + Canon) then
+    Result := Shown + Flags + Copy(Result, Length(Shown) + Length(Canon) + 1, MaxInt);
+  { a repetition count Goccia's RegExp compiler cannot copy is not a syntax error of the literal: it throws when the
+    literal is evaluated }
+  if Refusal.InheritsFrom(ERegExpQuantifierLimit) or
+     (not LimitIsError and Refusal.InheritsFrom(ERegExpLimit)) then Result := '';
 end;
 
 { a RegExp object with C: C is pinned while the object is made, as no RegExp uses it until then }
@@ -1127,7 +1137,13 @@ begin
       if not SetLastIndex(Args[1], En) then Exit(False);
       Exit(ThrowMemoryLimit);
     end;
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), M);
+    if not ArrayPushReserved(ObjOf(RootAt(TempTop - 1)), M) then
+    begin
+      PopRoots(1);
+      { as for a match's copy refused }
+      if not SetLastIndex(Args[1], En) then Exit(False);
+      Exit(ThrowMemoryLimit);
+    end;
     Inc(Owed);
     if En = St then St := NextIndex(StrOf(Args[0]), En, C^.Unicode) else St := En;
     S := StrOf(Args[0]);
@@ -1554,14 +1570,14 @@ begin
     if En > SLen then En := SLen;
     if En = P then begin Q := NextIndex(S, Q, C^.Unicode); Continue; end;
     if not SubStringValue(S, P, Q - P, V) then begin PopRoots(1); Exit(False); end;
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin PopRoots(1); Exit(False); end;
     Inc(Owed);
     if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then Break;
     for G := 1 to Sc.CaptureCount do
     begin
       S := StrOf(Args[0]);
       if not CaptureValue(Sc, G, S, V) then begin PopRoots(1); Exit(False); end;
-      ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin PopRoots(1); Exit(False); end;
       if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then Break;
     end;
     if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then Break;
@@ -1573,7 +1589,7 @@ begin
   if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
   S := StrOf(Args[0]);
   if not SubStringValue(S, P, SLen - P, V) then begin PopRoots(1); Exit(False); end;
-  ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+  if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin PopRoots(1); Exit(False); end;
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
@@ -1624,7 +1640,7 @@ begin
     FreeAllLegacy;
   end;
   RealmVals([@RegExpProto, @StrReplaceOrig, @StrSplitOrig, @StrReplaceAllOrig, @IntactOrig, @SpeciesOrig,
-    @RegExpCtorV, @JSFns, @RSIterProto]);
+    @RegExpCtorV, @JSFns, @RSIterProto, @Scratch]);
   RealmPtrs([@RegExpShape, @MatchShape, @IntactShape, @Legacy]);
   RealmInts([@IntactVersion]);
   AddRoot(@RegExpProto); AddRoot(@StrReplaceOrig); AddRoot(@StrSplitOrig); AddRoot(@StrReplaceAllOrig); AddRoot(@Scratch);

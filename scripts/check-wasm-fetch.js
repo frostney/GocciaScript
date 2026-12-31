@@ -18,7 +18,9 @@
 //   redirect that leaves the origin drops Authorization, Cookie and
 //   Proxy-Authorization, twenty redirects are followed and a twenty-first is
 //   refused, and a redirect to another scheme is refused;
-// - without the device, fetch() fails without connecting, as before.
+// - without the device, fetch() fails without connecting, as before;
+// - .invalid and localhost names, a trailing dot included, get the same
+//   answer with the device and without it.
 //
 //   node scripts/check-wasm-fetch.js <GocciaRunner module>
 //
@@ -102,6 +104,15 @@ function startServer() {
         // the Host and User-Agent the request arrived with
         response.writeHead(200, 'OK', { 'content-type': 'text/plain' });
         response.end(`${request.headers.host} ${request.headers['user-agent']}`);
+        return;
+      case '/tabbed':
+        // a tab is the one control character a header value can hold, and no part of the URL
+        response.writeHead(302, 'Found', { location: `http://127.0.\t0.1:${port}/o\tk` });
+        response.end();
+        return;
+      case '/bad-host':
+        response.writeHead(302, 'Found', { location: `http://127.0.0.1%00:${port}/ok` });
+        response.end();
         return;
       case '/ftp':
         response.writeHead(302, 'Found', { location: `ftp://127.0.0.1:${port}/file` });
@@ -197,6 +208,10 @@ async function checkFetch(runner, options = []) {
       `await show("hang", fetch("${base}/hang", { signal: AbortSignal.timeout(${SIGNAL_TIMEOUT_MS}) }));`,
       `await show("away", fetch("${base}/redirect-away"));`,
       'await show("denied", fetch("http://not-allowed.invalid/"));',
+      `await show("tabs", fetch(" http://127.0.\\t0.1:${server.port}/o\\r\\nk\\t"));`,
+      `await show("tabbed", fetch("${base}/tabbed"));`,
+      `await show("bad", fetch("http://127.0.0.1%00:${server.port}/ok"));`,
+      `await show("bad-host", fetch("${base}/bad-host"));`,
       '',
     ].join('\n'));
     const engineArgs = [`--allow-net=127.0.0.1:${server.port}`, `--max-fetch-bytes=${CEILING}`, script];
@@ -213,11 +228,18 @@ async function checkFetch(runner, options = []) {
       'hang TimeoutError',
       `away PermissionDenied net: localhost:${server.port}`,
       'denied PermissionDenied net: not-allowed.invalid',
+      `tabs 200 OK ${base}/ok false device hello device`,
+      `tabbed 200 OK ${base}/ok true device hello device`,
+      `bad TypeError Invalid fetch URL: 'http://127.0.0.1%00:${server.port}/ok' is not a valid URL`,
+      'bad-host TypeError Invalid URL: malformed redirect location',
     ]);
     const requests = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     const urls = requests.map((request) => request.url);
     if (urls.some((url) => url.includes('not-allowed.invalid'))) {
       throw new Error(`the device received a request the engine should have refused:\n${urls.join('\n')}`);
+    }
+    if (urls.some((url) => /[\0-\x20\x7f]|%00/.test(url))) {
+      throw new Error(`the device received a URL as the script wrote it, not as it parses:\n${JSON.stringify(urls)}`);
     }
     if (requests[0].maxResponseBytes !== CEILING || requests[0].redirect !== 'follow' || requests[0].method !== 'GET') {
       throw new Error(`the device received an unexpected request: ${JSON.stringify(requests[0])}`);
@@ -312,6 +334,28 @@ async function checkFetch(runner, options = []) {
       `ok TypeError Failed to connect to host: 127.0.0.1 (this build has no network sockets)`,
     ]);
     console.log(`${runner}: without the device, fetch() fails without connecting`);
+
+    // hosts whose answer needs no lookup get it with the device and without: RFC 6761's names, a trailing dot included
+    const known = path.join(dir, 'known.js');
+    const knownUrls = ['http://never.invalid/', 'http://never.invalid./', `http://localhost:${server.port}/ok`,
+      `http://localhost.:${server.port}/ok`];
+    fs.writeFileSync(known, [
+      `for (const url of ${JSON.stringify(knownUrls)}) {`,
+      '  try { console.log(url, (await fetch(url)).status); }',
+      '  catch (e) { console.log(url, e.name, e.message); }',
+      '}',
+      '',
+    ].join('\n'));
+    for (const [host, deviceOptions] of [['with the device', ['--fetch-device']], ['without the device', []]]) {
+      const answers = await runModule(runner, dir, deviceOptions, ['--allow-net=never.invalid,localhost', known]);
+      expectLines(`names known without a lookup, ${host}`, answers.output, [
+        `${knownUrls[0]} TypeError Failed to resolve host: never.invalid (an .invalid name never resolves)`,
+        `${knownUrls[1]} TypeError Failed to resolve host: never.invalid. (an .invalid name never resolves)`,
+        `${knownUrls[2]} PermissionDenied net: localhost:${server.port}`,
+        `${knownUrls[3]} PermissionDenied net: localhost.:${server.port}`,
+      ]);
+    }
+    console.log(`${runner}: .invalid and localhost names are answered alike with and without the device`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     await server.close();

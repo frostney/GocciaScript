@@ -62,6 +62,12 @@ function LazyNatives: TValue;
   exception pending) }
 function LazyMark: Integer;
 function LazyFinishInstall(AMark: Integer): Boolean;
+{ after realms were dropped (Goccia.VM AbandonRealm, or a CreateRealm that failed): what the engine still keeps of
+  them, which would keep all of them, goes: the builds declared since AMark, whose placeholders nothing reaches any
+  more, and their cleanup functions }
+procedure ForgetDroppedRealms(AMark: Integer);
+{ Goccia.VM CreateRealm for every caller but the VM: nothing stays of a realm that could not be made }
+function CreateRealmOrForget(var R: Integer): Boolean;
 { whether builds run at the end of their install (GOCCIA_LAZY_SETUP=0, SetLazySetup(False), or a realm being made) }
 function LazyEager: Boolean;
 { deferred set-up on (the default, unless GOCCIA_LAZY_SETUP=0) or off for the engines made from now on, in every
@@ -109,7 +115,8 @@ uses
   Goccia.Promise,
   Goccia.RegExpV,
   Goccia.ThreadState,
-  Goccia.VM;
+  Goccia.VM,
+  Goccia.Weak;
 
 const
   { an entry: the object, its key (an atom), the group, the attributes the property ends with, the slot's value and
@@ -317,6 +324,7 @@ begin
     Exit(True);
   end;
   if State = GS_RUNNING then Fault('a build needs itself');
+  ReserveSetupStacks;
   Put(LzGrp, G * GRP + G_STATE, MkInt(GS_RUNNING));
   SavedIntrinsics := IntrinsicsInit;
   IntrinsicsInit := At(LzGrp, G * GRP + G_INTRINSIC) = VTrue;
@@ -393,6 +401,26 @@ end;
 function LazyMark: Integer;
 begin
   if Ready then Result := Count(LzGrp, GRP) else Result := 0;
+end;
+
+function CreateRealmOrForget(var R: Integer): Boolean;
+var Mark: Integer;
+begin
+  Mark := LazyMark;
+  Result := CreateRealm(R);
+  if not Result then ForgetDroppedRealms(Mark);
+end;
+
+procedure ForgetDroppedRealms(AMark: Integer);
+var E: Integer;
+begin
+  WeakForgetRealms(RealmCount);
+  if not Ready then Exit;
+  { the entries of the groups since AMark come after those of the groups before it }
+  E := Count(LzEnt, ENT);
+  while (E > 0) and (IntOf(At(LzEnt, (E - 1) * ENT + E_GROUP)) >= AMark) do Dec(E);
+  ArraySetLength(ObjOf(LzEnt), E * ENT);
+  ArraySetLength(ObjOf(LzGrp), AMark * GRP);
 end;
 
 function LazyFinishInstall(AMark: Integer): Boolean;

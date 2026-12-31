@@ -43,9 +43,13 @@ type
     { the console's lines go to the capture (a JSON report), are dropped (--silent), or go to stdout; and to the
       --log file through LogLine when it is open }
     Capturing, Silent: Boolean;
+    { the capture has no use for StdoutText and StderrText, which stay empty }
+    OutputOnly: Boolean;
     { every printed line on stderr, whatever its method: a structured report owns stdout }
     ToStderr: Boolean;
     LogLine: procedure(const AMethod, ALine: string) of object;
+    { the engine whose lines these are: what Capturing keeps of them counts against its memory limit }
+    Engine: TGocciaEngine;
     procedure Emit(const AMethod, ALine: UnicodeString);
     constructor Create;
     procedure CaptureOutput(const AMethod, ALine: UnicodeString);
@@ -84,10 +88,6 @@ const
   { reserved, not committed: room for native recursion, more than the main thread usually has }
   FILE_THREAD_STACK = 64 * 1024 * 1024;
 
-var
-  { 1 while a running file thread compiles with the JIT: one compiles at a time (its emitter is shared) }
-  JitOwned: LongInt = 0;
-
 { the host config the preludes read (Goccia.Embed ConfigJson): experimental-ast installs goccia:ast }
 function HostConfigJson(const AEngineOptions: TGocciaEngineOptions; const AFileConfig: TConfigEntryArray): UnicodeString;
 { a file's resolved settings on its engine: the language profile, the source type and the per-file limits; on a
@@ -97,6 +97,9 @@ procedure ApplySettings(const AEngine: TGocciaEngine; const ASettings: TGocciaFi
   so a runner sets its own default first. Apart from ApplySettings because a sandbox run's limits come from its
   host, not the file's settings. }
 procedure ApplyLimits(const AEngine: TGocciaEngine; const ASettings: TGocciaFileSettings);
+{ --deterministic and its seed for a file, as ResolveSeedFlagOption finds them }
+procedure ApplyDeterministic(const AEngine: TGocciaEngine; const AEngineOptions: TGocciaEngineOptions;
+  const AFileConfig: TConfigEntryArray);
 
 { a path a config names, against the config's directory (Goccia.CLI.Application's ConfigInputPath) }
 function ConfigInputPath(const AWritten, AConfigPath: string): string;
@@ -130,10 +133,11 @@ function RuntimeSuggestion(const AMessage: string): string;
   frame from the file it is in. AEngine says which files the run loaded; AWithheld names a file whose source no
   report shows; AFrameSource: the virtual filesystem a sandbox run's modules come from (nil: the host's files);
   AFrames: a code frame at all; ASuggestions: the host's suggestions; ATimeoutMs and AMaxInstructions: the limits
-  a spent one names }
+  a spent one names; ALineBreak: what ends each line }
 function FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
-  AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64): string;
+  AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64;
+  const ALineBreak: string = sLineBreak): string;
 { a run or suite abort as a JSON report's error object (type, message, null line and column, fileName under
   --hide-paths), shared by ErrorInfoOf and GocciaTestRunner's suite aborts }
 function AbortErrorInfoOf(const AFileName: string; const AAborted: TGocciaAbort;
@@ -257,6 +261,15 @@ begin
     AEngine.MaxFrames := Integer(ASettings.MaxStack);
 end;
 
+procedure ApplyDeterministic(const AEngine: TGocciaEngine; const AEngineOptions: TGocciaEngineOptions;
+  const AFileConfig: TConfigEntryArray);
+var
+  Seed: Int64;
+begin
+  AEngine.Deterministic := ResolveSeedFlagOption(AEngineOptions.Deterministic, AFileConfig, Seed);
+  AEngine.DeterministicSeed := Seed;
+end;
+
 constructor TGocciaConsoleCapture.Create;
 begin
   inherited Create;
@@ -296,16 +309,30 @@ end;
 procedure TGocciaConsoleCapture.CaptureOutput(const AMethod, ALine: UnicodeString);
 var
   Method, Line: string;
+
+  procedure Keep(var AMethodLines: TStringBuffer; const AText: string);
+  var
+    Grows: Int64;
+  begin
+    { before either buffer grows }
+    Grows := FOutputLines.GrowthFor(Length(Line) + Length(sLineBreak));
+    if not OutputOnly then
+      Inc(Grows, AMethodLines.GrowthFor(Length(AText) + Length(sLineBreak)));
+    Engine.ChargeHostMemory(Grows);
+    FOutputLines.AppendLine(Line);
+    if not OutputOnly then
+      AMethodLines.AppendLine(AText);
+  end;
+
 begin
   { the text the console writes: each unpaired surrogate as U+FFFD, which the report's JSON would otherwise
     escape as \uD800 }
   Method := AMethod;
   Line := ToWellFormedUTF16(ALine);
-  FOutputLines.AppendLine(Line);
   if ConsoleMethodWritesToStderr(Method) then
-    FStderrLines.AppendLine(UnformatLine(Method, Line))
+    Keep(FStderrLines, UnformatLine(Method, Line))
   else
-    FStdoutLines.AppendLine(UnformatLine(Method, Line));
+    Keep(FStdoutLines, UnformatLine(Method, Line));
 end;
 
 { --silent }
@@ -328,18 +355,18 @@ end;
 procedure TGocciaConsoleCapture.PrintWarning(const AMessage, ASuggestion: UnicodeString;
   ALine, AColumn: Integer);
 begin
-  WriteLn('Warning: ', UTF8Encode(AMessage));
+  WriteLn('Warning: ', AMessage);
   if ASuggestion <> '' then
-    WriteLn('  Suggestion: ', UTF8Encode(ASuggestion));
+    WriteLn('  Suggestion: ', ASuggestion);
   WriteLn(Format('  --> %s:%d:%d', [HiddenDiagnosticPath(FileName, PathRoot), ALine, AColumn]));
 end;
 
 procedure TGocciaConsoleCapture.PrintModuleWarning(const AFileName, AMessage, ASuggestion: UnicodeString;
   ALine, AColumn: Integer);
 begin
-  WriteLn('Warning: ', UTF8Encode(AMessage));
+  WriteLn('Warning: ', AMessage);
   if ASuggestion <> '' then
-    WriteLn('  Suggestion: ', UTF8Encode(ASuggestion));
+    WriteLn('  Suggestion: ', ASuggestion);
   WriteLn(Format('  --> %s:%d:%d', [HiddenDiagnosticPath(AFileName, PathRoot), ALine, AColumn]));
 end;
 
@@ -456,7 +483,7 @@ var
 begin
   if not Assigned(Resolver) then
     Exit;
-  HostPath := UTF8Encode(APath);
+  HostPath := APath;
   if not Resolver.IsProviderPackagePath(HostPath) then
     Exit;
   SetLength(Bytes, Length(B));
@@ -475,9 +502,9 @@ end;
 function ConfigInputPath(const AWritten, AConfigPath: string): string;
 begin
   if IsAbsoluteFilePath(AWritten) then
-    Result := ExpandFileName(AWritten)
+    Result := ExpandHostFileName(AWritten)
   else
-    Result := ExpandFileName(IncludeTrailingPathDelimiter(
+    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
       ExtractFileDir(AConfigPath)) + AWritten);
 end;
 
@@ -487,10 +514,11 @@ var
   Lines: TStringList;
   Bytes: TBytesStream;
 begin
-  { A host call reads a name only up to an embedded NUL, so such a path would
-    read the file named before it. }
-  if HostPathHasNul(APath) then
-    raise HostPathNulOpenError(HiddenDiagnosticPath(APath, ARoot));
+  { A host call reads a name only up to an embedded NUL, and a conversion
+    drops an unpaired surrogate or puts U+FFFD in its place, so such a path
+    would read another file (ADR 0296, ADR 0372). }
+  if HostPathIsMalformed(APath) then
+    raise HostPathMalformedOpenError(HiddenDiagnosticPath(APath, ARoot));
   Lines := TStringList.Create;
   Bytes := nil;
   try
@@ -514,7 +542,7 @@ begin
 end;
 
 { GocciaRunner's globals (ApplyDataGlobalsToEngine): the root config's globals files, then the command line's, then
-  each --global name=value. Globals modules (a .js file's exports) are not supported yet. }
+  each --global name=value. A globals module (a .js file) gives its named exports. }
 function InjectGlobals(const AEngine: TGocciaEngine; const AConfigEntries: TConfigEntryArray;
   const AGlobalFiles, AInlineGlobals: TRepeatableOption; out AError: string): Boolean;
 var
@@ -590,8 +618,8 @@ begin
 end;
 
 { GocciaRunner's virtual modules (ApplyConfiguredVirtualModules): the root config's, the file's own config's when
-  it has another, then the command line's --modules manifests and --module definitions. JavaScript and TypeScript
-  manifests are not supported yet. A root config the application holds the text of (ARootConfigHeld: a pipe, which
+  it has another, then the command line's --modules manifests, which may be JavaScript or TypeScript modules, and
+  --module definitions. A root config the application holds the text of (ARootConfigHeld: a pipe, which
   cannot be read again) is defined from that text. }
 function DefineVirtualModules(const AEngine: TGocciaEngine; const ARootConfigPath, AFileConfigPath: string;
   const AEngineOptions: TGocciaEngineOptions; out AError: string; const ARootConfigHeld: Boolean;
@@ -875,9 +903,10 @@ end;
   suggestions (meant for the host, not for a sandbox child's caller). }
 function FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
-  AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64): string;
+  AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64;
+  const ALineBreak: string = sLineBreak): string;
 var
-  Name, Suggestion, ErrorPath, FramePath, Root: string;
+  Name, Suggestion, ErrorPath, FramePath, Resolved, Root: string;
   Source, Loaded: TStringList;
 begin
   { under --hide-paths the paths the report prints are shown relative to the root (Goccia.DiagnosticPaths); the
@@ -897,7 +926,7 @@ begin
   begin
     { a limit a set-up step spent is followed by the file that spent it (SetupAbortOf) }
     if AResult.ErrorFile <> '' then
-      Result := Result + sLineBreak + '  --> ' + HiddenDiagnosticPath(AResult.ErrorFile, Root);
+      Result := Result + ALineBreak + '  --> ' + HiddenDiagnosticPath(AResult.ErrorFile, Root);
     Exit;
   end;
   if not AResult.ErrorIsError then
@@ -907,9 +936,15 @@ begin
     Name := 'Error';
   { a static import that did not load, located at its declaration (FormatHostErrorDiagnostic: no code frame) }
   if AResult.ErrorResolvedPath <> '' then
+  begin
+    { a virtual module's address can be a bare name, which HiddenDiagnosticPath takes for a file of that name }
+    Resolved := AResult.ErrorResolvedPath;
+    if IsAbsoluteHostPath(Resolved) then
+      Resolved := HiddenDiagnosticPath(Resolved, Root);
     Exit(FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText),
       HiddenDiagnosticPath(AResult.ErrorFile, Root), AResult.ErrorLine, AResult.ErrorColumn, nil, AColor,
-      '') + '  Resolved to: ' + HiddenDiagnosticPath(AResult.ErrorResolvedPath, Root) + sLineBreak);
+      '', 1, ALineBreak) + '  Resolved to: ' + Resolved + ALineBreak);
+  end;
   Suggestion := '';
   if ASuggestions then
   begin
@@ -958,7 +993,7 @@ begin
     try
       Result := FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText),
         HiddenDiagnosticPath(ErrorPath, Root), AResult.ErrorLine, AResult.ErrorColumn,
-        Source, AColor, Suggestion);
+        Source, AColor, Suggestion, 1, ALineBreak);
     finally
       Loaded.Free;
     end;

@@ -34,6 +34,8 @@ function WeakGetNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 function WeakTakeHeldNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 function WeakKeepNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 function WeakSetCleanupNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+{ the realms from R on are dropped (Goccia.VM AbandonRealm): their cleanup functions go, which would keep all of them }
+procedure WeakForgetRealms(R: Integer);
 { the ephemeron tables of WeakMap and WeakSet: tableNew(), tableGet(t, key), tableHas(t, key),
   tableSet(t, key, value), tableDelete(t, key) (the caller checked that key can be held weakly) }
 function TableNewNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -60,7 +62,7 @@ procedure DiscardWeakCleanup(Mark: Int64);
 implementation
 
 uses
-  Generics.Collections, Goccia.VM,
+  Generics.Collections, Goccia.VM, Goccia.ValueChain,
   Goccia.ThreadState;
 
 const
@@ -96,7 +98,7 @@ type
   TWeakState = record
     Boxes: array of Pointer;
     Count: Integer;
-    Kept: TValue;           { a JS array: [[KeptAlive]] }
+    Kept: TValue;           { a chain (Goccia.ValueChain): [[KeptAlive]] }
     CleanupFns: TValue;     { a JS array: each realm's cleanup function }
     CleanupQueues: TValue;  { a JS array: each realm's queue of dead registrations }
     CleanupPending: Boolean;
@@ -530,8 +532,7 @@ begin
   S := EnsureState;
   Res := VUndefined;
   if (Argc < 1) or not IsPtr(Args[1]) then Exit(True);
-  if not IsObject(S^.Kept) then S^.Kept := MkPtr(NewArray(0, 8));
-  ArrayPush(ObjOf(S^.Kept), Args[1]);
+  ChainAdd(S^.Kept, Args[1]);
   Result := True;
 end;
 
@@ -553,7 +554,7 @@ procedure ClearKeptObjects;
 var S: PWeakState;
 begin
   S := WeakStateNow;
-  if (S <> nil) and IsObject(S^.Kept) and (ArrayLength(ObjOf(S^.Kept)) > 0) then ArraySetLength(ObjOf(S^.Kept), 0);
+  if (S <> nil) and not ChainIsEmpty(S^.Kept) then ChainTruncate(S^.Kept, 0);
 end;
 
 function WeakCellsWaiting: Boolean;
@@ -567,6 +568,17 @@ begin
     B := S^.Boxes[I];
     if ((PObj(B)^.Pad and $FF) = BOX_CELL) and (PObj(B)^.Native <> nil) then Exit(True);
   end;
+end;
+
+procedure WeakForgetRealms(R: Integer);
+var S: PWeakState; N: Integer;
+begin
+  S := WeakStateNow;
+  if (S = nil) or not IsObject(S^.CleanupFns) then Exit;
+  N := Integer(ArrayLength(ObjOf(S^.CleanupFns)));
+  while (N > 0) and (FnRealm(ObjOf(ObjOf(S^.CleanupFns)^.Elements^.Data[N - 1])) >= R) do Dec(N);
+  ArraySetLength(ObjOf(S^.CleanupFns), N);
+  ArraySetLength(ObjOf(S^.CleanupQueues), N);
 end;
 
 function WeakCleanupPending: Boolean;

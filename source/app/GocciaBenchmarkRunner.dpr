@@ -38,7 +38,6 @@ uses
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
   Goccia.FileExtensions,
-  Goccia.Modules.Configuration,
   Goccia.Modules.Resolver,
   Goccia.Profiler,
   Goccia.Profiler.Compile,
@@ -89,6 +88,7 @@ type
     FProfiler: TGocciaProfiler;
     FCompileProfiler: TGocciaCompileProfiler;
     function ProfilingEnabled: Boolean;
+    function OutputFileReport: Integer;
     procedure RunBenchmarkFile(AIndex: Integer; ASource: TStringList);
     procedure RunFiles(const AFiles: TStringList; const AStdinSource: TStringList);
     procedure RunAndReport(const AFiles: TStringList; const AStdinSource: TStringList;
@@ -138,9 +138,9 @@ end;
 procedure BenchmarkProgress(const ASuite, AName: UnicodeString; AIndex, ATotal: Integer);
 begin
   if ASuite <> '' then
-    WriteProgressLine(Format('  [%d/%d] %s > %s', [AIndex, ATotal, UTF8Encode(ASuite), UTF8Encode(AName)]))
+    WriteProgressLine(Format('  [%d/%d] %s > %s', [AIndex, ATotal, ASuite, AName]))
   else
-    WriteProgressLine(Format('  [%d/%d] %s', [AIndex, ATotal, UTF8Encode(AName)]));
+    WriteProgressLine(Format('  [%d/%d] %s', [AIndex, ATotal, AName]));
 end;
 
 { a file that did not load or run: one entry, "(fatal)", with why (GocciaBenchmarkRunner AssignErrorFileResult) }
@@ -161,25 +161,18 @@ begin
 end;
 
 procedure TGocciaBenchThread.Execute;
-var
-  OwnsJit: Boolean;
 begin
   { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   { a file that would start while another thread reports a fault does not (ADR 0201) }
   StopIfEngineFaultReported;
   try
-    OwnsJit := InterlockedCompareExchange(JitOwned, 1, 0) = 0;
     try
-      if OwnsJit then
-        JitTakeThread;
       try
         FApp.RunBenchmarkFile(FIndex, FSource);
       finally
         if FOwnsSource then
           FSource.Free;
-        if OwnsJit then
-          InterLockedExchange(JitOwned, 0);
       end;
     except
       on E: Exception do
@@ -199,9 +192,8 @@ end;
 
 { ---- options ---- }
 
-{ one file at a time unless --jobs asks for more: files measured side by side share the processors, and only one
-  file's thread at a time holds the JIT (JitOwned), so which files ran with it, and their numbers, would change from
-  run to run }
+{ one file at a time unless --jobs asks for more: files measured side by side share the processors, so
+  their numbers would change from run to run }
 function TGocciaBenchmarkRunnerApp.DefaultJobCount: Integer;
 begin
   Result := 1;
@@ -225,6 +217,24 @@ begin
     '"compact-json" emits the json envelope without build, memory, stdout, stderr.');
   FOutputFile := AddString('output', 'Output file path (attaches to last --format)');
   FOutputFile.WritesHostFile := True;
+end;
+
+{ The index in the formats of the report that --output names the file of: the last one. When a config names the file, it
+  is the last that this config or one it extends names, if there is one, so a config that adds a format to those of its
+  base leaves the base's report file as it was. }
+function TGocciaBenchmarkRunnerApp.OutputFileReport: Integer;
+var
+  Formats, Outputs: TConfigEntryArray;
+  I: Integer;
+begin
+  Result := FFormats.Values.Count - 1;
+  Formats := ConfigNamedEntries(FFormats);
+  Outputs := ConfigNamedEntries(FOutputFile);
+  if Length(Outputs) = 0 then
+    Exit;
+  for I := High(Formats) downto 0 do
+    if ConfigIsOrExtends(RootConfigEntries, Outputs[0].SourcePath, Formats[I].SourcePath) then
+      Exit(I);
 end;
 
 { --profile-format implies --profile=functions, --profile-deterministic --profile=all }
@@ -266,7 +276,7 @@ end;
 
 procedure TGocciaBenchmarkRunnerApp.RunBenchmarkFile(AIndex: Integer; ASource: TStringList);
 var
-  FileName, FileConfigPath, AliasBaseDirectory, SetupError: string;
+  FileName, FileConfigPath, SetupError: string;
   FileConfig: TConfigEntryArray;
   Settings: TGocciaFileSettings;
   Verdict: TGocciaConfigTrustVerdict;
@@ -336,12 +346,7 @@ begin
     Resolver.ProviderGrant := Grant.GrantProvider;
     Resolver.ProviderAudit := Grant.AuditProvider;
     Resolver.ProviderCachedOnly := ResolveFlagOption(EngineOptions.CachedOnly, FileConfig);
-    if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-      AliasBaseDirectory := HostCurrentDirectory
-    else
-      AliasBaseDirectory := ExtractFilePath(RootConfigPath);
-    ConfigureModuleResolver(Resolver, FileName, EngineOptions.ImportMap.ValueOr(''),
-      EngineOptions.Aliases.Values, AliasBaseDirectory);
+    ConfigureResolver(Resolver, FileName);
     Engine := TGocciaEngine.Create;
     try
       MemoryStart := Engine.Memory;
@@ -370,7 +375,7 @@ begin
         Capture.LogLine := HandleConsoleLog;
       if LogFileOpen or FConsoleToStderr then
         Engine.OnConsole := Capture.Emit;
-      Engine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, FileConfig);
+      ApplyDeterministic(Engine, EngineOptions, FileConfig);
       if AuditLogOpen then
       begin
         Engine.AuditSink := HandleCapabilityAudit;
@@ -419,8 +424,8 @@ begin
           for I := 0 to High(Entries) do
           begin
             Res.Entries[I] := Default(TBenchmarkEntry);
-            Res.Entries[I].Suite := UTF8Encode(Entries[I].Suite);
-            Res.Entries[I].Name := UTF8Encode(Entries[I].Name);
+            Res.Entries[I].Suite := ToWellFormedUTF16(Entries[I].Suite);
+            Res.Entries[I].Name := ToWellFormedUTF16(Entries[I].Name);
             Res.Entries[I].SummaryScope := Entries[I].SummaryScope;
             Res.Entries[I].BoxplotScope := Entries[I].BoxplotScope;
             if Entries[I].Failed then
@@ -683,7 +688,7 @@ begin
       Reports[I].OutputFile := '';
     end;
     if FOutputFile.Present then
-      Reports[ReportCount - 1].OutputFile := FOutputFile.Value;
+      Reports[OutputFileReport].OutputFile := FOutputFile.Value;
   end;
 
   { structured (JSON/CSV) and human-readable (console/text) formats both on stdout would corrupt the structured one }

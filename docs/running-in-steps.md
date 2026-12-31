@@ -55,6 +55,8 @@ Three fields say what an entry left. `Run` does not set them.
 | `NextDueMs` | The milliseconds until something is due by the clock: 0 when it is ready now, -1 when nothing has a time. The answer to a `fetch`, [the host's own work](raw-values.md#asynchronous-host-work) and [a module that comes later](late-modules.md) come without one |
 | `Waiting` | A module, or a Script's imports, waits: at a top-level `await`, or for [a module the host supplies later](late-modules.md) |
 
+Between two entries, `ReadPending` gives all three as they are then. A use of a [value](embedding.md#values) outside an entry can start a timer too, and has no result that says so.
+
 A module may still wait when `Start` returns, also for its static imports. It goes on in the entry that settles what it waits for, and when it fails after that, the next `RunPending` returns its error with its file and line. `Waiting` without `HasPending` means that only the host can settle it, for example by a `Call` of a function the module exposed. An `Atomics.waitAsync` wait without a timeout counts as such until something notifies it. `RunPending` then returns at once, and does not fail as `Run` does.
 
 ## Waiting for Work
@@ -82,7 +84,7 @@ While a host runs an engine in steps, its timers follow the system's monotonic c
 
 `Run` on the same engine runs what the steps left to its end, on the virtual clock, waiting modules and Scripts included, and an error among it fails that run, also one that `RunPending` had yet to return. An entry of an earlier step that nothing is left to settle goes on waiting, and does not fail a run that is not its own. Steps after it are in real time again.
 
-**A deterministic engine** (`Deterministic`) has no real time. Its virtual clock stands still between entries, and `RunPending(TimeoutMs)` moves it by `TimeoutMs` instead of waiting, at most to the next timer. A host that passes `NextDueMs` fires one time after another, the same on every machine. While a `fetch`, the host's own work or an `Atomics.waitAsync` wait with a timeout is under way the clock stands still, as in `Run`, and `RunPending` waits for it in real time.
+**A deterministic engine** (`Deterministic`) has no real time. Its virtual clock stands still between entries, and `RunPending(TimeoutMs)` moves it by `TimeoutMs` instead of waiting, at most to the next timer. A host that passes `NextDueMs` fires one time after another, the same on every machine. While a `fetch`, the host's own work or an `Atomics.waitAsync` wait with a timeout is under way the clock stands still, as in `Run`, and `RunPending` waits for it in real time. It does the same for a promise of [`NewPromise`](embedding.md#promises-and-pointers), which `Run` does not wait for. A `fetch` that [a function answers](embedding.md#a-function-that-answers) does not stop it, since that function may use timers itself.
 
 ## Errors
 
@@ -90,7 +92,7 @@ An entry that throws, and a function that throws, fail their own call, and all o
 
 What a callback throws has no call to fail. `RunPending` returns it, with `Ok` False and `Aborted` `gaNone`, and the engine goes on: the callbacks that had not run yet stay for the next turn. This includes the promise callbacks that `Start` and `Call` ran: their own result is `Ok`, `HasPending` says that something is left, and the next `RunPending` returns the error. It returns one error at a time.
 
-With `FailOnUnhandledRejection`, a promise rejected with no handler is returned the same way. Without it, such rejections are dropped.
+With `FailOnUnhandledRejection`, a promise rejected with no handler is returned the same way. A host that sets `OnUnhandledRejection` is told of each instead, once the ready promise callbacks have run. Without either, such rejections are dropped.
 
 ## Limits
 

@@ -19,6 +19,9 @@ ThreadStateAdd(OptInstalled, SizeOf(OptInstalled), 'Goccia.VM.OptInstalled');
 ThreadStateAdd(VStack, SizeOf(VStack), 'Goccia.VM.VStack');
 ThreadStateAdd(StackTop, SizeOf(StackTop), 'Goccia.VM.StackTop');
 ThreadStateAdd(StackLimit, SizeOf(StackLimit), 'Goccia.VM.StackLimit');
+{$IFDEF GOCCIA_COMMIT_STEPS}ThreadStateAdd(StackBound, SizeOf(StackBound), 'Goccia.VM.StackBound');{$ENDIF}
+{$IFDEF GOCCIA_COMMIT_STEPS}ThreadStateAdd(StackUsable, SizeOf(StackUsable), 'Goccia.VM.StackUsable');{$ENDIF}
+{$IFDEF GOCCIA_COMMIT_STEPS}ThreadStateAdd(FrameCap, SizeOf(FrameCap), 'Goccia.VM.FrameCap');{$ENDIF}
 {$IFDEF CPUWASM}ThreadStateAdd(FrameChunks, SizeOf(FrameChunks), 'Goccia.VM.FrameChunks');{$ENDIF}
 {$IFDEF CPUWASM}ThreadStateAdd(FrameCap, SizeOf(FrameCap), 'Goccia.VM.FrameCap');{$ENDIF}
 {$IFDEF CPUWASM}{$ELSE}ThreadStateAdd(Frames, SizeOf(Frames), 'Goccia.VM.Frames');{$ENDIF}
@@ -163,16 +166,31 @@ ThreadStateAdd(LimitHeapBytes, SizeOf(LimitHeapBytes), 'Goccia.VM.LimitHeapBytes
 ThreadStateAdd(MemRefusals, SizeOf(MemRefusals), 'Goccia.VM.MemRefusals');
 ThreadStateAdd(LimitRefusedBytes, SizeOf(LimitRefusedBytes), 'Goccia.VM.LimitRefusedBytes');
 ThreadStateAdd(HostAbortText, SizeOf(HostAbortText), 'Goccia.VM.HostAbortText');
+ThreadStateAdd(HostAbortCeiling, SizeOf(HostAbortCeiling), 'Goccia.VM.HostAbortCeiling');
 ThreadStateAdd(MemRefusePending, SizeOf(MemRefusePending), 'Goccia.VM.MemRefusePending');
 ThreadStateAdd(MemDelivering, SizeOf(MemDelivering), 'Goccia.VM.MemDelivering');
-ThreadStateAdd(MemStrikeBytes, SizeOf(MemStrikeBytes), 'Goccia.VM.MemStrikeBytes');
+ThreadStateAdd(MemUnsettled, SizeOf(MemUnsettled), 'Goccia.VM.MemUnsettled');
+ThreadStateAdd(MemLetGo, SizeOf(MemLetGo), 'Goccia.VM.MemLetGo');
+ThreadStateAdd(MemCrossed, SizeOf(MemCrossed), 'Goccia.VM.MemCrossed');
+ThreadStateAdd(MemHeldLast, SizeOf(MemHeldLast), 'Goccia.VM.MemHeldLast');
+ThreadStateAdd(MemLack, SizeOf(MemLack), 'Goccia.VM.MemLack');
+ThreadStateAdd(MemMarkHeld, SizeOf(MemMarkHeld), 'Goccia.VM.MemMarkHeld');
+ThreadStateAdd(MemMarkLack, SizeOf(MemMarkLack), 'Goccia.VM.MemMarkLack');
+ThreadStateAdd(MemHeldAt, SizeOf(MemHeldAt), 'Goccia.VM.MemHeldAt');
+ThreadStateAdd(MemLeast, SizeOf(MemLeast), 'Goccia.VM.MemLeast');
 ThreadStateAdd(MemStrikes, SizeOf(MemStrikes), 'Goccia.VM.MemStrikes');
+ThreadStateAdd(MemStrikesBefore, SizeOf(MemStrikesBefore), 'Goccia.VM.MemStrikesBefore');
+ThreadStateAdd(MemSettles, SizeOf(MemSettles), 'Goccia.VM.MemSettles');
+ThreadStateAdd(MemSettledStop, SizeOf(MemSettledStop), 'Goccia.VM.MemSettledStop');
+ThreadStateAdd(MemRefusedBytes, SizeOf(MemRefusedBytes), 'Goccia.VM.MemRefusedBytes');
 ThreadStateAdd(ActiveRunAbort, SizeOf(ActiveRunAbort), 'Goccia.VM.ActiveRunAbort');
 ThreadStateAddOwned(NestingFloor, SizeOf(NestingFloor), 'Goccia.VM.NestingFloor');
 ThreadStateAddOwned(JitSetupDepth, SizeOf(JitSetupDepth), 'Goccia.VM.JitSetupDepth');
+ThreadStateAddOwned(JitInterpretOnly, SizeOf(JitInterpretOnly), 'Goccia.VM.JitInterpretOnly');
 ThreadStateAdd(HostException, SizeOf(HostException), 'Goccia.VM.HostException');
 ThreadStateAdd(HostExceptionAddr, SizeOf(HostExceptionAddr), 'Goccia.VM.HostExceptionAddr');
 ThreadStateAdd(HostExceptionAborts, SizeOf(HostExceptionAborts), 'Goccia.VM.HostExceptionAborts');
+ThreadStateAdd(HostExceptionRaised, SizeOf(HostExceptionRaised), 'Goccia.VM.HostExceptionRaised');
 ThreadStateAdd(AuditSiteSet, SizeOf(AuditSiteSet), 'Goccia.VM.AuditSiteSet');
 ThreadStateAdd(AuditSiteSource, SizeOf(AuditSiteSource), 'Goccia.VM.AuditSiteSource');
 ThreadStateAdd(AuditSiteLine, SizeOf(AuditSiteLine), 'Goccia.VM.AuditSiteLine');
@@ -235,22 +253,269 @@ ThreadStateAdd(ReentryBackstop, SizeOf(ReentryBackstop), 'Goccia.VM.ReentryBacks
 {$IFDEF GOCCIA_HIDDEN_CALL_STACK}ThreadStateAdd(ReentryDepthGrant, SizeOf(ReentryDepthGrant), 'Goccia.VM.ReentryDepthGrant');{$ENDIF}
 ThreadStateAdd(TypeofAtoms, SizeOf(TypeofAtoms), 'Goccia.VM.TypeofAtoms');
 ThreadStateAdd(GenNextNative, SizeOf(GenNextNative), 'Goccia.VM.GenNextNative');
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitBuf, SizeOf(JitBuf), 'Goccia.VM.JitBuf');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitCap, SizeOf(JitCap), 'Goccia.VM.JitCap');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitLen, SizeOf(JitLen), 'Goccia.VM.JitLen');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitTargetRoom, SizeOf(JitTargetRoom), 'Goccia.VM.JitTargetRoom');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitPadAt, SizeOf(JitPadAt), 'Goccia.VM.JitPadAt');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitPadEnd, SizeOf(JitPadEnd), 'Goccia.VM.JitPadEnd');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitVarRefs, SizeOf(JitVarRefs), 'Goccia.VM.JitVarRefs');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitVarRefCount, SizeOf(JitVarRefCount), 'Goccia.VM.JitVarRefCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitFixes, SizeOf(JitFixes), 'Goccia.VM.JitFixes');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitFixCount, SizeOf(JitFixCount), 'Goccia.VM.JitFixCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitNative, SizeOf(JitNative), 'Goccia.VM.JitNative');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitExitOf, SizeOf(JitExitOf), 'Goccia.VM.JitExitOf');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitTakenAt, SizeOf(JitTakenAt), 'Goccia.VM.JitTakenAt');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitLoopHead, SizeOf(JitLoopHead), 'Goccia.VM.JitLoopHead');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitHeadEntry, SizeOf(JitHeadEntry), 'Goccia.VM.JitHeadEntry');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitTaken, SizeOf(JitTaken), 'Goccia.VM.JitTaken');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitCharging, SizeOf(JitCharging), 'Goccia.VM.JitCharging');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitCurPC, SizeOf(JitCurPC), 'Goccia.VM.JitCurPC');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitLeader, SizeOf(JitLeader), 'Goccia.VM.JitLeader');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitBlockEnd, SizeOf(JitBlockEnd), 'Goccia.VM.JitBlockEnd');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitUncharged, SizeOf(JitUncharged), 'Goccia.VM.JitUncharged');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitExitR, SizeOf(JitExitR), 'Goccia.VM.JitExitR');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitExitRN, SizeOf(JitExitRN), 'Goccia.VM.JitExitRN');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitFixDest, SizeOf(JitFixDest), 'Goccia.VM.JitFixDest');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitChargeFails, SizeOf(JitChargeFails), 'Goccia.VM.JitChargeFails');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitChargeInline, SizeOf(JitChargeInline), 'Goccia.VM.JitChargeInline');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitChargeFailCount, SizeOf(JitChargeFailCount), 'Goccia.VM.JitChargeFailCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDirect, SizeOf(JitDirect), 'Goccia.VM.JitDirect');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDFix, SizeOf(JitDFix), 'Goccia.VM.JitDFix');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDFixCount, SizeOf(JitDFixCount), 'Goccia.VM.JitDFixCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDCurPC, SizeOf(JitDCurPC), 'Goccia.VM.JitDCurPC');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDYield, SizeOf(JitDYield), 'Goccia.VM.JitDYield');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDYCount, SizeOf(JitDYCount), 'Goccia.VM.JitDYCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDNormalAt, SizeOf(JitDNormalAt), 'Goccia.VM.JitDNormalAt');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitIterGen, SizeOf(JitIterGen), 'Goccia.VM.JitIterGen');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitIterY, SizeOf(JitIterY), 'Goccia.VM.JitIterY');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitIterOnceD, SizeOf(JitIterOnceD), 'Goccia.VM.JitIterOnceD');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitIterOnceM, SizeOf(JitIterOnceM), 'Goccia.VM.JitIterOnceM');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitIterClearD, SizeOf(JitIterClearD), 'Goccia.VM.JitIterClearD');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitIterQuiet, SizeOf(JitIterQuiet), 'Goccia.VM.JitIterQuiet');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitIGFix, SizeOf(JitIGFix), 'Goccia.VM.JitIGFix');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitIGAft, SizeOf(JitIGAft), 'Goccia.VM.JitIGAft');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitIGFixN, SizeOf(JitIGFixN), 'Goccia.VM.JitIGFixN');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitIGAftN, SizeOf(JitIGAftN), 'Goccia.VM.JitIGAftN');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitTDOnceOk, SizeOf(JitTDOnceOk), 'Goccia.VM.JitTDOnceOk');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitCodeMappings, SizeOf(JitCodeMappings), 'Goccia.VM.JitCodeMappings');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitCodeMappingCount, SizeOf(JitCodeMappingCount), 'Goccia.VM.JitCodeMappingCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(JitSpareCode, SizeOf(JitSpareCode), 'Goccia.VM.JitSpareCode');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(JitCompiled, SizeOf(JitCompiled), 'Goccia.VM.JitCompiled');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(JitPlaceTried, SizeOf(JitPlaceTried), 'Goccia.VM.JitPlaceTried');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(JitNoPlace, SizeOf(JitNoPlace), 'Goccia.VM.JitNoPlace');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitNextCode, SizeOf(JitNextCode), 'Goccia.VM.JitNextCode');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitEngines, SizeOf(JitEngines), 'Goccia.VM.JitEngines');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitStubMappings, SizeOf(JitStubMappings), 'Goccia.VM.JitStubMappings');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitStubMappingCount, SizeOf(JitStubMappingCount), 'Goccia.VM.JitStubMappingCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitPairPC, SizeOf(JitPairPC), 'Goccia.VM.JitPairPC');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitSlowJump, SizeOf(JitSlowJump), 'Goccia.VM.JitSlowJump');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitSlow, SizeOf(JitSlow), 'Goccia.VM.JitSlow');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitSlowList, SizeOf(JitSlowList), 'Goccia.VM.JitSlowList');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitSlowCount, SizeOf(JitSlowCount), 'Goccia.VM.JitSlowCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDefer, SizeOf(JitDefer), 'Goccia.VM.JitDefer');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDeferCount, SizeOf(JitDeferCount), 'Goccia.VM.JitDeferCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDeferJumps, SizeOf(JitDeferJumps), 'Goccia.VM.JitDeferJumps');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDeferJumpCount, SizeOf(JitDeferJumpCount), 'Goccia.VM.JitDeferJumpCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitYieldLiveOf, SizeOf(JitYieldLiveOf), 'Goccia.VM.JitYieldLiveOf');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitYieldLiveT, SizeOf(JitYieldLiveT), 'Goccia.VM.JitYieldLiveT');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitTAEnds, SizeOf(JitTAEnds), 'Goccia.VM.JitTAEnds');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitTAEndCount, SizeOf(JitTAEndCount), 'Goccia.VM.JitTAEndCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitCallStub, SizeOf(JitCallStub), 'Goccia.VM.JitCallStub');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitCallStubObj, SizeOf(JitCallStubObj), 'Goccia.VM.JitCallStubObj');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitICGetHitCode, SizeOf(JitICGetHitCode), 'Goccia.VM.JitICGetHitCode');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitKeyedGetCode, SizeOf(JitKeyedGetCode), 'Goccia.VM.JitKeyedGetCode');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitCallPost, SizeOf(JitCallPost), 'Goccia.VM.JitCallPost');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitNewStub, SizeOf(JitNewStub), 'Goccia.VM.JitNewStub');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitGetterStub, SizeOf(JitGetterStub), 'Goccia.VM.JitGetterStub');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitGenStepStub, SizeOf(JitGenStepStub), 'Goccia.VM.JitGenStepStub');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitCallColdJ, SizeOf(JitCallColdJ), 'Goccia.VM.JitCallColdJ');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDepth, SizeOf(JitDepth), 'Goccia.VM.JitDepth');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDepthMax, SizeOf(JitDepthMax), 'Goccia.VM.JitDepthMax');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitStackFloor, SizeOf(JitStackFloor), 'Goccia.VM.JitStackFloor');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(GenStepRet, SizeOf(GenStepRet), 'Goccia.VM.GenStepRet');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDefCaches, SizeOf(JitDefCaches), 'Goccia.VM.JitDefCaches');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitDefCacheCount, SizeOf(JitDefCacheCount), 'Goccia.VM.JitDefCacheCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDefList, SizeOf(JitDefList), 'Goccia.VM.JitDefList');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitPrivList, SizeOf(JitPrivList), 'Goccia.VM.JitPrivList');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDefListCount, SizeOf(JitDefListCount), 'Goccia.VM.JitDefListCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitPrivListCount, SizeOf(JitPrivListCount), 'Goccia.VM.JitPrivListCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(InstOfCache, SizeOf(InstOfCache), 'Goccia.VM.InstOfCache');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitInfo, SizeOf(JitInfo), 'Goccia.VM.JitInfo');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitStarFail, SizeOf(JitStarFail), 'Goccia.VM.JitStarFail');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitStarFailCount, SizeOf(JitStarFailCount), 'Goccia.VM.JitStarFailCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ON, SizeOf(ON), 'Goccia.VM.ON');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ONCount, SizeOf(ONCount), 'Goccia.VM.ONCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OB, SizeOf(OB), 'Goccia.VM.OB');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OBCount, SizeOf(OBCount), 'Goccia.VM.OBCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OBlockOf, SizeOf(OBlockOf), 'Goccia.VM.OBlockOf');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OExit, SizeOf(OExit), 'Goccia.VM.OExit');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OEmbed, SizeOf(OEmbed), 'Goccia.VM.OEmbed');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTypeofAtom, SizeOf(OTypeofAtom), 'Goccia.VM.OTypeofAtom');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OEmbedNode, SizeOf(OEmbedNode), 'Goccia.VM.OEmbedNode');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OCurPC, SizeOf(OCurPC), 'Goccia.VM.OCurPC');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OElemSpec, SizeOf(OElemSpec), 'Goccia.VM.OElemSpec');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OCaptured, SizeOf(OCaptured), 'Goccia.VM.OCaptured');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OCapList, SizeOf(OCapList), 'Goccia.VM.OCapList');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPropSlot, SizeOf(OPropSlot), 'Goccia.VM.OPropSlot');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPropShape, SizeOf(OPropShape), 'Goccia.VM.OPropShape');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPropKind, SizeOf(OPropKind), 'Goccia.VM.OPropKind');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPropVK, SizeOf(OPropVK), 'Goccia.VM.OPropVK');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPropNew, SizeOf(OPropNew), 'Goccia.VM.OPropNew');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OAllocCap, SizeOf(OAllocCap), 'Goccia.VM.OAllocCap');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ODefSlot, SizeOf(ODefSlot), 'Goccia.VM.ODefSlot');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ODefShape, SizeOf(ODefShape), 'Goccia.VM.ODefShape');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ODefNew, SizeOf(ODefNew), 'Goccia.VM.ODefNew');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OFactCap, SizeOf(OFactCap), 'Goccia.VM.OFactCap');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OEndCap, SizeOf(OEndCap), 'Goccia.VM.OEndCap');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OFactInl, SizeOf(OFactInl), 'Goccia.VM.OFactInl');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OEndInl, SizeOf(OEndInl), 'Goccia.VM.OEndInl');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OQClo, SizeOf(OQClo), 'Goccia.VM.OQClo');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OQStatic, SizeOf(OQStatic), 'Goccia.VM.OQStatic');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OSpecFr, SizeOf(OSpecFr), 'Goccia.VM.OSpecFr');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OSpecMemo, SizeOf(OSpecMemo), 'Goccia.VM.OSpecMemo');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPendR, SizeOf(OPendR), 'Goccia.VM.OPendR');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPendShape, SizeOf(OPendShape), 'Goccia.VM.OPendShape');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPendKind, SizeOf(OPendKind), 'Goccia.VM.OPendKind');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPendCap, SizeOf(OPendCap), 'Goccia.VM.OPendCap');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OValId, SizeOf(OValId), 'Goccia.VM.OValId');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OObjVal, SizeOf(OObjVal), 'Goccia.VM.OObjVal');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OObjB, SizeOf(OObjB), 'Goccia.VM.OObjB');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OValNext, SizeOf(OValNext), 'Goccia.VM.OValNext');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLd, SizeOf(OLd), 'Goccia.VM.OLd');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLdN, SizeOf(OLdN), 'Goccia.VM.OLdN');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OEndValId, SizeOf(OEndValId), 'Goccia.VM.OEndValId');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OEndLd, SizeOf(OEndLd), 'Goccia.VM.OEndLd');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OHeldTag, SizeOf(OHeldTag), 'Goccia.VM.OHeldTag');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OReuseT, SizeOf(OReuseT), 'Goccia.VM.OReuseT');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPropIC, SizeOf(OPropIC), 'Goccia.VM.OPropIC');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPropAcc, SizeOf(OPropAcc), 'Goccia.VM.OPropAcc');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OMathSpec, SizeOf(OMathSpec), 'Goccia.VM.OMathSpec');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ODVSpec, SizeOf(ODVSpec), 'Goccia.VM.ODVSpec');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPropNat, SizeOf(OPropNat), 'Goccia.VM.OPropNat');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OInlMax, SizeOf(OInlMax), 'Goccia.VM.OInlMax');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OElemChecked, SizeOf(OElemChecked), 'Goccia.VM.OElemChecked');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OElemTA, SizeOf(OElemTA), 'Goccia.VM.OElemTA');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OElemFrom, SizeOf(OElemFrom), 'Goccia.VM.OElemFrom');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OElemTAW, SizeOf(OElemTAW), 'Goccia.VM.OElemTAW');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OShapeChk, SizeOf(OShapeChk), 'Goccia.VM.OShapeChk');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OShapeChkKind, SizeOf(OShapeChkKind), 'Goccia.VM.OShapeChkKind');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OShapeChkPC, SizeOf(OShapeChkPC), 'Goccia.VM.OShapeChkPC');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OShapeChkCap, SizeOf(OShapeChkCap), 'Goccia.VM.OShapeChkCap');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OHoldE, SizeOf(OHoldE), 'Goccia.VM.OHoldE');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OHoldPC, SizeOf(OHoldPC), 'Goccia.VM.OHoldPC');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OHoldCount, SizeOf(OHoldCount), 'Goccia.VM.OHoldCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OHoldChk, SizeOf(OHoldChk), 'Goccia.VM.OHoldChk');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OFChk, SizeOf(OFChk), 'Goccia.VM.OFChk');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OFChkCount, SizeOf(OFChkCount), 'Goccia.VM.OFChkCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OAsmShape, SizeOf(OAsmShape), 'Goccia.VM.OAsmShape');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OAsmKind, SizeOf(OAsmKind), 'Goccia.VM.OAsmKind');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OAsmInl, SizeOf(OAsmInl), 'Goccia.VM.OAsmInl');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OAsmFb, SizeOf(OAsmFb), 'Goccia.VM.OAsmFb');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTASlot, SizeOf(OTASlot), 'Goccia.VM.OTASlot');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTAKMax, SizeOf(OTAKMax), 'Goccia.VM.OTAKMax');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTADisp, SizeOf(OTADisp), 'Goccia.VM.OTADisp');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLTC, SizeOf(OLTC), 'Goccia.VM.OLTC');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLTCCount, SizeOf(OLTCCount), 'Goccia.VM.OLTCCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLTCOf, SizeOf(OLTCOf), 'Goccia.VM.OLTCOf');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLoopOnce, SizeOf(OLoopOnce), 'Goccia.VM.OLoopOnce');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLoopOnceCount, SizeOf(OLoopOnceCount), 'Goccia.VM.OLoopOnceCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OOnceOf, SizeOf(OOnceOf), 'Goccia.VM.OOnceOf');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OOnceClr, SizeOf(OOnceClr), 'Goccia.VM.OOnceClr');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OOnceCallee, SizeOf(OOnceCallee), 'Goccia.VM.OOnceCallee');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OOnceGuardW, SizeOf(OOnceGuardW), 'Goccia.VM.OOnceGuardW');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OFactShape, SizeOf(OFactShape), 'Goccia.VM.OFactShape');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OFactKind, SizeOf(OFactKind), 'Goccia.VM.OFactKind');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OEndShape, SizeOf(OEndShape), 'Goccia.VM.OEndShape');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OEndKind, SizeOf(OEndKind), 'Goccia.VM.OEndKind');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OVLen, SizeOf(OVLen), 'Goccia.VM.OVLen');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OVCode, SizeOf(OVCode), 'Goccia.VM.OVCode');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OVTpl, SizeOf(OVTpl), 'Goccia.VM.OVTpl');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OVPC, SizeOf(OVPC), 'Goccia.VM.OVPC');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OVFb, SizeOf(OVFb), 'Goccia.VM.OVFb');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OVRole, SizeOf(OVRole), 'Goccia.VM.OVRole');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OVSite, SizeOf(OVSite), 'Goccia.VM.OVSite');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OVFrame, SizeOf(OVFrame), 'Goccia.VM.OVFrame');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OSites, SizeOf(OSites), 'Goccia.VM.OSites');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OSiteCount, SizeOf(OSiteCount), 'Goccia.VM.OSiteCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OInlBan, SizeOf(OInlBan), 'Goccia.VM.OInlBan');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OInlBanned, SizeOf(OInlBanned), 'Goccia.VM.OInlBanned');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OFS, SizeOf(OFS), 'Goccia.VM.OFS');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OFSCount, SizeOf(OFSCount), 'Goccia.VM.OFSCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OMaskSlot, SizeOf(OMaskSlot), 'Goccia.VM.OMaskSlot');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPhiArg, SizeOf(OPhiArg), 'Goccia.VM.OPhiArg');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OPhiArgCount, SizeOf(OPhiArgCount), 'Goccia.VM.OPhiArgCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ORepl, SizeOf(ORepl), 'Goccia.VM.ORepl');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OOrder, SizeOf(OOrder), 'Goccia.VM.OOrder');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OOrderCount, SizeOf(OOrderCount), 'Goccia.VM.OOrderCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OT, SizeOf(OT), 'Goccia.VM.OT');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OInfo, SizeOf(OInfo), 'Goccia.VM.OInfo');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ORegs, SizeOf(ORegs), 'Goccia.VM.ORegs');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OCover, SizeOf(OCover), 'Goccia.VM.OCover');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OSiteTop, SizeOf(OSiteTop), 'Goccia.VM.OSiteTop');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OElided, SizeOf(OElided), 'Goccia.VM.OElided');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OVDesc, SizeOf(OVDesc), 'Goccia.VM.OVDesc');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OVDescCount, SizeOf(OVDescCount), 'Goccia.VM.OVDescCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OMatMax, SizeOf(OMatMax), 'Goccia.VM.OMatMax');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OMatSlot, SizeOf(OMatSlot), 'Goccia.VM.OMatSlot');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OVDropReg, SizeOf(OVDropReg), 'Goccia.VM.OVDropReg');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLive, SizeOf(OLive), 'Goccia.VM.OLive');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLiveW, SizeOf(OLiveW), 'Goccia.VM.OLiveW');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTplLive, SizeOf(OTplLive), 'Goccia.VM.OTplLive');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OHandlerLive, SizeOf(OHandlerLive), 'Goccia.VM.OHandlerLive');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTplLiveTryPC, SizeOf(OTplLiveTryPC), 'Goccia.VM.OTplLiveTryPC');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTplLiveCov, SizeOf(OTplLiveCov), 'Goccia.VM.OTplLiveCov');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OWritten, SizeOf(OWritten), 'Goccia.VM.OWritten');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OExitLive, SizeOf(OExitLive), 'Goccia.VM.OExitLive');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OInTry, SizeOf(OInTry), 'Goccia.VM.OInTry');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OInlTry, SizeOf(OInlTry), 'Goccia.VM.OInlTry');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLeaveFbPC, SizeOf(OLeaveFbPC), 'Goccia.VM.OLeaveFbPC');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLeaveNoteReg, SizeOf(OLeaveNoteReg), 'Goccia.VM.OLeaveNoteReg');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OLeaveNotePC, SizeOf(OLeaveNotePC), 'Goccia.VM.OLeaveNotePC');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OIterDone, SizeOf(OIterDone), 'Goccia.VM.OIterDone');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ONumUse, SizeOf(ONumUse), 'Goccia.VM.ONumUse');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OMap, SizeOf(OMap), 'Goccia.VM.OMap');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OUpvNode, SizeOf(OUpvNode), 'Goccia.VM.OUpvNode');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OUpvEp, SizeOf(OUpvEp), 'Goccia.VM.OUpvEp');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OUpvBlk, SizeOf(OUpvBlk), 'Goccia.VM.OUpvBlk');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OUpvEpoch, SizeOf(OUpvEpoch), 'Goccia.VM.OUpvEpoch');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OUpvB, SizeOf(OUpvB), 'Goccia.VM.OUpvB');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OFail, SizeOf(OFail), 'Goccia.VM.OFail');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OSpills, SizeOf(OSpills), 'Goccia.VM.OSpills');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OFrame, SizeOf(OFrame), 'Goccia.VM.OFrame');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OUsesR14, SizeOf(OUsesR14), 'Goccia.VM.OUsesR14');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OBPSlot, SizeOf(OBPSlot), 'Goccia.VM.OBPSlot');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OScratch, SizeOf(OScratch), 'Goccia.VM.OScratch');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OEntry, SizeOf(OEntry), 'Goccia.VM.OEntry');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OGuards, SizeOf(OGuards), 'Goccia.VM.OGuards');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OGuardJumps, SizeOf(OGuardJumps), 'Goccia.VM.OGuardJumps');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OGJ, SizeOf(OGJ), 'Goccia.VM.OGJ');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OCold, SizeOf(OCold), 'Goccia.VM.OCold');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OColdCount, SizeOf(OColdCount), 'Goccia.VM.OColdCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OGJCount, SizeOf(OGJCount), 'Goccia.VM.OGJCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OBranchFix, SizeOf(OBranchFix), 'Goccia.VM.OBranchFix');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OBranchFixCount, SizeOf(OBranchFixCount), 'Goccia.VM.OBranchFixCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ORaxReg, SizeOf(ORaxReg), 'Goccia.VM.ORaxReg');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ORaxAt, SizeOf(ORaxAt), 'Goccia.VM.ORaxAt');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTACacheX, SizeOf(OTACacheX), 'Goccia.VM.OTACacheX');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTACacheS, SizeOf(OTACacheS), 'Goccia.VM.OTACacheS');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTACacheAt, SizeOf(OTACacheAt), 'Goccia.VM.OTACacheAt');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OOnceFastL, SizeOf(OOnceFastL), 'Goccia.VM.OOnceFastL');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OOnceFastN, SizeOf(OOnceFastN), 'Goccia.VM.OOnceFastN');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTagRaxOk, SizeOf(OTagRaxOk), 'Goccia.VM.OTagRaxOk');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OTagRax, SizeOf(OTagRax), 'Goccia.VM.OTagRax');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OEpochOk, SizeOf(OEpochOk), 'Goccia.VM.OEpochOk');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OEpoch, SizeOf(OEpoch), 'Goccia.VM.OEpoch');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OUntagReg, SizeOf(OUntagReg), 'Goccia.VM.OUntagReg');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OUntagR, SizeOf(OUntagR), 'Goccia.VM.OUntagR');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OUntagAt, SizeOf(OUntagAt), 'Goccia.VM.OUntagAt');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OCurBlk, SizeOf(OCurBlk), 'Goccia.VM.OCurBlk');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OCurIdx, SizeOf(OCurIdx), 'Goccia.VM.OCurIdx');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(OptCellChunks, SizeOf(OptCellChunks), 'Goccia.VM.OptCellChunks');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(OptCellCount, SizeOf(OptCellCount), 'Goccia.VM.OptCellCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(ODblShapes, SizeOf(ODblShapes), 'Goccia.VM.ODblShapes');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(ODblShapeCount, SizeOf(ODblShapeCount), 'Goccia.VM.ODblShapeCount');{$ENDIF}
-ThreadStateAddOwned(JitInterpretOnly, SizeOf(JitInterpretOnly), 'Goccia.VM.JitInterpretOnly');
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OQuickFailed, SizeOf(OQuickFailed), 'Goccia.VM.OQuickFailed');{$ENDIF}
 ThreadStateAdd(CovSerial, SizeOf(CovSerial), 'Goccia.VM.CovSerial');
 ThreadStateAdd(CovSource, SizeOf(CovSource), 'Goccia.VM.CovSource');
 ThreadStateAdd(CovFile, SizeOf(CovFile), 'Goccia.VM.CovFile');

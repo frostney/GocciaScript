@@ -84,14 +84,25 @@ type
   end;
 
   TGocciaBlockStatement = class(TGocciaStatement)
-  private
+  protected
+    // May be nil when the block has no statements: the parser leaves it nil
+    // for an empty `{}` statement until something asks for Nodes, which is
+    // most of what such a block cost to parse and free (#3938). Other empty
+    // bodies may still have a list. Protected for the test that checks it.
     FNodes: TObjectList<TGocciaASTNode>;
+  private
+    function GetNodes: TObjectList<TGocciaASTNode>; inline;
+    procedure CreateNodes;
   public
     procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
+    // ANodes may be nil for a block with no statements.
     constructor Create(const ANodes: TObjectList<TGocciaASTNode>;
       const ASpan: TGocciaSourceSpan);
     destructor Destroy; override;
-    property Nodes: TObjectList<TGocciaASTNode> read FNodes;
+    // How many statements the block holds, without creating the list of an
+    // empty block. A reader that walks every statement asks this first.
+    function NodeCount: Integer; inline;
+    property Nodes: TObjectList<TGocciaASTNode> read GetNodes;
   end;
 
   { A function body the parser skipped for a host that compiles it when the
@@ -380,6 +391,20 @@ type
     TypeRanges: TGocciaTypeRangeArray;
   end;
 
+  { A class member that defines nothing: an overload signature, or an abstract
+    member without a body or a value. What the parser read of it as an
+    expression is kept, never to run, for the early errors that the compiler
+    finds in it. Key is a computed name's, nil for another. Header has the
+    parameters and an empty body, nil when no parameter holds an expression. }
+  TGocciaErasedClassMember = record
+    Decorators: TGocciaDecoratorList;
+    Key: TGocciaExpression;
+    Header: TGocciaFunctionExpression;
+    IsConstructor: Boolean;
+  end;
+
+  TGocciaErasedClassMemberArray = array of TGocciaErasedClassMember;
+
   TGocciaFieldOrderEntry = record
     Name: string;
     IsPrivate: Boolean;
@@ -433,6 +458,7 @@ type
     FDecorators: TGocciaDecoratorList;
     FElements: TGocciaClassElementArray;
     FFieldOrder: TGocciaFieldOrderEntryArray;
+    FErasedMembers: TGocciaErasedClassMemberArray;
     FNameOffset: Integer;
     FSourceRange: TGocciaLazySourceText;
 
@@ -502,6 +528,9 @@ type
     // where the name starts in the source: an auto-initialized member's
     // run-time TypeError is reported there
     NameOffset: Integer;
+    // where the initializer starts in the source, 0 when there is none: its
+    // run-time TypeError is reported there (#2932)
+    InitializerOffset: Integer;
   end;
 
   TGocciaEnumDeclaration = class(TGocciaStatement)
@@ -827,6 +856,7 @@ type
     FTypeRanges: TGocciaTypeRangeArray;
     FSignatureParameters: TGocciaParameterArray;
     FSignatureTypeRanges: TGocciaTypeRangeArray;
+    FSignatureHeader: TGocciaFunctionExpression;
   public
     constructor Create(const ASpan: TGocciaSourceSpan;
       const AErasedTypeKind: TGocciaErasedTypeKind = etkNone);
@@ -850,6 +880,28 @@ type
       read FSignatureParameters;
     property SignatureTypeRanges: TGocciaTypeRangeArray
       read FSignatureTypeRanges;
+    { An overload signature's parameters and an empty body, never run, for the
+      early errors that the compiler finds in the parameters' expressions
+      (TGocciaProgram.HoldsUnrunCode). nil when no parameter holds one. }
+    property SignatureHeader: TGocciaFunctionExpression
+      read FSignatureHeader write FSignatureHeader;
+  end;
+
+  { A statement of a kind that is off, read under warning recovery, which an
+    empty statement stands for. Skipped never runs and is kept for the early
+    errors that the compiler finds in it (TGocciaProgram.HoldsUnrunCode).
+    ReadAsNonStrict is a `with` statement's, which is read as non-strict code
+    in strict code. Skipped is no child of the tree: what looks for code that
+    runs does not see it. }
+  TGocciaSkippedStatement = class(TGocciaEmptyStatement)
+  private
+    FSkipped: TGocciaStatement;
+    FReadAsNonStrict: Boolean;
+  public
+    constructor Create(const ASkipped: TGocciaStatement;
+      const ASpan: TGocciaSourceSpan; const AReadAsNonStrict: Boolean = False);
+    property Skipped: TGocciaStatement read FSkipped;
+    property ReadAsNonStrict: Boolean read FReadAsNonStrict;
   end;
 
   TGocciaCaseClause = class(TGocciaASTNode)
@@ -956,7 +1008,7 @@ begin
     Exit;
 
   Block := TGocciaBlockStatement(ABody);
-  for I := 0 to Block.Nodes.Count - 1 do
+  for I := 0 to Block.NodeCount - 1 do
   begin
     if DirectiveStatementIsUseStrict(Block.Nodes[I],
       ContinuesDirectivePrologue) then
@@ -1037,10 +1089,33 @@ end;
     FNodes := ANodes;
   end;
 
+  function TGocciaBlockStatement.GetNodes: TObjectList<TGocciaASTNode>;
+  begin
+    if FNodes = nil then
+      CreateNodes;
+    Result := FNodes;
+  end;
+
+  // Out of line, so a read of a block that has its list stays a field read.
+  // A tree is read on the thread of the engine that parsed it, so this write
+  // needs no synchronisation.
+  procedure TGocciaBlockStatement.CreateNodes;
+  begin
+    FNodes := TObjectList<TGocciaASTNode>.Create(True);
+  end;
+
+  function TGocciaBlockStatement.NodeCount: Integer;
+  begin
+    if FNodes = nil then
+      Result := 0
+    else
+      Result := FNodes.Count;
+  end;
+
   constructor TGocciaLazyFunctionBody.Create(const ALazyId: Integer;
     const ASpan: TGocciaSourceSpan);
   begin
-    inherited Create(TObjectList<TGocciaASTNode>.Create(True), ASpan);
+    inherited Create(nil, ASpan);
     FLazyId := ALazyId;
   end;
 
@@ -1402,6 +1477,16 @@ end;
     FErasedTypeKind := AErasedTypeKind;
   end;
 
+  { TGocciaSkippedStatement }
+
+  constructor TGocciaSkippedStatement.Create(const ASkipped: TGocciaStatement;
+    const ASpan: TGocciaSourceSpan; const AReadAsNonStrict: Boolean = False);
+  begin
+    inherited Create(ASpan);
+    FSkipped := ASkipped;
+    FReadAsNonStrict := AReadAsNonStrict;
+  end;
+
   { TGocciaWhileStatement }
 
   constructor TGocciaWhileStatement.Create(const ACondition: TGocciaExpression; const ABody: TGocciaStatement; const ASpan: TGocciaSourceSpan);
@@ -1701,7 +1786,7 @@ procedure TGocciaBlockStatement.ForEachChild(
 var
   I: Integer;
 begin
-  for I := 0 to FNodes.Count - 1 do
+  for I := 0 to NodeCount - 1 do
     AVisitor.VisitChild(FNodes[I]);
 end;
 

@@ -15,8 +15,10 @@ project's static module graph, a script reaches no filesystem, network or
 process unless the host grants it
 ([permissions](docs/permissions.md), [capability audit events](docs/capability-audit.md)),
 and a run can be made deterministic, with a fixed clock and seeded randomness.
-Today the host is a FreePascal application; see
-[Embedding the Engine](docs/embedding.md).
+The host is a FreePascal application
+([Embedding the Engine](docs/embedding.md)), or a program in C or a language that
+calls C, through
+[the shared library](docs/installation.md#the-shared-library).
 
 [![test262 tests passing on main, live from the compatibility dashboard](https://img.shields.io/endpoint?url=https%3A%2F%2Fwww.gocciascript.dev%2Fapi%2Ftest262%2Fbadge)](https://www.gocciascript.dev/compatibility)
 [![CI](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml)
@@ -49,7 +51,7 @@ Today the host is a FreePascal application; see
   V8 or other runtime to install beside the binary (HTTPS on Linux uses the
   system's OpenSSL). Prebuilt for
   macOS and Linux (x64 and arm64) and Windows (x64 and x86), and embeddable
-  in FreePascal applications.
+  in FreePascal applications and, as a shared library, in other languages.
 - **Modern JavaScript and TypeScript.** ES modules, classes with private
   fields, async/await, Temporal, Intl, TC39 type annotations run directly, and
   a Vitest-compatible test runner. GocciaScript also tracks TC39 proposals,
@@ -265,7 +267,7 @@ The documented method set never reaches the ambient host filesystem. See
 for supported options, return types, error shapes, and method-level deviations.
 An embedder can mark parts of the virtual filesystem read-only; a script's
 writes there fail with `EROFS` (see
-[Embedding — Sandbox filesystem](docs/embedding.md#sandbox-filesystem)).
+[Running Programs over Files in Memory](docs/sandbox-host.md#the-files)).
 
 ## Runtime and toolchain features
 
@@ -298,7 +300,7 @@ Non-standard data-format APIs and SemVer are import-only Goccia runtime modules,
 
 `node:async_hooks` is an import-only module too, at Node's own address. It exports `AsyncLocalStorage` and `AsyncResource`, named and on the default export; the `async_hooks` observer API (`createHook`, `executionAsyncId`, and the rest) is out of scope. The engine propagates the async context, so a store bound with `run` survives `await` and every promise-reaction continuation. See the [Async Context reference](docs/built-ins-async-context.md) and [ADR 0112](docs/adr/0112-native-async-local-storage.md).
 
-Native FFI needs an explicit `ffi` grant (`--allow-ffi[=<library>,...]` or `"allow-ffi"` in a config file's `permissions` block). It provides native-layout structures, unions, fixed-length arrays, callbacks, and guarded library lifetimes through GocciaScript's custom bidirectional ABI machinery. See the [FFI reference](docs/built-ins-ffi.md) and [ADR 0095](docs/adr/0095-custom-bidirectional-ffi-abi-engine.md).
+Native FFI needs an explicit `ffi` grant (`--allow-ffi[=<library>,...]` or `"allow-ffi"` in a config file's `permissions` block). It provides native-layout structures, unions, fixed-length arrays, access to native memory through them, callbacks, function pointers, and guarded library lifetimes through GocciaScript's custom bidirectional ABI machinery. See the [FFI reference](docs/built-ins-ffi.md) and [ADR 0095](docs/adr/0095-custom-bidirectional-ffi-abi-engine.md).
 
 See [Built-in Objects](docs/built-ins.md) for the complete API reference.
 
@@ -455,17 +457,30 @@ checks that the artifact's compile profile matches the engine.
 
 ### Reproduce An Execution
 
-Use one fixed JavaScript-visible clock, UTC time zone, and portable random stream:
+Use one fixed JavaScript-visible clock, UTC time zone, `en-US` default locale, and portable random stream:
 
 ```bash
 ./build/GocciaRunner example.js --deterministic
+./build/GocciaRunner example.js --deterministic=42   # other random numbers, the same on every run
 ```
 
-Timeouts and profiling still use the real monotonic clock. The equivalent config key is `"deterministic": true`; embedders can inject their own clock and RNG providers through the engine host environment.
+The number is a [seed](docs/host-environment.md#seeds): run a program under a thousand of them, and repeat a failing run from its seed alone.
+
+Timeouts and profiling still use the real monotonic clock. The equivalent config key is `"deterministic": true`, or the seed; embedders can inject their own clock and RNG providers through the engine host environment.
 
 For repeatable profile counts across a file or directory, use `--profile-deterministic --profile-output=counts.json`; timing fields are zero. See [Profiling](docs/profiling.md#directories-and-deterministic-captures). `--profile=compile` reports lex, parse and compile time and the compiler's work per source function, before execution ([Profiling — Compile Profile](docs/profiling.md#compile-profile---profilecompile)).
 
 For custom providers, pass a JavaScript module to `--host-environment` or implement the Pascal host interfaces. See [Host Environment](docs/host-environment.md) for both examples and the provider contract.
+
+### Wait Without Waiting
+
+`--virtual-timers` gives a script `setTimeout` and `setInterval` on a virtual clock. A wait of three days takes no real time, and `Date` reads three days later:
+
+```bash
+./build/GocciaRunner example.js --virtual-timers
+```
+
+The config key is `"virtual-timers": true`. Do not use it for a script that waits for a server or another program: its waits are over at once. See [Virtual Timers](docs/virtual-timers.md).
 
 ### Start the REPL
 
@@ -620,7 +635,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Language Tables](docs/language-tables.md) | Quick-reference: ECMAScript feature matrix and TC39 proposal status |
 | [Type Annotations](docs/type-annotations.md) | TypeScript-compatible type syntax, `--strict-types`, and the `<` disambiguation rules |
 | [Built-in Objects](docs/built-ins.md) | Available built-ins and API reference |
-| [FFI Built-ins](docs/built-ins-ffi.md) | Native libraries, aggregate types, callbacks, lifetimes, and safety limits |
+| [FFI Built-ins](docs/built-ins-ffi.md) | Native libraries, aggregate types, native memory, callbacks, function pointers, lifetimes, and safety limits |
 | [AST Built-ins](docs/built-ins-ast.md) | The experimental `goccia:ast` module: statement and expression views, type syntax, ranges, tokens, and comments |
 | [Temporal Built-ins](docs/built-ins-temporal.md) | Temporal API: dates, times, durations, time zones |
 | [Binary Data Built-ins](docs/built-ins-binary-data.md) | ArrayBuffer, SharedArrayBuffer, TypedArray API |
@@ -643,8 +658,10 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Provider Imports](docs/provider-imports.md) | `github:` import-map entries, `goccia.lock.json`, the `.goccia` cache, and verify on load |
 | [Virtual Module Configuration](docs/virtual-modules.md) | CLI, config-file, and embedding reference for host-supplied modules |
 | [Several Engines on One Thread](docs/several-engines.md) | Pascal hosts with more than one engine on a thread: calls between them, limits and what is refused |
+| [Running Programs over Files in Memory](docs/sandbox-host.md) | Pascal hosts that run untrusted or generated programs: the files, quotas, nested runs, limits and outcomes |
 | [Running an Engine in Steps](docs/running-in-steps.md) | Pascal hosts with a loop of their own: calls, pending work and timers in real time |
 | [Modules the Host Supplies Later](docs/late-modules.md) | Pascal hosts whose modules take time to arrive, or have names not known in advance |
+| [Virtual Timers](docs/virtual-timers.md) | `--virtual-timers`: `setTimeout` for a script, what `Date` reads after a wait, and when not to use it |
 | [Host Environment](docs/host-environment.md) | Injecting JavaScript-visible clock, time-zone, and random providers |
 | [Permissions](docs/permissions.md) | The capability model: `read`, `net`, `ffi`, `import`, deny-wins, the module-graph exemption, `PermissionDenied` |
 | [Installing GocciaScript](docs/installation.md) | What the install commands do, which systems the tools run on, installing from an archive, and removing them |

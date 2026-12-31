@@ -24,8 +24,8 @@ procedure InitAgentHost;
 implementation
 
 uses
-  Goccia.Engine, Goccia.Shared, Goccia.Atomics, Goccia.Promise, Goccia.ThreadCleanupRegistry, Goccia.EngineFault,
-  Goccia.ThreadState;
+  Goccia.Engine, Goccia.FloatingPoint, Goccia.Shared, Goccia.Atomics, Goccia.Promise, Goccia.ThreadCleanupRegistry, Goccia.EngineFault,
+  Goccia.TimingUtils, Goccia.ThreadState, Goccia.UnicodeStringList;
 
 type
   TArgs = PValue;
@@ -34,7 +34,7 @@ type
   public
     Source: UnicodeString;
     Ceiling: Int64;   { the starting thread's HeapCeiling, the agent's engine's too }
-    Zone: UnicodeString;   { the starting thread's TimeZoneOverride, the agent's too }
+    Zone, Locale: UnicodeString;   { the starting thread's TimeZoneOverride and LocaleOverride, the agent's too }
     { the pending broadcast, guarded by AgentLock }
     MsgBlock: PSharedBlock;
     MsgId: Double;
@@ -49,7 +49,7 @@ type
 var
   AgentLock: TRTLCriticalSection;
   Agents: TList;              { of TAgentThread, guarded by AgentLock }
-  Reports: TStringList;       { guarded by AgentLock }
+  Reports: TUnicodeStringList; { guarded by AgentLock; UTF-16, so a report comes back code unit for code unit }
   StartTicks: QWord;
 
 threadvar
@@ -74,7 +74,7 @@ end;
 
 function Agent_MonotonicNow(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := MkNumber(GetTickCount64 - StartTicks);
+  Res := MkNumber(GetTickMilliseconds - StartTicks);
   Result := True;
 end;
 
@@ -135,7 +135,7 @@ var S: UnicodeString; Have: Boolean;
 begin
   EnterCriticalSection(AgentLock);
   Have := Reports.Count > 0;
-  if Have then begin S := UnicodeString(Reports[0]); Reports.Delete(0); end;
+  if Have then begin S := Reports[0]; Reports.Delete(0); end;
   LeaveCriticalSection(AgentLock);
   if Have then Res := StrFromUnicode(S) else Res := VNull;
   Result := True;
@@ -156,7 +156,7 @@ var S: TValue;
 begin
   if not ToStringV(Arg(Args, Argc, 1), S) then Exit(False);
   EnterCriticalSection(AgentLock);
-  Reports.Add(UTF8Encode(StrToUnicode(StrOf(S))));
+  Reports.Add(StrToUnicode(StrOf(S)));
   LeaveCriticalSection(AgentLock);
   Res := VUndefined;
   Result := True;
@@ -173,6 +173,7 @@ begin
   Source := ASource;
   Ceiling := HeapCeiling;
   Zone := TimeZoneOverride;
+  Locale := LocaleOverride;
   MsgEvent := RTLEventCreate;
   FreeOnTerminate := False;
   inherited Create(True);
@@ -186,7 +187,10 @@ end;
 
 procedure TAgentThread.Execute;
 var Err: UnicodeString; G, Sab, CbArgs: array[0..1] of TValue; R: TValue; B: PSharedBlock; Id: Double;
+  Started: TGocciaFloatingPointState;
 begin
+  { for the thread's whole life: it may have started with the host's rounding and exceptions }
+  EnterGocciaFloatingPointScope(Started);
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
@@ -196,6 +200,7 @@ begin
       try
         EngineInit;
         TimeZoneOverride := Zone;
+        LocaleOverride := Locale;
         try
           AddRoot(@BroadcastCallback); AddRoot(@AgentObj);
           BroadcastCallback := VUndefined;
@@ -282,8 +287,8 @@ initialization
   {$I Goccia.Agent.ThreadState.inc}
   InitCriticalSection(AgentLock);
   Agents := TList.Create;
-  Reports := TStringList.Create;
-  StartTicks := GetTickCount64;
+  Reports := TUnicodeStringList.Create;
+  StartTicks := GetTickMilliseconds;
 
 finalization
   { agents still running when the main script ends are left to the process exit }

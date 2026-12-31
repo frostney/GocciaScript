@@ -5,7 +5,7 @@
 #   ./packaging/apt/build-deb.sh <version> <arch>
 #
 # Where:
-#   <version> — release version without the leading `v` (e.g. 0.6.1)
+#   <version> — release version, as its tag has it (e.g. 0.23.0)
 #   <arch>    — Debian arch name: amd64 (x64) or arm64
 #
 # Pulls the archive from the GitHub release, extracts the toolchain
@@ -26,7 +26,7 @@ esac
 
 REPO="${GOCCIA_REPO:-frostney/GocciaScript}"
 ASSET="gocciascript-${VERSION}-linux-${GOCCIA_ARCH}.tar.gz"
-URL="https://github.com/${REPO}/releases/download/v${VERSION}/${ASSET}"
+URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -60,6 +60,16 @@ fi
 cp "${ROOT}/GocciaTestRunner" "${PKG}/usr/bin/"
 cp "${ROOT}/GocciaREPL" "${PKG}/usr/bin/"
 chmod 755 "${PKG}/usr/bin/Goccia"*
+
+# Archives have the licences from 0.24 on.
+DOC="${PKG}/usr/share/doc/gocciascript"
+for FILE in LICENSE THIRD-PARTY-LICENSES.txt; do
+  if [ -f "${ROOT}/${FILE}" ]; then
+    mkdir -p "$DOC"
+    cp "${ROOT}/${FILE}" "$DOC/"
+    chmod 644 "${DOC}/${FILE}"
+  fi
+done
 
 cat > "${PKG}/DEBIAN/control" <<EOF
 Package: gocciascript

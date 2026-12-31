@@ -67,17 +67,35 @@ procedure RegisterConfigParser(const AExtension: string;
   AParser: TConfigParseFunc);
 
 { Apply configuration entries to the given options.
-  Each entry whose key matches an option long name or config name is applied.
+  An option whose long name or config name is a key takes the values that
+  EffectiveConfigEntries gives for it.
   Options that are already Present are skipped, so CLI options
-  parsed before this call naturally take precedence.
+  parsed before this call naturally take precedence. A flag's false leaves
+  it unset, so that a per-file config can still turn it on.
   Unknown keys are silently skipped (config files may contain
   keys for other subsystems).
   A removed option's key or a command-line-only key raises TCLIUsageError; a
-  flag whose value is not exactly true or false raises TParseError. Options
-  marked RequiresTrust are skipped.
-  For repeatable options, values are accumulated even when Present. }
+  flag whose value is not exactly true or false raises TParseError, and so
+  does a seed flag (TGocciaSeedFlagOption) whose value is not a number either.
+  Options marked RequiresTrust are skipped. }
 procedure ApplyConfigEntries(const AEntries: TConfigEntryArray;
   const AOptions: TOptionArray);
+
+{ The entries that decide AOption, of AEntries in ParseConfigFile's order (a
+  config's own before those of the config it extends).
+  An option of a single value, a flag's false included, has one: the nearest
+  config's. A repeatable option has the values of every config, those of an
+  extended config first, so that a reader for which the last value wins takes
+  the nearest config's. A config that gives the option only empty values, such
+  as an empty array, clears it: the configs it extends add nothing, and the
+  result is empty when no nearer config gives a value either. }
+function EffectiveConfigEntries(const AEntries: TConfigEntryArray;
+  const AOption: TOptionBase): TConfigEntryArray;
+
+{ Whether the config file AConfig is ABase or extends it, through any number of
+  levels. Both are SourcePaths of AEntries, in ParseConfigFile's order. }
+function ConfigIsOrExtends(const AEntries: TConfigEntryArray;
+  const AConfig, ABase: string): Boolean;
 
 { The checks ApplyConfigEntries makes, without applying anything, plus the
   value check (CheckValue) of a TInt64Option. For per-file configs, which are read
@@ -88,11 +106,10 @@ procedure ValidateConfigEntries(const AEntries: TConfigEntryArray;
 
 { Parse a configuration file and return its entries without
   applying them.  Handles the "extends" key: if present, the
-  referenced base config is loaded first and its entries appear
-  before the current file's entries (so the child overrides the
-  parent).  The extends path is resolved relative to the config
-  file's directory.  Circular extends chains are detected and
-  raise an exception. }
+  entries of the config it names follow the current file's own, so
+  the first entry of a key is the nearest file's.  The extends path
+  is resolved relative to the config file's directory.  Circular
+  extends chains are detected and raise an exception. }
 function ParseConfigFile(const APath: string): TConfigEntryArray;
 
 { As ParseConfigFile, for a config whose text AContent the caller has read
@@ -141,6 +158,13 @@ function TryFindConfigEntry(const AEntries: TConfigEntryArray;
 function ResolveFlagOption(const AFlag: TFlagOption;
   const AFileConfig: TConfigEntryArray): Boolean;
 
+{ As ResolveFlagOption for a flag that can carry a seed, with the seed of the
+  place that turned it on: the command line's flag without a seed is seed 0,
+  whatever a config says. ASeed is 0 when the flag is off. The per-file
+  entries have passed ValidateConfigEntries. }
+function ResolveSeedFlagOption(const AFlag: TGocciaSeedFlagOption;
+  const AFileConfig: TConfigEntryArray; out ASeed: Int64): Boolean;
+
 implementation
 
 uses
@@ -150,8 +174,18 @@ uses
 
   Goccia.FileUtils,
   Goccia.JSONParser,
+  Goccia.NumberBits,
   Goccia.NumericText,
   Goccia.TextSemantics;
+
+const
+  { the repeatable key whose config values are read again from the config's
+    own text, as UTF-16, rather than from the option (Goccia.CLI.FileEngine's
+    DefineVirtualModules): a value with an unpaired surrogate loses nothing }
+  CONFIG_KEY_READ_AGAIN_FROM_CONFIG = 'module';
+  { a boolean entry's Value }
+  CONFIG_TRUE = 'true';
+  CONFIG_FALSE = 'false';
 
 { ── Parser registry ────────────────────────────────────────── }
 
@@ -317,9 +351,9 @@ begin
   if FSkipDepth > 0 then
     Exit;
   if AValue then
-    AddScalar('true', cvkBoolean)
+    AddScalar(CONFIG_TRUE, cvkBoolean)
   else
-    AddScalar('false', cvkBoolean);
+    AddScalar(CONFIG_FALSE, cvkBoolean);
 end;
 
 procedure TConfigJSONParser.OnString(const AValue: string);
@@ -460,7 +494,7 @@ var
 begin
   FormatSettings := CreateInvariantFormatSettings;
   if (not IsNan(AValue)) and (not IsInfinite(AValue)) and
-     (Frac(AValue) = 0) and (Abs(AValue) < LARGEST_PRINTED_WHOLE) then
+     IsWhole(AValue) and (Abs(AValue) < LARGEST_PRINTED_WHOLE) then
     Result := Format('%.0f', [AValue], FormatSettings)
   else
     Result := FloatToStr(AValue, FormatSettings);
@@ -488,16 +522,22 @@ begin
   Result := nil;
 end;
 
+{ Whether AEntry carries a value for AOption. }
+function IsValueEntryOf(const AEntry: TConfigEntry;
+  const AOption: TOptionBase): Boolean;
+begin
+  Result := IsValueEntry(AEntry) and
+    (((AOption.ConfigName <> '') and (AEntry.Key = AOption.ConfigName)) or
+     (AEntry.Key = AOption.LongName));
+end;
+
 function FindOptionConfigEntry(const AEntries: TConfigEntryArray;
   const AOption: TOptionBase; out AValue: string): Boolean;
 var
   I: Integer;
 begin
   for I := 0 to High(AEntries) do
-    if IsValueEntry(AEntries[I]) and
-       (((AOption.ConfigName <> '') and
-        (AEntries[I].Key = AOption.ConfigName)) or
-       (AEntries[I].Key = AOption.LongName)) then
+    if IsValueEntryOf(AEntries[I], AOption) then
     begin
       AValue := AEntries[I].Value;
       Exit(True);
@@ -572,12 +612,35 @@ begin
       raise TParseError.CreateFmt('%s: "%s" must be true or false, got %s',
         [ConfigEntryLocation(AEntry), AEntry.Key, DescribeFlagValue(AEntry)]);
   end
+  else if AOption is TGocciaSeedFlagOption then
+  begin
+    if not (AEntry.Kind in [cvkBoolean, cvkNumber]) or AEntry.InArray then
+      raise TParseError.CreateFmt(
+        '%s: "%s" must be true, false or a seed, got %s',
+        [ConfigEntryLocation(AEntry), AEntry.Key, DescribeFlagValue(AEntry)]);
+  end
   else if AOption is TRepeatableOption then
   begin
     if AEntry.Kind in [cvkUnsupported, cvkObject] then
       raise TParseError.CreateFmt(
         '%s: "%s" must be a value or an array of values',
         [ConfigEntryLocation(AEntry), AEntry.Key]);
+    { A repeatable option holds its values as 8-bit text, which puts U+FFFD
+      in place of an unpaired surrogate: such a value would name another
+      file, or be another text, than the one written (ADR 0372). A config's
+      "module" definitions are read again from the config as UTF-16, never
+      from the option, so they keep every code unit. }
+    if not IsWellFormedUTF16(AEntry.Value) and
+       (AEntry.Key <> CONFIG_KEY_READ_AGAIN_FROM_CONFIG) then
+    begin
+      if AOption.NamesHostPath then
+        raise TParseError.Create(ConfigEntryLocation(AEntry) + ': "' +
+          AEntry.Key + '" names ' + AEntry.Value + ' (' +
+          HOST_PATH_MALFORMED_REASON + ')');
+      raise TParseError.Create(ConfigEntryLocation(AEntry) + ': "' +
+        AEntry.Key + '" holds an unpaired surrogate, which the option ' +
+        'cannot keep: ' + AEntry.Value);
+    end;
   end
   else if AEntry.Kind in [cvkUnsupported, cvkObject] then
     raise TParseError.CreateFmt(
@@ -588,6 +651,15 @@ begin
       '%s: "%s" must be a single value, not an array',
       [ConfigEntryLocation(AEntry), AEntry.Key]);
   Result := not AOption.RequiresTrust;
+end;
+
+{ Whether a checked entry turns AOption on or off, as a flag's always does
+  and a seed flag's does when it is no seed }
+function IsFlagValue(const AEntry: TConfigEntry;
+  const AOption: TOptionBase): Boolean;
+begin
+  Result := (AOption is TFlagOption) or
+    ((AOption is TGocciaSeedFlagOption) and (AEntry.Kind = cvkBoolean));
 end;
 
 procedure ValidateConfigEntries(const AEntries: TConfigEntryArray;
@@ -603,7 +675,8 @@ begin
       Continue;
     { a value of another kind of option is read, and judged, where it is used }
     if not (Option is TInt64Option) or
-       (AEntries[I].Kind in [cvkEmptyArray, cvkObject]) then
+       (AEntries[I].Kind in [cvkEmptyArray, cvkObject]) or
+       IsFlagValue(AEntries[I], Option) then
       Continue;
     try
       Option.CheckValue(AEntries[I].Value);
@@ -616,57 +689,111 @@ begin
   end;
 end;
 
+function EffectiveConfigEntries(const AEntries: TConfigEntryArray;
+  const AOption: TOptionBase): TConfigEntryArray;
+var
+  Found: TConfigEntryArray;
+  FoundCount, FirstOfFile, NextFile, I, Count: Integer;
+  HasValue: Boolean;
+begin
+  Result := nil;
+  SetLength(Found, Length(AEntries));
+  FoundCount := 0;
+  for I := 0 to High(AEntries) do
+    if IsValueEntryOf(AEntries[I], AOption) then
+    begin
+      Found[FoundCount] := AEntries[I];
+      Inc(FoundCount);
+      if not (AOption is TRepeatableOption) then
+      begin
+        SetLength(Found, FoundCount);
+        Exit(Found);
+      end;
+    end;
+
+  { The nearest config's values go to the end of the result, those of the
+    config it extends before them, and so on until one clears the option. }
+  SetLength(Result, FoundCount);
+  Count := 0;
+  FirstOfFile := 0;
+  while FirstOfFile < FoundCount do
+  begin
+    HasValue := False;
+    NextFile := FirstOfFile;
+    while (NextFile < FoundCount) and
+      (Found[NextFile].SourcePath = Found[FirstOfFile].SourcePath) do
+    begin
+      HasValue := HasValue or (Found[NextFile].Value <> '');
+      Inc(NextFile);
+    end;
+    if not HasValue then
+      Break;
+    for I := NextFile - 1 downto FirstOfFile do
+      if Found[I].Value <> '' then
+      begin
+        Inc(Count);
+        Result[FoundCount - Count] := Found[I];
+      end;
+    FirstOfFile := NextFile;
+  end;
+  Result := Copy(Result, FoundCount - Count, Count);
+end;
+
+function ConfigIsOrExtends(const AEntries: TConfigEntryArray;
+  const AConfig, ABase: string): Boolean;
+var
+  I: Integer;
+begin
+  { An `extends` chain is a line: the one whose entries come first extends the
+    other. }
+  for I := 0 to High(AEntries) do
+    if AEntries[I].SourcePath = AConfig then
+      Exit(True)
+    else if AEntries[I].SourcePath = ABase then
+      Exit(False);
+  Result := False;
+end;
+
+procedure ApplyConfigEntry(const AEntry: TConfigEntry;
+  const AOption: TOptionBase);
+begin
+  if IsFlagValue(AEntry, AOption) then
+  begin
+    if AEntry.Value = CONFIG_TRUE then
+      AOption.ApplyExplicit('', False);
+    Exit;
+  end;
+  try
+    AOption.Apply(AEntry.Value);
+  except
+    on E: TCLIUsageError do
+      raise;
+    on E: TParseError do
+      RaiseConfigValueError(AEntry, E);
+  end;
+end;
+
 procedure ApplyConfigEntries(const AEntries: TConfigEntryArray;
   const AOptions: TOptionArray);
 var
-  I: Integer;
+  Effective: TConfigEntryArray;
   Option: TOptionBase;
+  I, J: Integer;
 begin
   for I := 0 to High(AEntries) do
   begin
     Option := FindOptionByName(AOptions, AEntries[I].Key);
-    if Option = nil then
-      Continue;
-    if not CheckConfigEntry(AEntries[I], Option) then
-      Continue;
     { An accepted object (a modules descriptor map) is read by its owner. }
-    if AEntries[I].Kind = cvkObject then
+    if (Option = nil) or not CheckConfigEntry(AEntries[I], Option) or
+       (AEntries[I].Kind = cvkObject) or Option.Present then
       Continue;
 
-    { Skip options already set by a higher-priority source (CLI or
-      a child config's explicit empty array).  Repeatable options
-      normally accumulate from config, but not when the CLI set
-      them or when the child config explicitly set an empty array
-      (Present with zero values). }
-    if Option.Present and
-       (not (Option is TRepeatableOption) or
-        Option.FromCommandLine or
-        (TRepeatableOption(Option).Values.Count = 0)) then
-      Continue;
-
-    { Empty-array sentinel: mark the option as present so the
-      explicit empty override is visible, but do not add a value. }
-    if (Option is TRepeatableOption) and
-       (AEntries[I].Value = '') then
-    begin
+    Effective := EffectiveConfigEntries(AEntries, Option);
+    for J := 0 to High(Effective) do
+      ApplyConfigEntry(Effective[J], Option);
+    { Cleared, by an empty array for one: present, without a value. }
+    if (Option is TRepeatableOption) and (Length(Effective) = 0) then
       Option.MarkPresent;
-      Continue;
-    end;
-
-    if Option is TFlagOption then
-    begin
-      if AEntries[I].Value = 'true' then
-        Option.Apply('');
-    end
-    else
-      try
-        Option.Apply(AEntries[I].Value);
-      except
-        on E: TCLIUsageError do
-          raise;
-        on E: TParseError do
-          RaiseConfigValueError(AEntries[I], E);
-      end;
   end;
 end;
 
@@ -737,7 +864,9 @@ begin
   RawExtendsPath := OwnEntries[ExtendsIndex].Value;
   ExtendsPath := RawExtendsPath;
   BaseDir := ExtractFilePath(ExpandFileName(APath));
-  if (ExtractFileDrive(ExtendsPath) = '') and not IsPathDelimiter(ExtendsPath, 1) then
+  if (ExtractFileDrive(ExtendsPath) = '') and
+     not IsPathDelimiter(ExtendsPath, 1) and
+     not IsAbsoluteHostPath(ExtendsPath) then
     ExtendsPath := BaseDir + ExtendsPath;
   ExtendsPath := ExpandFileName(ExtendsPath);
 
@@ -756,15 +885,11 @@ begin
 
   BaseEntries := DoParseConfigFile(ExtendsPath, ADepth + 1);
 
-  { Merge: base entries first, then own entries (minus the extends key).
-    When applied, later entries for the same key win because
-    ApplyConfigEntries skips already-Present options.  However, since
-    we want the child to override the parent, child entries must come
-    first so they get applied first. }
+  { The child's own entries (minus the extends key), then the base's: the
+    first entry of a key is the nearest file's (EffectiveConfigEntries). }
   MergedLen := Length(OwnEntries) - 1 + Length(BaseEntries);
   SetLength(Result, MergedLen);
 
-  { Child entries first (skipping the extends key). }
   MergedLen := 0;
   for I := 0 to High(OwnEntries) do
     if I <> ExtendsIndex then
@@ -773,7 +898,6 @@ begin
       Inc(MergedLen);
     end;
 
-  { Then base entries (parent defaults, applied only if not overridden). }
   for I := 0 to High(BaseEntries) do
   begin
     Result[MergedLen] := BaseEntries[I];
@@ -887,9 +1011,27 @@ begin
   if AFlag.FromCommandLine then
     Result := True
   else if FindOptionConfigEntry(AFileConfig, AFlag, ValueStr) then
-    Result := ValueStr = 'true'
+    Result := ValueStr = CONFIG_TRUE
   else
     Result := AFlag.Present;
+end;
+
+function ResolveSeedFlagOption(const AFlag: TGocciaSeedFlagOption;
+  const AFileConfig: TConfigEntryArray; out ASeed: Int64): Boolean;
+var
+  ValueStr: string;
+begin
+  if AFlag.FromCommandLine or
+     not FindOptionConfigEntry(AFileConfig, AFlag, ValueStr) then
+  begin
+    Result := AFlag.Present;
+    ASeed := AFlag.ValueOr(0);
+    Exit;
+  end;
+  Result := ValueStr <> CONFIG_FALSE;
+  ASeed := 0;
+  if Result and (ValueStr <> CONFIG_TRUE) then
+    ASeed := AFlag.Parse(ValueStr);
 end;
 
 initialization

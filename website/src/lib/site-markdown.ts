@@ -1,9 +1,8 @@
 import { type CheckResult, loadCheckResults } from "@/lib/check-runs";
 import {
+  compatibilityMore,
   compatibilityReading,
   modesReading,
-  NOT_COVERED,
-  NOT_COVERED_TITLE,
 } from "@/lib/compatibility-text";
 import { compatibilityFigures } from "@/lib/compatibility-view";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
@@ -16,29 +15,38 @@ import {
   docsPageTitle,
   docsSource,
 } from "@/lib/docs-source";
+import type { Run } from "@/lib/example-folders";
+import { outputText, SECOND_TERMINAL } from "@/lib/example-text";
 import { EXAMPLES, type Example } from "@/lib/examples";
 import {
-  fetchLatestRelease,
-  GITHUB_REPO_URL,
-  type ReleaseInfo,
-} from "@/lib/github";
+  EXAMPLE_PROGRAMS,
+  EXAMPLES_DESCRIPTION,
+  EXAMPLES_INTRO_TO_READ,
+  EXAMPLES_TITLE,
+  exampleText,
+  onWindows,
+} from "@/lib/examples-page";
+import type { ReleaseInfo } from "@/lib/github";
 import {
-  ALL_DOWNLOADS,
   CONTROLS,
-  CONTROLS_LINK,
+  CONTROLS_TEXT,
   CONTROLS_TITLE,
   type CodeSample,
+  choiceCommand,
   EMBED,
   EVIDENCE_TITLE,
+  EXAMPLE,
   HOSTS,
-  INSTALL_TITLE,
-  installMethods,
-  LANGUAGE,
-  SANDBOX,
+  INSTALLS,
+  OTHER_WAYS_TEXT,
+  OTHER_WAYS_TITLE,
   TRY,
-  versionText,
+  USE_GROUPS,
+  USES_TEXT,
+  USES_TITLE,
 } from "@/lib/home";
 import { type Figure, homeFigures } from "@/lib/home-figures";
+import { INSTALL_WAYS } from "@/lib/install-commands";
 import {
   DOWNLOADS,
   downloads,
@@ -51,12 +59,14 @@ import {
   SOURCE,
   WASM,
 } from "@/lib/installation";
+import { latestRelease } from "@/lib/latest-release";
 import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
   HOW_MEASURED,
   HOW_TO_READ,
   performanceClaim,
   performanceFigures,
+  performanceMore,
   whatIsShown,
   workloadsReading,
 } from "@/lib/performance-text";
@@ -65,17 +75,26 @@ import {
   type PerformanceView,
   selectedCpu,
 } from "@/lib/performance-view";
+import { PLAYGROUND_DESCRIPTION, PLAYGROUND_TEXT } from "@/lib/playground-text";
 import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
 import { linkServedLogo } from "@/lib/readme-logo";
 import {
+  newsText,
+  notesText,
+  OTHER_INSTALLS,
+  releaseText,
+  statusText,
+} from "@/lib/release-text";
+import {
   ABOUT_TEST262,
+  CHECKS_MORE,
   CHECKS_TITLE,
   checkState,
   checksSummary,
+  checkText,
   conformanceClaim,
-  conformanceDay,
-  linkText,
-  performanceRange,
+  conformanceRun,
+  performanceRun,
   RESULT_UNREADABLE,
   RESULTS_READING,
   RESULTS_TITLE,
@@ -84,12 +103,11 @@ import {
   ADD,
   ADD_TITLE,
   commandLine,
-  HOSTS_LINK,
   HOSTS_TEXT,
   HOSTS_TITLE,
   LIMITS,
   LIMITS_ALWAYS,
-  LIMITS_LINK,
+  LIMITS_MORE,
   LIMITS_TITLE,
   ONE_CALL,
   outputLines,
@@ -124,7 +142,8 @@ export type MarkdownRoute =
   | { kind: "performance" }
   | { kind: "results" }
   | { kind: "playground" }
-  | { kind: "sandbox" };
+  | { kind: "sandbox" }
+  | { kind: "examples" };
 
 const EMPTY_EXAMPLE: Example = {
   id: "",
@@ -146,8 +165,11 @@ function frontmatter(title: string, description: string): string {
   ].join("\n");
 }
 
-function fence(code: string, language = ""): string {
-  return [`\`\`\`${language}`, code.trimEnd(), "```"].join("\n");
+export function fence(code: string, language = ""): string {
+  // Longer than any fence in the code, such as a Markdown file's.
+  const inside = code.match(/`{3,}/g) ?? [];
+  const mark = "`".repeat(Math.max(2, ...inside.map((run) => run.length)) + 1);
+  return [`${mark}${language}`, code.trimEnd(), mark].join("\n");
 }
 
 function list(items: string[]): string {
@@ -192,6 +214,7 @@ export function resolveMarkdownRoute(
   if (section === "results") return { kind: "results" };
   if (section === "playground") return { kind: "playground" };
   if (section === "sandbox") return { kind: "sandbox" };
+  if (section === "examples") return { kind: "examples" };
   return null;
 }
 
@@ -234,7 +257,7 @@ async function docsMarkdown(id: string): Promise<string | null> {
 
 async function homeMarkdown(): Promise<string> {
   const [release, test262, performance] = await Promise.all([
-    fetchLatestRelease(),
+    latestRelease(),
     loadTest262DashboardData(),
     loadPerformanceView(),
   ]);
@@ -256,6 +279,20 @@ function sampleLines({ code, language, output }: CodeSample): string[] {
 const link = ({ href, label }: { href: string; label: string }) =>
   `[${label}](${href})`;
 
+/** The options that set something, as code. */
+const optionsOf = ({ flags }: { flags: readonly string[] }) =>
+  flags.map((flag) => `\`${flag}\``).join(", ");
+
+/** The latest release, as `LatestRelease` shows it. */
+const releaseLines = (release: ReleaseInfo | null, more = ""): string[] => [
+  ...(release ? [`${releaseText(release)}.`, ""] : []),
+  ...[newsText(release), statusText(release)].flatMap((text) =>
+    text ? [text, ""] : [],
+  ),
+  [notesText(release), more].filter(Boolean).join(" "),
+  "",
+];
+
 export function renderHomeMarkdown(
   release: ReleaseInfo | null,
   figures: readonly Figure[],
@@ -269,57 +306,74 @@ export function renderHomeMarkdown(
     "",
     list([link(EMBED), link(TRY), "[Questions and answers](/docs/questions)"]),
     "",
+    "## Install",
+    "",
+    ...Object.values(INSTALL_WAYS).flatMap((way) => [
+      `${way.label}:`,
+      "",
+      ...sampleLines(way),
+      "",
+    ]),
+    INSTALLS,
+    "",
+    ...releaseLines(release, OTHER_INSTALLS),
+    `## ${EXAMPLE.title}`,
+    "",
+    EXAMPLE.text,
+    "",
+    ...EXAMPLE.steps.flatMap(({ step, sample }, index) => [
+      `${index + 1}. ${step}`,
+      "",
+      ...sampleLines(sample),
+      "",
+    ]),
+    `### ${OTHER_WAYS_TITLE}`,
+    "",
+    OTHER_WAYS_TEXT,
+    "",
     ...HOSTS.flatMap((host) => [
       `${host.label}:`,
       "",
       ...sampleLines(host),
       "",
     ]),
-    `## ${SANDBOX.title}`,
-    "",
-    SANDBOX.text,
-    "",
-    ...sampleLines(SANDBOX.sample),
-    "",
-    `${SANDBOX.usedBy} ${link(SANDBOX.user)}.`,
-    "",
-    link(SANDBOX.link),
-    "",
     `## ${CONTROLS_TITLE}`,
     "",
+    CONTROLS_TEXT,
+    "",
     ...CONTROLS.flatMap((control) => [
-      `**${control.label}** (${control.flag}): ${control.text}`,
+      `**${control.label}** (${optionsOf(control)}): ${control.text} ${control.more}`,
       "",
-      ...sampleLines(control),
+      fence(`// ${control.script}\n${control.code}`, "ts"),
+      "",
+      ...control.choices.flatMap((choice) => [
+        `${choice.label}:`,
+        "",
+        ...(choice.file
+          ? [fence(`// ${choice.file.name}\n${choice.file.code}`, "ts"), ""]
+          : []),
+        fence(
+          `$ ${choiceCommand(control, choice)}\n${choice.output.text}`,
+          "text",
+        ),
+        "",
+      ]),
+    ]),
+    `## ${USES_TITLE}`,
+    "",
+    USES_TEXT,
+    "",
+    ...USE_GROUPS.flatMap((group) => [
+      `### ${group.title}`,
+      "",
+      group.text,
+      "",
+      list(group.uses.map(({ title, text }) => `**${title}**: ${text}`)),
       "",
     ]),
-    link(CONTROLS_LINK),
-    "",
     `## ${EVIDENCE_TITLE}`,
     "",
-    list(
-      figures.map(
-        (figure) => `**${figure.value}** ${figure.text}. ${link(figure.link)}`,
-      ),
-    ),
-    "",
-    `## ${LANGUAGE.title}`,
-    "",
-    LANGUAGE.text,
-    "",
-    link(LANGUAGE.link),
-    "",
-    `## ${INSTALL_TITLE}`,
-    "",
-    versionText(release),
-    "",
-    ...installMethods(release).flatMap((method) => [
-      `**${method.label}.** ${method.text}`,
-      "",
-      ...sampleLines(method),
-      "",
-    ]),
-    link(ALL_DOWNLOADS),
+    list(figures.map((figure) => `**${figure.value}** ${figure.text}`)),
   ].join("\n");
 }
 
@@ -328,7 +382,8 @@ export function renderInstallationMarkdown(
 ): string {
   const samples = (all: readonly CodeSample[]) =>
     all.flatMap((sample) => [
-      `${sample.label}:`,
+      // The name of a file, or of a system.
+      `${/\.\w+$/.test(sample.label) ? `\`${sample.label}\`` : sample.label}:`,
       "",
       ...sampleLines(sample),
       "",
@@ -338,10 +393,11 @@ export function renderInstallationMarkdown(
     "",
     `# ${INSTALLATION_TITLE}`,
     "",
-    `${INSTALLATION_INTRO} ${versionText(release)}`,
+    INSTALLATION_INTRO,
     "",
+    ...releaseLines(release),
     ...installWays(release).flatMap((way) => [
-      `**${way.label}.** ${way.text} ${link(way.link)}`,
+      `**${way.label}.** ${way.text}`,
       "",
       ...sampleLines(way),
       "",
@@ -351,15 +407,13 @@ export function renderInstallationMarkdown(
     list(FIRST_RUN.programs.map(({ name, text }) => `\`${name}\` ${text}`)),
     "",
     ...samples([FIRST_RUN.sample]),
-    link(FIRST_RUN.link),
+    FIRST_RUN.more,
     "",
     `## ${PIN.title}`,
     "",
     PIN.text,
     "",
     ...samples(PIN.samples(release)),
-    link(PIN.link),
-    "",
     `## ${DOWNLOADS.title}`,
     "",
     DOWNLOADS.text,
@@ -373,21 +427,16 @@ export function renderInstallationMarkdown(
       ),
     ),
     "",
-    list(DOWNLOADS.links.map(link)),
-    "",
     `## ${WASM.title}`,
     "",
     WASM.text,
     "",
     ...samples(WASM.samples(release)),
-    link(WASM.link),
-    "",
     `## ${SOURCE.title}`,
     "",
     SOURCE.text,
     "",
     ...samples(SOURCE.samples),
-    link(SOURCE.link),
   ].join("\n");
 }
 
@@ -401,7 +450,7 @@ export function renderCompatibilityMarkdown(
   return [
     frontmatter(
       "Compatibility - GocciaScript",
-      "The latest test262 result of GocciaScript, area by area, and what it does not cover, from the same data as the Compatibility page.",
+      "The latest test262 result of GocciaScript, area by area, from the same data as the Compatibility page.",
     ),
     "",
     `# ${conformanceClaim(latest?.summary ?? null)}`,
@@ -425,28 +474,16 @@ export function renderCompatibilityMarkdown(
       : // The page shows the loader's diagnosis; carry the same one.
         [data.message ?? RESULT_UNREADABLE]),
     "",
-    `## ${NOT_COVERED_TITLE}`,
-    "",
-    list(
-      NOT_COVERED.map(
-        ({ title, text, link }) =>
-          `**${title}.** ${text} [${link.label}](${link.href})`,
-      ),
-    ),
-    "",
     "## How it is counted",
     "",
     TEST262_COUNT_NOTE,
     "",
     ...(latest ? [modesReading(latest), ""] : []),
-    "## Links",
-    "",
-    list([
-      "[Compatibility page, with charts](/compatibility)",
-      "[How test262 is run](/docs/test262)",
-      ...(latest ? [`[The latest result as JSON](${latest.jsonUrl})`] : []),
-      `[CI workflow](${GITHUB_REPO_URL}/actions/workflows/ci.yml)`,
-    ]),
+    compatibilityMore(
+      latest || null,
+      data.source.workflowUrl,
+      "[the page with charts](/compatibility)",
+    ),
   ].join("\n");
 }
 
@@ -468,7 +505,7 @@ export function renderPerformanceMarkdown(view: PerformanceView): string {
       const suite = view.suites[key as keyof PerformanceView["suites"]];
       const cpu = suite && selectedCpu(suite, undefined);
       if (!suite || !cpu) {
-        return [`## ${label}`, "", "There is no complete result yet.", ""];
+        return [`## ${label}`, "", "There's no complete result yet.", ""];
       }
       // Every run on every CPU is in the JSON.
       const [cpus, workloads] = performanceFigures(
@@ -512,14 +549,7 @@ export function renderPerformanceMarkdown(view: PerformanceView): string {
     "## How it is measured",
     "",
     ...HOW_MEASURED.flatMap((text) => [text, ""]),
-    "## Links",
-    "",
-    list([
-      "[Performance page, with charts](/performance)",
-      "[Method and commands](/docs/benchmarks)",
-      "[Every run as JSON](/api/performance/dashboard)",
-      `[CI workflow](${GITHUB_REPO_URL}/actions/workflows/ci.yml)`,
-    ]),
+    `${performanceMore(view.suites.awfy?.latest.runUrl ?? null)} [The page itself](/performance) has charts.`,
   ].join("\n");
 }
 
@@ -546,21 +576,11 @@ export function renderResultsMarkdown(
     "",
     ABOUT_TEST262,
     "",
-    run ? conformanceDay(run.createdAt) : RESULT_UNREADABLE,
-    "",
-    list([
-      "[Results by area](/compatibility)",
-      ...(run ? [`[Latest test262 run](${run.runUrl})`] : []),
-    ]),
+    conformanceRun(run),
     "",
     `## ${performanceClaim(performance)}`,
     "",
-    (awfy && performanceRange(awfy)) || RESULT_UNREADABLE,
-    "",
-    list([
-      "[Every CPU, workload and engine](/performance)",
-      ...(awfy ? [`[Latest benchmark run](${awfy.latest.runUrl})`] : []),
-    ]),
+    performanceRun(awfy),
     "",
     `## ${CHECKS_TITLE}`,
     "",
@@ -568,11 +588,11 @@ export function renderResultsMarkdown(
     list(
       checks.map(
         (check) =>
-          `**${check.when}.** ${checkState(check)}. ${check.what} [${linkText(check)}](${check.latest?.url ?? check.runsUrl})`,
+          `**${check.when}.** ${checkState(check)}. ${checkText(check)}`,
       ),
     ),
     "",
-    "[How GocciaScript is tested](/docs/testing)",
+    CHECKS_MORE,
   ].join("\n");
 }
 
@@ -581,19 +601,17 @@ function playgroundMarkdown(searchParams: URLSearchParams): string {
   const example = pickExample(requested, "coffee-typed");
 
   return [
-    frontmatter(
-      "Playground - GocciaScript",
-      "Run GocciaScript from the browser with example programs and selectable engine versions.",
-    ),
+    frontmatter("Playground - GocciaScript", PLAYGROUND_DESCRIPTION),
     "",
     "# Playground",
     "",
-    "Run GocciaScript from the browser. Choose an example and an engine version, toggle ASI, and execute the script. Versions up to 0.14 also offer their tree-walk interpreter through `--mode`; bytecode is the default for every version and the only backend from 0.15. A version whose release published WebAssembly modules runs in the visitor's browser by default on browsers supporting WebAssembly exception handling (`exnref`: Chrome/Edge 137+, Firefox 131+, Safari 18.4+); every other version runs on the server. Unticking the Run in browser checkbox sends that visitor's runs to the server, and the page remembers the choice; a browser that cannot run the modules also runs on the server, and so does a default browser run whose module does not start, while a visitor who ticked the checkbox sees that error instead. The browser engine reaches the same allowed hosts through the browser, with the limits the browser sets ([WebAssembly — Fetch through the host](/docs/webassembly#fetch-through-the-host)), and formats Intl with the locales its ICU data holds.",
-    "",
+    ...PLAYGROUND_TEXT.flatMap((text) => [text, ""]),
     "## Examples",
     "",
     list(
-      EXAMPLES.map((item) => `\`${item.id}\` - ${item.label}: ${item.desc}`),
+      EXAMPLES.map(
+        (item) => `**${item.label}** (\`${item.id}\`): ${item.desc}`,
+      ),
     ),
     "",
     "## Selected example",
@@ -640,13 +658,13 @@ function sandboxMarkdown(): string {
     LIMITS_ALWAYS,
     "",
     ...LIMITS.flatMap((limit) => [
-      `### ${limit.label}: \`${limit.flag}\``,
+      `### ${limit.label}: ${optionsOf(limit)}`,
       "",
       limit.text,
       "",
       ...sample(limit),
     ]),
-    link(LIMITS_LINK),
+    LIMITS_MORE,
     "",
     `## ${HOSTS_TITLE}`,
     "",
@@ -658,21 +676,57 @@ function sandboxMarkdown(): string {
       ...sampleLines(program),
       "",
     ]),
-    link(HOSTS_LINK),
-    "",
     `## ${ONE_CALL.title}`,
     "",
     ONE_CALL.text,
     "",
     list(ONE_CALL.figures.map(({ value, text }) => `**${value}** ${text}`)),
     "",
-    link(ONE_CALL.link),
-    "",
     `## ${ADD_TITLE}`,
     "",
-    list(
-      ADD.map((item) => `**${item.title}.** ${item.text} ${link(item.link)}`),
-    ),
+    list(ADD.map((item) => `**${item.title}.** ${item.text}`)),
+  ].join("\n");
+}
+
+/** A command of an example, and what it printed. */
+function runLines({ command, output, meanwhile }: Run): string[] {
+  return [
+    fence(command, "sh"),
+    "",
+    ...(output.length > 0
+      ? [fence(output.map(outputText).join("\n"), "text"), ""]
+      : []),
+    ...(meanwhile ? [SECOND_TERMINAL, "", ...meanwhile.flatMap(runLines)] : []),
+  ];
+}
+
+function examplesMarkdown(): string {
+  return [
+    frontmatter("Examples - GocciaScript", EXAMPLES_DESCRIPTION),
+    "",
+    `# ${EXAMPLES_TITLE}`,
+    "",
+    EXAMPLES_INTRO_TO_READ,
+    "",
+    ...EXAMPLE_PROGRAMS.flatMap((example) => [
+      `## ${example.title}`,
+      "",
+      exampleText(example),
+      "",
+      fence(example.get, "sh"),
+      "",
+      onWindows(example),
+      "",
+      fence(example.getOnWindows, "powershell"),
+      "",
+      ...example.runs.flatMap(runLines),
+      ...example.files.flatMap(({ name, text }) => [
+        `\`${name}\`:`,
+        "",
+        fence(text, name.split(".").at(-1)),
+        "",
+      ]),
+    ]),
   ].join("\n");
 }
 
@@ -691,7 +745,7 @@ export async function createSiteMarkdown(
     case "docs":
       return docsMarkdown(route.id);
     case "installation":
-      return renderInstallationMarkdown(await fetchLatestRelease());
+      return renderInstallationMarkdown(await latestRelease());
     case "compatibility": {
       const data = await loadTest262DashboardData();
       return renderCompatibilityMarkdown(data);
@@ -711,5 +765,7 @@ export async function createSiteMarkdown(
       return playgroundMarkdown(searchParams);
     case "sandbox":
       return sandboxMarkdown();
+    case "examples":
+      return examplesMarkdown();
   }
 }

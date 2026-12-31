@@ -80,7 +80,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -92,10 +92,11 @@ jobs:
         run: python3 scripts/test-build-hooks.py
 
       # Before any build, since a build brings the includes up to date itself
-      - name: Check prelude includes and test262 corrections
+      - name: Check prelude includes, test262 corrections and the C interface's files
         run: |
           ./scripts/generate-preludes.pas --check
           instantfpc scripts/hooks/test262-corrections.pas --check
+          ./scripts/library/generate-interface.pas --check
 
       - name: Build all
         run: lwpt build --mode release
@@ -117,10 +118,16 @@ jobs:
           retention-days: 1
           path: pr-artifacts/*
 
-  # Builds the benchmark runner from the PR's base commit (the `main` the PR
-  # targets) so the `benchmark` job can measure it back-to-back with the PR build
-  # on the *same* runner. This is the trustworthy half of the same-runner A/B
-  # comparison that replaces the old cross-runner cached baseline (issue #815).
+  # Builds the benchmark runner from `main` so the `benchmark` job can measure it
+  # back-to-back with the PR build on the *same* runner. This is the trustworthy
+  # half of the same-runner A/B comparison that replaces the old cross-runner
+  # cached baseline (issue #815).
+  #
+  # `main` here is the base branch's commit that the PR was merged into:
+  # GITHUB_SHA is the merge commit `build` checks out, and its first parent is
+  # that commit, so the two builds differ by the PR alone. The event's
+  # pull_request.base.sha can be older, and the comparison would then count what
+  # the base branch gained since as the PR's (issue #3765, ADR 0406).
   build-main:
     needs: plan
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'build-main') }}
@@ -131,9 +138,11 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Check out the main commit the PR is merged into
+        run: git checkout --detach "$GITHUB_SHA^1"
 
       # The PR's toolchain.lock and shared upload action over the base's, so
       # build and build-main build with one compiler, the benchmark comparison
@@ -142,13 +151,12 @@ jobs:
       # commit's retry action.
       - name: Use the PR's toolchain.lock and upload action
         run: |
-          git fetch --no-tags origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
           git checkout "$GITHUB_SHA" -- .github/actions/setup-lwpt
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
 
       # A base from before the move to lwpt (ADR 0355) builds with its build.pas; its lwpt.toml has only the library.
       # Remove both conditions once no pull request has such a base.
@@ -173,12 +181,13 @@ jobs:
             build/GocciaBenchmarkRunner
             build/GocciaRunner
 
-  # Each build's benchmark runner, the `main` base's and the PR's, linked five
-  # ways: as built, and with its code at other addresses for each of four
-  # seeds (scripts/layout/ld.bfd). The `benchmark` job runs each of its five
-  # repetitions on another layout of each build, so the comparison's ranges
-  # cover how far code placement alone moves a benchmark (#1917, ADR 0243),
-  # and starts each one's stack at another place (#3723, ADR 0397).
+  # Each build's benchmark runner, that of `main` (the commit build-main
+  # builds) and the PR's, linked five ways: as built, and with its code at
+  # other addresses for each of four seeds (scripts/layout/ld.bfd). The
+  # `benchmark` job runs each of its five repetitions on another layout of each
+  # build, so the comparison's ranges cover how far code placement alone moves
+  # a benchmark (#1917, ADR 0243), and starts each one's stack at another place
+  # (#3723, ADR 0397).
   # Both sides build here, the same way and with the PR's toolchain.lock and
   # linker wrapper, beside `build` rather than after it.
   benchmark-layouts:
@@ -194,9 +203,12 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
-          ref: ${{ matrix.side == 'main' && github.event.pull_request.base.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Check out the main commit the PR is merged into
+        if: matrix.side == 'main'
+        run: git checkout --detach "$GITHUB_SHA^1"
 
       # The PR's toolchain.lock, linker wrapper, and shared upload action on
       # both sides, so both builds compile with one compiler, are laid out by
@@ -204,13 +216,12 @@ jobs:
       # predates it.
       - name: Use the PR's toolchain.lock, layout linker, and upload action
         run: |
-          git fetch --no-tags origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
           git checkout "$GITHUB_SHA" -- scripts/layout/ld.bfd .github/actions/setup-lwpt
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
 
       # As in build-main: a base from before the move to lwpt builds with its build.pas.
       - name: Set up lwpt
@@ -261,7 +272,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -306,7 +317,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
         with:
           targets: i386-win32
 
@@ -339,7 +350,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
         with:
           targets: i386-win32
 
@@ -361,7 +372,8 @@ jobs:
       - name: Run Pascal unit tests
         run: lwpt test --mode release
 
-  # ci.yml runs the same steps on pushes to main. Keep the two lists identical.
+  # docs.yml runs the same steps on pushes to main. Keep the two lists identical,
+  # except that only this one gives the length check a base.
   docs:
     needs: plan
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'docs') }}
@@ -369,6 +381,8 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
+          # The pull request's merge commit and its first parent, the base it merges into
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Lint Markdown
@@ -380,11 +394,19 @@ jobs:
       - name: Self-test doc-check file discovery
         run: npx tsx scripts/doc-checks/markdown-files.self-test.ts
 
+      - name: Self-test the doc duplication check's arguments
+        run: npx tsx scripts/doc-checks/doc-duplication.self-test.ts
+
       - name: Check doc duplication
         run: npx tsx scripts/check-doc-duplication.ts
 
+      - name: Self-test the doc length check's headroom rule
+        run: npx tsx scripts/doc-checks/doc-length.self-test.ts
+
       - name: Check doc file length
-        run: npx tsx scripts/check-doc-length.ts
+        # A file this pull request grows keeps 40 lines under its limit for the
+        # others open at the same time (scripts/check-doc-length.ts).
+        run: npx tsx scripts/check-doc-length.ts --base HEAD^1
 
       - name: Check doc links
         run: npx tsx scripts/check-doc-links.ts
@@ -459,6 +481,9 @@ jobs:
       - name: Check the shared artifact upload and download actions
         run: node --test .github/scripts/test-artifact-actions.js
 
+      - name: Check which build the nightly publishes
+        run: node --test .github/scripts/test-nightly-check.js
+
   # The website's own checks. Vercel only builds the site, so without this job a
   # lint or test failure under website/ reached main unnoticed.
   website:
@@ -517,7 +542,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC with the wasm32-wasip1 units
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
         with:
           targets: wasm32-wasip1
 
@@ -593,7 +618,7 @@ jobs:
 
       # The website's browser runner (website/README.md#running-in-the-browser)
       # on these modules: its WASI host, worker and response body, end to end, and
-      # the outputs the Sandbox page shows.
+      # the outputs the Sandbox and Examples pages show.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: matrix.shard == 1
 
@@ -611,7 +636,7 @@ jobs:
           cp ../build/wasm32-wasip1/GocciaRunner "$modules/GocciaRunner.wasm"
           cp ../build/wasm32-wasip1/GocciaTestRunner "$modules/GocciaTestRunner.wasm"
           GOCCIA_WASM_MODULES="$modules" GOCCIA_WASM_ICU_DATA="$(ls "$GITHUB_WORKSPACE"/build/wasm-icu/icudt*l.dat)" \
-            bun test src/__tests__/wasm-runner.test.ts src/__tests__/examples.test.ts src/__tests__/sandbox-samples.test.ts
+            bun test src/__tests__/wasm-runner.test.ts src/__tests__/examples.test.ts src/__tests__/sandbox-samples.test.ts src/__tests__/example-run.test.ts
 
       # what the npm package is built from, for the npm-package job
       - name: Package the modules as a release does
@@ -809,7 +834,7 @@ jobs:
           path: test-results.json
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -895,7 +920,7 @@ jobs:
           GOCCIA_BENCH_CALIBRATION_MS: 10
         run: timeout 120 ./build/GocciaBenchmarkRunner benchmarks --no-progress > /dev/null 2>&1 || true
 
-      # `main` is built from the PR's base commit, so it cannot run benchmarks the
+      # `main` is built without the PR's changes, so it cannot run benchmarks the
       # PR newly adds or changes to use new language features: such a benchmark
       # has no baseline entry and renders as 🆕 new. Only the PR build's
       # failures, a non-zero exit included, fail the step. Repetition r runs
@@ -1195,11 +1220,12 @@ jobs:
 
       - name: Run JetStream report
         run: |
+          main_commit="$(git rev-parse --verify "$GITHUB_SHA^1")" # what build-main built
           node scripts/jetstream-ci-report.js \
             --jetstream-dir jetstream-suite \
             --goccia-baseline build-main/GocciaRunner \
             --goccia-candidate build/GocciaRunner \
-            --goccia-baseline-commit "${{ github.event.pull_request.base.sha }}" \
+            --goccia-baseline-commit "$main_commit" \
             --goccia-candidate-commit "${{ github.sha }}" \
             --output jetstream-report.json
 
@@ -1397,7 +1423,7 @@ jobs:
       - name: Make binaries executable
         run: chmod +x build/*
 
-      # test-cli-ffi-callback-slots.ts and test-cli-permissions.ts load the FFI
+      # test-cli-ffi-*.ts and test-cli-permissions.ts load the FFI
       # fixture library, the same one the test job builds.
       - name: Build FFI fixture library
         run: ./fixtures/ffi/build.sh

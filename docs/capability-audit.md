@@ -5,6 +5,14 @@ host-controlled capability boundary. Embedders install a sink on
 the `AuditSink` property of `TGocciaEngine`; CLI hosts use
 `--audit-log=<path>` to write the same events as UTF-8 JSON Lines.
 
+## Executive Summary
+
+- **One event per decision** — a host records what a script was allowed or refused, such as a network host, a file read or a native library, with the reason and the script's file, line and column
+- **The decision, not the outcome** — `allow` means that the operation was permitted, not that it then succeeded
+- **Two ways to receive it** — a Pascal callback on `TGocciaEngine.AuditSink`, or JSON Lines in a file with `--audit-log=<path>`
+- **A failed delivery ends the run** — a sink that raises or a log that cannot be written stops the script, and no `try`/`catch` in it can prevent that
+- **URLs in the log** — `net.fetch` names only the host, but `net.dispatch` holds the whole URL of an allowed request, path and query included, so treat a log as sensitive
+
 ## Event Contract
 
 Every event has schema version `1` and these fields:
@@ -38,7 +46,7 @@ consulted it, allow and deny alike:
 | `capabilities.effective` | The engine's capability set, as JSON in `subject`; once per root engine |
 | `read.file` | A host read that needed the `read` capability; `subject` is the canonical path, or, in a denial whose reason says the real path is unknown, the requested path made absolute with its links not followed ([ADR 0263](adr/0263-a-path-whose-real-path-is-unknown-is-refused-not-judged-by-its-spelling.md)) |
 | `net.fetch` | A `net` decision for a fetch destination: the host name, the address it resolved to, and every redirect hop |
-| `net.dispatch` | An allowed fetch request reached the dispatch boundary; `subject` is the URL as the script passed it, before the host's ASCII form ([ADR 0221](adr/0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)) |
+| `net.dispatch` | An allowed fetch request reached the dispatch boundary; `subject` is the URL as the script passed it, before the host's ASCII form, with each control character and line break written as `\uXXXX` ([ADR 0221](adr/0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)) |
 | `ffi.open` | An `ffi` decision for a library-open attempt |
 | `import.node-modules` | An `import` decision for a bare specifier resolved against `node_modules`; one a virtual module, import-map alias, or host module serves never reaches `node_modules` and emits none |
 | `import.provider` | A [provider import](provider-imports.md) decision: the grant for a package, each file fetched, and each cached or loaded file checked against its pin |
@@ -50,7 +58,7 @@ The remaining kinds report engine features that are not capabilities:
 |------|---------|
 | `function.constructor` | Dynamic Function construction was allowed or denied |
 | `shadow-realm.construct` | An installed ShadowRealm constructor was invoked |
-| `eval.call` | An installed `eval` was called; `reason` says whether the call was a direct or an indirect eval |
+| `eval.call` | `eval` was called; `reason` says whether the call was a direct or an indirect eval. A `TGocciaEngine` host has no `eval` ([Changing the Defaults](embedding.md#changing-the-defaults)), so its sink receives none |
 | `sandbox.fs.path` | A sandbox path attempted to cross above the virtual root |
 | `config.permissions` | A host's [trust](permissions.md#config-trust) decision on a config's permission requests; `subject` is the config path |
 
@@ -63,15 +71,21 @@ config still contributes its `deny-*` permissions.
 
 `net.fetch` subjects contain only the checked host. URL user information,
 paths, and query parameters are not included in host-authorization events.
-A `fetch` URL that the `net` layer cannot use is refused with the reason
-`fetch URL is invalid` and, as its subject, the URL's host when one can be read,
-as from a URL with credentials, or else `<invalid URL>`
-([fetch](built-ins-fetch.md#fetch)).
-Static imports inside the project are exempt from `read`
+A `fetch` URL that `new URL()` refuses, or one with credentials, port 0 or no
+host, is refused with the reason `fetch URL is invalid`. Its subject is the
+URL's host when it has one, or else `<invalid URL>`
+([fetch](built-ins-fetch.md#fetch)). One whose scheme `fetch` has no request
+for, such as `ftp:`, is judged like any other destination, and rejects with a
+`TypeError` when `net` allows its host. A redirect's `Location` that does not
+parse names no host, so it has no event of its own: the events are those of the
+hops before it, and the request rejects with a `TypeError`. Neither has the
+invalid final URL of an embedder's transport.
+Static imports inside the project, and those that reach a package by its bare
+name through a granted `node_modules` scope or stay inside it, are exempt from `read`
 ([the module graph](permissions.md#the-module-graph-exemption)) and emit
 nothing.
 
-Disabled `FFI`, `ShadowRealm` and `eval` remain absent globals. Auditing does not
+Disabled `FFI` and `ShadowRealm` remain absent globals. Auditing does not
 install throwing stubs or alter feature detection. Their use events therefore
 exist only when the host has installed those capabilities.
 
@@ -125,9 +139,9 @@ the engine still runs follow it as usual. The log never silently stops at such
 a request's `net.dispatch`. A request is let go of once: a signal that aborts
 after a timed-out test dropped the request adds no second event.
 
-A request an embedder's [fetch transport](embedding.md#fetch-transport)
-answers, or would answer once a slot frees, makes no hop decisions the engine
-sees: its events are the `net.dispatch` and the `net.fetch` name check
+A request an embedder's [fetch transport](embedding.md#fetch-transport) or
+[function](embedding.md#a-function-that-answers) answers, or would answer once a
+slot frees, makes no hop decisions the engine sees: its events are the `net.dispatch` and the `net.fetch` name check
 `fetch()` records before handing it over, and none of the three cases adds an
 `abandoned:` event. A destination the transport refuses (an answer with a
 denied scope) is audited when it settles, as a `net.fetch` `deny` of the
@@ -159,7 +173,7 @@ report to it too.
 
 An exception the sink raises ends the run: `Aborted` in its result is
 `gaHostAbort`, and `TGocciaEngine.AuditDeliveryFailed` tells it from a host's
-own abort. The command-line programs report such a failure as
+own abort. An `EGocciaHostStop` comes out of `Run` instead. The command-line programs report such a failure as
 `EGocciaCapabilityAuditDeliveryError`. Script-level `try`/`catch` and promise
 rejection handlers cannot intercept delivery failures. Hosts must treat delivery
 as part of the security contract: serialize concurrent calls when engines run on

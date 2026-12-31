@@ -219,7 +219,7 @@ function parsePort(text) {
 }
 
 /** @param {string} host */
-const stripTrailingDot = (host) => (host.length > 1 && host.endsWith('.') ? host.slice(0, -1) : host);
+export const stripTrailingDot = (host) => (host.length > 1 && host.endsWith('.') ? host.slice(0, -1) : host);
 
 /** The URL Standard's check: such a host is an IPv4 address or refused, never a name. @param {string} host */
 const endsInANumber = (host) => /(^|\.)([0-9]+|0x[0-9a-f]*)\.?$/i.test(host);

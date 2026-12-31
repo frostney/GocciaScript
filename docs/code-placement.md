@@ -6,6 +6,7 @@
 
 - **Placement moves benchmarks** — Where a binary's code sits changes its speed without changing its work, by up to 15% on PR micro-benchmarks for a change that only moves code ([#1917](https://github.com/frostney/GocciaScript/issues/1917))
 - **Code layouts** — `scripts/layout/ld.bfd` links a program again with its code at other addresses and the same instructions; the PR comparison runs each build over five of them ([Benchmarks](benchmarks.md#pr-benchmark-comparison), [ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md))
+- **Shuffled layouts** — A row can stay slower in all five although the change adds no work; [`GOCCIA_LAYOUT_SHUFFLE`](#a-row-that-stays-slower-in-every-layout) links the objects in random orders, which settles it
 - **Stack places** — Where a benchmark thread's stack starts changes its speed too, by more than 20%, and a few bytes of thread variables move it; each run of the PR comparison starts it at another place ([#3723](https://github.com/frostney/GocciaScript/issues/3723), [ADR 0397](adr/0397-each-pr-benchmark-run-starts-its-stack-at-another-place.md))
 - **Hardware counters** — Where `perf` can count, the AWFY driver records instructions retired and cache misses per sample, which tell work from placement directly
 
@@ -25,18 +26,30 @@ when each build ran as one binary ([ADR 0243](adr/0243-pr-benchmark-runs-measure
 
 [`scripts/layout/ld.bfd`](../scripts/layout/ld.bfd) links a program again
 with its code at other addresses, without compiling anything. FPC puts each
-procedure in a section of its own; for each seed, the wrapper makes one
-procedure section, the one whose name hashes lowest with the seed, ask for a
-4096-byte alignment, and keeps `.text` where it starts in the program as
+procedure in a section of its own; for each seed, the wrapper makes the section
+of one linked procedure, the one whose name hashes lowest with the seed, ask for
+a 4096-byte alignment, and keeps `.text` where it starts in the program as
 linked, so the linker pads 0 to 4095 bytes in front of that procedure. Code
 from there on moves and code before it stays, as when a change inserts code
 at one place. Each object's instruction bytes are the same, relocated operands
 such as call displacements take the new addresses, and the padding never
 runs, so a layout does the same work as the program at other addresses. In a
 program with the engine, the seeds pick among the procedures linked up to the
-interpreter's first one, so every layout moves the interpreter and the JIT. The
-same objects with the same seed give the same binary. FPC calls it when the build
-passes `-FDscripts/layout`:
+interpreter's first one, so every layout moves the interpreter and the JIT.
+
+A loop's speed also depends on where it starts in a 64-byte cache line, by up to
+17% on the hosted runners
+([#3937](https://github.com/frostney/GocciaScript/issues/3937)). FPC aligns a
+procedure to 16 bytes, so it has one of four places in a line. A seed therefore
+takes a procedure only if it moves the code by the right distance, which the
+wrapper works out from the linker's map: the first seed's layout moves it by 16
+bytes past a multiple of 64, the second's by 32, the third's by 48 and the
+fourth's by 0. The program and its first three layouts then have the interpreter
+at all four places, whichever one a change moved it to
+([ADR 0429](adr/0429-four-benchmark-layouts-in-a-row-put-code-at-each-place-in-a-cache-line.md)).
+
+The same objects with the same seeds in the same order give the same binaries.
+FPC calls the wrapper when the build passes `-FDscripts/layout`:
 
 ```bash
 GOCCIA_LAYOUT_SEEDS="1 2 3 4" lwpt build --mode release --no-cache benchmarkrunner-layouts
@@ -49,10 +62,93 @@ takes from its cache. It needs Linux (ELF64 objects) and node.
 `scripts/benchmark-ab.js` takes a build as several binaries, `--baseline` and
 `--candidate` once per layout, and runs repetition *r* of both builds on layout
 *r*; the PR comparison runs five layouts this way. A layout of `GocciaRunner`
-(an entry like `benchmarkrunner-layouts` with the runner's source) is a
-placement control for the AWFY driver, which takes one binary a side: `main`
-against its own layout shows how far placement alone moves each AWFY benchmark
-on that machine.
+(`runner-layouts`, built the same way) is a placement control for the AWFY
+driver, which takes one binary a side: `main` against its own layout shows how
+far placement alone moves each AWFY benchmark on that machine.
+
+### The interpreter's place
+
+The AWFY report runs one binary a side, so its interpreter columns move with
+placement alone. On hosted runners with an AMD EPYC 9V74, the interpreter of one
+build of a pull request ([#3835](https://github.com/frostney/GocciaScript/pull/3835))
+was 29% slower than `main`'s on Bounce, 14% on CD, 11% on List and 6% on
+Mandelbrot. It stayed slower at all 64 places of the stack that were tried. A
+later commit's was level with `main`'s.
+
+`main` and that later commit, each as linked and at 28 other places, then ran on
+three such runners. The same three of the 58 programs were 27% to 29% slower on
+Bounce on all three runners, and one of them was `main`'s own code. In those three
+and in the slow build, and in none of the others, the VM's `Execute` started at an
+address with the remainder 704 modulo 2,048. That is what these builds showed,
+not a rule: a fourth program was 18% to 19% slower on Bounce with the remainder
+1,968, and another one with that remainder was not.
+
+Other processors differ. On two EPYC 7763 runners, one place made Bounce 16% to
+18% slower and another made CD 14% faster. On an EPYC 9V45 and on three Intel
+Xeon models, the slow build was within about 4% of `main`'s.
+
+To judge such a row, build `runner-layouts` from both commits with a few seeds,
+each in a checkout of its own, since both write to `build/layouts`. Run all of
+them with the AWFY driver's `--engines goccia-interpreter` on the processor that
+the report names under its table. When a layout of `main` is as slow as the pull
+request, or one of the pull request's is as fast as `main`, placement can explain
+the row. Few places are slow, so finding no slow one of `main` does not rule
+placement out.
+
+### A row that stays slower in every layout
+
+A row can stay slower in all five layouts, and on two versions of `main`,
+although the change adds no work.
+[#4013](https://github.com/frostney/GocciaScript/pull/4013) showed it with
+`Array.from 10 elements` in the interpreter. These are its cycles as a ratio to
+`main`'s without the JIT, with two standard errors, on one AMD EPYC machine:
+
+| Layouts | #4013 against `main` | `main` against `main` |
+| --- | ---: | ---: |
+| Ten from the seeds | 1.054 ± 0.027 | 1.002 ± 0.035 |
+| 40 shuffled ones of each | 0.990 ± 0.027 | 1.002 ± 0.033 |
+
+The change executes 0.2% fewer instructions there, and the difference is gone
+once the objects are shuffled, so it is placement. Why it stays with the seeds
+was not measured. The likely reason is that a seed moves the code from one
+procedure on and keeps the distances between nearly all procedures, so its
+layouts are few of the places the code can have.
+
+First count the instructions both builds execute, for example with
+`valgrind --tool=cachegrind`. When they are the same and the row stays slower,
+shuffle the layouts: `GOCCIA_LAYOUT_SHUFFLE` has each seed link the objects in a
+random order, their data too, and start one procedure in fifty on a page of its
+own. Its value is a name for the build, and the name and the seed decide the
+layout, so give the two builds different names. Build each in a checkout of its
+own. Then copy the row's benchmark into a file of its own, here `tmp/row.js`,
+since a whole file takes up to a minute a run, and run both builds over many
+layouts, here 39. For a row of the interpreter, set `GOCCIA_JIT=0` for
+`benchmark-ab.js`:
+
+```bash
+# in the checkout of main, and in the change's with the name `change`
+GOCCIA_LAYOUT_SHUFFLE=main GOCCIA_LAYOUT_SEEDS="$(seq -s ' ' 1 39)" \
+  lwpt build --mode release --no-cache benchmarkrunner-layouts
+
+# in the change's checkout
+runners() { for seed in $(seq 1 39); do echo "$1 $2/build/layouts/GocciaBenchmarkRunner-layout$seed"; done; }
+node scripts/benchmark-ab.js $(runners --baseline ../main) $(runners --candidate .) \
+  --repetitions 39 --baseline-output tmp/main.json --candidate-output tmp/change.json tmp/row.js
+node -e '
+  const [main, change] = ["tmp/main.json", "tmp/change.json"].map((file) => require(path.resolve(file)).files.flatMap((f) => f.benchmarks));
+  main.forEach(({ name, repetitionOpsPerSec: ops }, i) => {
+    const logs = ops.map((value, r) => Math.log(value / change[i].repetitionOpsPerSec[r]));
+    const mean = logs.reduce((a, b) => a + b) / logs.length;
+    const error = 2 * Math.sqrt(logs.reduce((sum, x) => sum + (x - mean) ** 2, 0) / (logs.length - 1) / logs.length);
+    console.log(name, Math.exp(mean).toFixed(3), "±", error.toFixed(3));
+  });'
+```
+
+The last command prints the change's time as a ratio to `main`'s. When 1 lies
+within the error, no slowdown is shown. `main` against `main` under a third
+name shows how far the measurement itself is off. The procedures of one object
+stay together, so code within an object keeps most of its distances in these
+layouts too.
 
 ## Stack places
 

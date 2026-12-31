@@ -6,7 +6,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.SourcePipeline, Goccia.AST.Node, Goccia.Token,
   Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, Goccia.CLI.ConfigFile, CLI.Options, CLI.Units,
-  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding, Goccia.ConsoleStreams, Goccia.EngineFault;
+  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding, Goccia.ConsoleStreams, Goccia.EngineFault, Goccia.UnicodeStringList;
 
 type
   { GOCCIA_SAMPLE: every millisecond, the function of the innermost frame of the thread that runs the script. The
@@ -168,7 +168,7 @@ var
   it); without one, the recommended profile }
 procedure LoadTestConfig(const FileName: string; out Prof: TLangProfile; out SourceType: string;
   out ConfigJson: UnicodeString; out Caps: TGocciaCapabilities; out ModuleSources: Boolean);
-var Path, V, SizeErr, Scope: string; Entries: TConfigEntryArray; I, J: Integer; Done: TStringList;
+var Path, V, SizeErr, Scope: string; Entries: TConfigEntryArray; I, J: Integer; Done: TUnicodeStringList;
   Vals: UnicodeString; Bytes: Int64; Req: TGocciaConfigPermissionRequest; Cap: TGocciaCapability;
   function Flag(const Key: string): Boolean;
   var V: string;
@@ -218,11 +218,11 @@ begin
     HeapCeiling := Bytes;
   { every key as a JSON string (an array's elements as a list), the first entry for a key winning }
   ConfigJson := '{';
-  Done := TStringList.Create;
+  Done := TUnicodeStringList.Create;
   try
     for I := 0 to High(Entries) do
     begin
-      if (Entries[I].Kind in [cvkUnsupported, cvkObject]) or (Done.IndexOf(Entries[I].Key) >= 0) then Continue;
+      if (Entries[I].Kind in [cvkUnsupported, cvkObject]) or Done.HasString(Entries[I].Key) then Continue;
       Done.Add(Entries[I].Key);
       if Length(ConfigJson) > 1 then ConfigJson := ConfigJson + ',';
       if Entries[I].InArray or (Entries[I].Kind = cvkEmptyArray) then
@@ -232,11 +232,11 @@ begin
           if (Entries[J].Key = Entries[I].Key) and Entries[J].InArray then
           begin
             if Vals <> '' then Vals := Vals + ',';
-            Vals := Vals + JsonQuote(UTF8Decode(Entries[J].Value));
+            Vals := Vals + JsonQuote(Entries[J].Value);
           end;
-        ConfigJson := ConfigJson + JsonQuote(UTF8Decode(Entries[I].Key)) + ':[' + Vals + ']';
+        ConfigJson := ConfigJson + JsonQuote(Entries[I].Key) + ':[' + Vals + ']';
       end
-      else ConfigJson := ConfigJson + JsonQuote(UTF8Decode(Entries[I].Key)) + ':' + JsonQuote(UTF8Decode(Entries[I].Value));
+      else ConfigJson := ConfigJson + JsonQuote(Entries[I].Key) + ':' + JsonQuote(Entries[I].Value);
     end;
   finally
     Done.Free;
@@ -798,7 +798,7 @@ begin
   end;
   InitTest262Engine(GetEnvironmentVariable('GOCCIA_CANNOT_BLOCK') <> '');
   O := RunTest262Case(Harness, TestFile, Strict, IsModule);
-  Write(UTF8Encode(Test262PrintText));
+  Write(Test262PrintText);
   WriteLn(#$1E'GocciaT262 {"kind":', UTF8Encode(JsonQuote(ToWellFormedUTF16(O.Kind))), ',"name":',
     UTF8Encode(JsonQuote(ToWellFormedUTF16(O.Name))), ',"message":', UTF8Encode(JsonQuote(ToWellFormedUTF16(O.Message))),
     ',"file":', UTF8Encode(JsonQuote(O.FileName)), '}');

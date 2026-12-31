@@ -22,10 +22,14 @@ type
 
     function CreateTempDirectory: string;
     procedure WriteFixtureFile(const APath, AText: string);
+    { Writes one config per text, each extending the next, and returns the
+      path of the first. A text is the config's keys and values. }
+    function WriteConfigChain(const AMembers: array of string): string;
     procedure WriteTextFile(const APath, AText: string);
 
     { ParseJSONConfig (built-in) }
     procedure TestJSONStringValue;
+    procedure TestRepeatableValueWithUnpairedSurrogateIsRefused;
     procedure TestJSONIntegerValue;
     procedure TestJSONBooleanTrueIncluded;
     procedure TestJSONBooleanFalseOmitted;
@@ -43,6 +47,7 @@ type
     procedure TestRemovedKeyRaises;
     procedure TestCommandLineOnlyKeyRaises;
     procedure TestFlagValueMustBeBoolean;
+    procedure TestSeedFlagTakesBooleanOrSeed;
     procedure TestRequiresTrustKeySkipped;
     procedure TestValidateConfigEntries;
     procedure TestInvalidOptionValueNamesConfig;
@@ -68,6 +73,13 @@ type
     { extends }
     procedure TestExtendsLoadsBaseConfig;
     procedure TestExtendsChildOverridesParent;
+    procedure TestExtendsChildFalseHoldsAgainstBaseTrue;
+    procedure TestExtendsFalseAnywhereInTheChainHolds;
+    procedure TestExtendsFalseYieldsToCommandLineAndPerFileConfig;
+    procedure TestExtendsChildSingleValuesHold;
+    procedure TestExtendsListPutsBaseValuesFirst;
+    procedure TestExtendsEmptyListClearsWhatItExtends;
+    procedure TestExtendsListEntriesKeepTheirFile;
     procedure TestExtendsCircularRaises;
 
     { RegisterConfigParser }
@@ -94,6 +106,7 @@ type
     procedure TestResolveFlagOptionUsesConfigName;
     procedure TestResolveFlagOptionMixedAliasExtendsPrecedence;
     procedure TestResolveFlagOptionDefaultsFalse;
+    procedure TestResolveSeedFlagOption;
   protected
     procedure BeforeAll; override;
     procedure AfterAll; override;
@@ -108,6 +121,9 @@ begin
   Test('JSON: boolean true is included', TestJSONBooleanTrueIncluded);
   Test('JSON: boolean false is omitted', TestJSONBooleanFalseOmitted);
   Test('JSON: array produces multiple entries', TestJSONArrayProducesMultipleEntries);
+  Test('A repeatable option refuses a value with an unpaired surrogate, naming it, ' +
+    'except a config''s module definitions, and keeps a surrogate pair',
+    TestRepeatableValueWithUnpairedSurrogateIsRefused);
   Test('JSON: nested object is skipped', TestJSONNestedObjectSkipped);
   Test('JSON: null for a known option is an error', TestJSONNullSkipped);
   Test('JSON: nested objects flatten one level', TestJSONNestedObjectFlattened);
@@ -121,6 +137,7 @@ begin
   Test('A command-line-only key raises a usage error',
     TestCommandLineOnlyKeyRaises);
   Test('A flag value must be exactly true or false', TestFlagValueMustBeBoolean);
+  Test('A seed flag takes true, false or a seed', TestSeedFlagTakesBooleanOrSeed);
   Test('RequiresTrust keys are not applied', TestRequiresTrustKeySkipped);
   Test('ValidateConfigEntries checks without applying',
     TestValidateConfigEntries);
@@ -145,6 +162,20 @@ begin
 
   Test('extends loads base config entries', TestExtendsLoadsBaseConfig);
   Test('extends child overrides parent values', TestExtendsChildOverridesParent);
+  Test('extends child false holds against a base true',
+    TestExtendsChildFalseHoldsAgainstBaseTrue);
+  Test('extends false anywhere in the chain holds against a farther true',
+    TestExtendsFalseAnywhereInTheChainHolds);
+  Test('extends child false yields to the command line and a per-file config',
+    TestExtendsFalseYieldsToCommandLineAndPerFileConfig);
+  Test('extends child string, number and enum hold, empty and 0 included',
+    TestExtendsChildSingleValuesHold);
+  Test('extends list has the values of the base before those of the child',
+    TestExtendsListPutsBaseValuesFirst);
+  Test('extends empty list clears the values of the configs it extends',
+    TestExtendsEmptyListClearsWhatItExtends);
+  Test('extends list entries keep the file that declared them',
+    TestExtendsListEntriesKeepTheirFile);
   Test('extends circular chain raises', TestExtendsCircularRaises);
 
   Test('RegisterConfigParser enables custom format', TestRegisterAndUseCustomParser);
@@ -174,6 +205,7 @@ begin
   Test('ResolveFlagOption preserves extends precedence across aliases',
     TestResolveFlagOptionMixedAliasExtendsPrecedence);
   Test('ResolveFlagOption defaults to False when nothing is set', TestResolveFlagOptionDefaultsFalse);
+  Test('ResolveSeedFlagOption takes the seed from what turned the flag on', TestResolveSeedFlagOption);
 end;
 
 procedure TConfigFileTests.BeforeAll;
@@ -208,6 +240,27 @@ procedure TConfigFileTests.WriteFixtureFile(const APath, AText: string);
 begin
   ForceDirectories(ExtractFileDir(APath));
   Goccia.FileUtils.WriteUTF8FileText(APath, AText);
+end;
+
+function TConfigFileTests.WriteConfigChain(
+  const AMembers: array of string): string;
+var
+  Dir, Text: string;
+  I: Integer;
+begin
+  Dir := IncludeTrailingPathDelimiter(CreateTempDirectory);
+  for I := 0 to High(AMembers) do
+  begin
+    Text := AMembers[I];
+    if I < High(AMembers) then
+    begin
+      if Text <> '' then
+        Text := ', ' + Text;
+      Text := Format('"extends": "config%d.json"', [I + 1]) + Text;
+    end;
+    WriteTextFile(Format('%sconfig%d.json', [Dir, I]), '{' + Text + '}');
+  end;
+  Result := Dir + 'config0.json';
 end;
 
 function ConfigErrorMessage(const AEntries: TConfigEntryArray;
@@ -349,6 +402,86 @@ begin
     Expect<string>(Aliases.Values[1]).ToBe('config=./config.js');
   finally
     Aliases.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestRepeatableValueWithUnpairedSurrogateIsRefused;
+const
+  CASES: array[0..3] of string = ('\uD800a.json', 'a\uDBFF.json',
+    'a.json\uDC00', 'a\uDC00\uD800.json');
+var
+  Dir, Path, Message: string;
+  Paths, Texts: TRepeatableOption;
+  Options: TOptionArray;
+  I: Integer;
+begin
+  Dir := CreateTempDirectory;
+  Path := IncludeTrailingPathDelimiter(Dir) + 'test.json';
+  for I := 0 to High(CASES) do
+  begin
+    { the option would hold U+FFFD in the surrogate's place: another name }
+    WriteTextFile(Path, '{"globals": ["./ok.json", "./' + CASES[I] + '"]}');
+    Paths := TRepeatableOption.Create('globals', 'Globals');
+    try
+      Paths.NamesHostPath := True;
+      SetLength(Options, 1);
+      Options[0] := Paths;
+      Message := '';
+      try
+        ApplyConfigFile(Path, Options);
+      except
+        on E: TParseError do
+          Message := E.Message;
+      end;
+      Expect<Boolean>(Pos(': "globals" names ./', Message) > 0).ToBe(True);
+      Expect<Boolean>(Pos('(' + HOST_PATH_MALFORMED_REASON + ')', Message) > 0).ToBe(True);
+    finally
+      Paths.Free;
+    end;
+  end;
+
+  WriteTextFile(Path, '{"global": ["X=a\uD800b"]}');
+  Texts := TRepeatableOption.Create('global', 'Global');
+  try
+    SetLength(Options, 1);
+    Options[0] := Texts;
+    Message := '';
+    try
+      ApplyConfigFile(Path, Options);
+    except
+      on E: TParseError do
+        Message := E.Message;
+    end;
+    Expect<Boolean>(Pos(': "global" holds an unpaired surrogate', Message) > 0).ToBe(True);
+  finally
+    Texts.Free;
+  end;
+
+  { a config's "module" definitions are read again from the config as UTF-16,
+    so a value with an unpaired surrogate is no error }
+  WriteTextFile(Path, '{"module": ["v:a\uD800b=export default 1;"]}');
+  Texts := TRepeatableOption.Create('module', 'Module');
+  try
+    SetLength(Options, 1);
+    Options[0] := Texts;
+    ApplyConfigFile(Path, Options);
+    Expect<Integer>(Texts.Values.Count).ToBe(1);
+  finally
+    Texts.Free;
+  end;
+
+  { a surrogate pair is a character the option keeps }
+  WriteTextFile(Path, '{"globals": ["./a\uD83D\uDE00.json"]}');
+  Paths := TRepeatableOption.Create('globals', 'Globals');
+  try
+    Paths.NamesHostPath := True;
+    SetLength(Options, 1);
+    Options[0] := Paths;
+    ApplyConfigFile(Path, Options);
+    Expect<Integer>(Paths.Values.Count).ToBe(1);
+    Expect<string>(Paths.Values[0]).ToBe('./a' + Char($D83D) + Char($DE00) + '.json');
+  finally
+    Paths.Free;
   end;
 end;
 
@@ -780,6 +913,166 @@ begin
   finally
     Mode.Free;
     Flag.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestExtendsChildFalseHoldsAgainstBaseTrue;
+var
+  Flag, OtherFlag: TFlagOption;
+begin
+  Flag := TFlagOption.Create('feature', 'Flag');
+  OtherFlag := TFlagOption.Create('other', 'Flag');
+  try
+    ApplyConfigFile(WriteConfigChain(['"feature": false',
+      '"feature": true, "other": true']), [Flag, OtherFlag]);
+
+    Expect<Boolean>(Flag.Present).ToBe(False);
+    Expect<Boolean>(OtherFlag.Present).ToBe(True);
+  finally
+    Flag.Free;
+    OtherFlag.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestExtendsFalseAnywhereInTheChainHolds;
+
+  procedure ExpectFeature(const AMembers: array of string;
+    const AExpected: Boolean);
+  var
+    Flag: TFlagOption;
+  begin
+    Flag := TFlagOption.Create('feature', 'Flag');
+    try
+      ApplyConfigFile(WriteConfigChain(AMembers), [Flag]);
+      Expect<Boolean>(Flag.Present).ToBe(AExpected);
+    finally
+      Flag.Free;
+    end;
+  end;
+
+begin
+  ExpectFeature(['"feature": false', '', '', '"feature": true'], False);
+  ExpectFeature(['', '"feature": false', '"feature": true'], False);
+  ExpectFeature(['"feature": true', '"feature": false', '"feature": true'],
+    True);
+  ExpectFeature(['', '"feature": true', '"feature": false'], True);
+end;
+
+procedure TConfigFileTests.TestExtendsFalseYieldsToCommandLineAndPerFileConfig;
+var
+  Flag: TFlagOption;
+  RootPath: string;
+  FileConfig: TConfigEntryArray;
+begin
+  RootPath := WriteConfigChain(['"feature": false', '"feature": true']);
+  Flag := TFlagOption.Create('feature', 'Flag');
+  try
+    ApplyConfigFile(RootPath, [Flag]);
+    Expect<Boolean>(ResolveFlagOption(Flag, nil)).ToBe(False);
+    FileConfig := ParseConfigFile(WriteConfigChain(['"feature": true']));
+    Expect<Boolean>(ResolveFlagOption(Flag, FileConfig)).ToBe(True);
+  finally
+    Flag.Free;
+  end;
+
+  Flag := TFlagOption.Create('feature', 'Flag');
+  try
+    Flag.Apply('');
+    Flag.MarkFromCommandLine;
+    ApplyConfigFile(RootPath, [Flag]);
+    Expect<Boolean>(Flag.Present).ToBe(True);
+  finally
+    Flag.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestExtendsChildSingleValuesHold;
+var
+  Path: TStringOption;
+  Limit: TCountOption;
+  Mode: TEnumOption<TTestMode>;
+begin
+  Path := TStringOption.Create('output', 'Output path');
+  Limit := TCountOption.Create('limit', 'Limit');
+  Mode := TEnumOption<TTestMode>.Create('mode', 'Execution mode');
+  try
+    ApplyConfigFile(WriteConfigChain([
+      '"output": "", "limit": 0, "mode": "interpreted"',
+      '"output": "base.json", "limit": 7, "mode": "bytecode"']),
+      [Path, Limit, Mode]);
+
+    Expect<Boolean>(Path.Present).ToBe(True);
+    Expect<string>(Path.Value).ToBe('');
+    Expect<Boolean>(Limit.Present).ToBe(True);
+    Expect<Int64>(Limit.Value).ToBe(0);
+    Expect<Boolean>(Mode.Matches(tmInterpreted)).ToBe(True);
+  finally
+    Path.Free;
+    Limit.Free;
+    Mode.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestExtendsListPutsBaseValuesFirst;
+var
+  List: TRepeatableOption;
+begin
+  List := TRepeatableOption.Create('alias', 'Aliases');
+  try
+    ApplyConfigFile(WriteConfigChain(['"alias": ["a=1", "b=1"]', '',
+      '"alias": "a=2"', '"alias": ["a=3", "c=3"]']), [List]);
+
+    Expect<string>(List.Values.CommaText).ToBe('a=3,c=3,a=2,a=1,b=1');
+  finally
+    List.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestExtendsEmptyListClearsWhatItExtends;
+
+  procedure ExpectValues(const AMembers: array of string;
+    const AExpected: string);
+  var
+    List: TRepeatableOption;
+  begin
+    List := TRepeatableOption.Create('alias', 'Aliases');
+    try
+      ApplyConfigFile(WriteConfigChain(AMembers), [List]);
+      Expect<Boolean>(List.Present).ToBe(True);
+      Expect<string>(List.Values.CommaText).ToBe(AExpected);
+    finally
+      List.Free;
+    end;
+  end;
+
+begin
+  ExpectValues(['"alias": []', '"alias": ["a=1"]'], '');
+  ExpectValues(['"alias": ["b=1"]', '"alias": []', '"alias": ["a=1"]'], 'b=1');
+  ExpectValues(['"alias": ["b=1"]', '"alias": [""]', '"alias": ["a=1"]'],
+    'b=1');
+  ExpectValues(['', '"alias": ["b=1"]', '"alias": []'], 'b=1');
+  { an empty string beside a value is left out, on either side of it }
+  ExpectValues(['"alias": ["", "b=1"]', '"alias": ["a=1"]'], 'a=1,b=1');
+  ExpectValues(['"alias": ["b=1", ""]', '"alias": ["a=1"]'], 'a=1,b=1');
+end;
+
+procedure TConfigFileTests.TestExtendsListEntriesKeepTheirFile;
+var
+  List: TRepeatableOption;
+  Path: string;
+  Entries: TConfigEntryArray;
+begin
+  List := TRepeatableOption.Create('globals', 'Globals files');
+  try
+    Path := WriteConfigChain(['"globals": ["./g.json"]',
+      '"globals": ["./g.json"]']);
+    Entries := EffectiveConfigEntries(ParseConfigFile(Path), List);
+
+    Expect<Integer>(Length(Entries)).ToBe(2);
+    Expect<string>(ExtractFileName(Entries[0].SourcePath)).ToBe('config1.json');
+    Expect<string>(ExtractFileName(Entries[1].SourcePath)).ToBe('config0.json');
+  finally
+    List.Free;
   end;
 end;
 
@@ -1372,6 +1665,100 @@ begin
     ApplyConfigEntries(SingleEntry('strict-types', 'true', cvkBoolean),
       Options);
     Expect<Boolean>(Flag.Present).ToBe(True);
+  finally
+    Flag.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestSeedFlagTakesBooleanOrSeed;
+const
+  NOT_A_SEED = 'TParseError: /project/goccia.json: "deterministic" must be ' +
+    'true, false or a seed, got ';
+  INVALID_SEED = 'TParseError: Invalid value for "deterministic" in ' +
+    '/project/goccia.json: ';
+var
+  Flag: TGocciaSeedFlagOption;
+  Options: TOptionArray;
+  ValidateOnly: Boolean;
+
+  function ErrorFor(const AValue: string; const AKind: TConfigValueKind;
+    const AInArray: Boolean = False): string;
+  begin
+    Result := ConfigErrorMessage(SingleEntry('deterministic', AValue, AKind,
+      AInArray), Options, ValidateOnly);
+  end;
+
+begin
+  Flag := TGocciaSeedFlagOption.Create('deterministic', 'Seeded');
+  try
+    Flag.Maximum := 99;
+    SetLength(Options, 1);
+    Options[0] := Flag;
+    for ValidateOnly := False to True do
+    begin
+      Expect<string>(ErrorFor('42', cvkString)).ToBe(NOT_A_SEED + '"42"');
+      Expect<string>(ErrorFor('true', cvkString)).ToBe(NOT_A_SEED + '"true"');
+      Expect<string>(ErrorFor('', cvkUnsupported)).ToBe(NOT_A_SEED + 'null');
+      Expect<string>(ErrorFor('', cvkObject)).ToBe(NOT_A_SEED + 'an object');
+      Expect<string>(ErrorFor('42', cvkNumber, True)).ToBe(NOT_A_SEED +
+        'an array');
+      Expect<string>(ErrorFor('-1', cvkNumber)).ToBe(INVALID_SEED +
+        '-1 (use a non-negative whole number)');
+      Expect<string>(ErrorFor('1.5', cvkNumber)).ToBe(INVALID_SEED +
+        '1.5 (use a non-negative whole number)');
+      Expect<string>(ErrorFor('100', cvkNumber)).ToBe(INVALID_SEED +
+        '100 (value is too large)');
+      Expect<string>(ErrorFor('false', cvkBoolean)).ToBe('');
+      Expect<Boolean>(Flag.Present).ToBe(False);
+    end;
+    Expect<string>(ErrorFor('true', cvkBoolean)).ToBe('');
+    Expect<string>(ErrorFor('99', cvkNumber)).ToBe('');
+    Expect<Boolean>(Flag.Present).ToBe(False);
+    ApplyConfigEntries(SingleEntry('deterministic', '42', cvkNumber),
+      Options);
+    Expect<Boolean>(Flag.Present).ToBe(True);
+    Expect<Int64>(Flag.Value).ToBe(42);
+  finally
+    Flag.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestResolveSeedFlagOption;
+var
+  Flag: TGocciaSeedFlagOption;
+  Options: TOptionArray;
+  Seed: Int64;
+
+  procedure ExpectResolved(const AFileConfig: TConfigEntryArray;
+    const AOn: Boolean; const ASeed: Int64);
+  begin
+    Expect<Boolean>(ResolveSeedFlagOption(Flag, AFileConfig, Seed)).ToBe(AOn);
+    Expect<Int64>(Seed).ToBe(ASeed);
+  end;
+
+begin
+  Flag := TGocciaSeedFlagOption.Create('deterministic', 'Seeded');
+  try
+    SetLength(Options, 1);
+    Options[0] := Flag;
+    ExpectResolved(nil, False, 0);
+    ExpectResolved(SingleEntry('deterministic', 'true', cvkBoolean), True, 0);
+    ExpectResolved(SingleEntry('deterministic', '7', cvkNumber), True, 7);
+    { the root config's seed, and a file's own config over it }
+    ApplyConfigEntries(SingleEntry('deterministic', '42', cvkNumber),
+      Options);
+    ExpectResolved(nil, True, 42);
+    ExpectResolved(SingleEntry('deterministic', '7', cvkNumber), True, 7);
+    ExpectResolved(SingleEntry('deterministic', 'true', cvkBoolean), True, 0);
+    ExpectResolved(SingleEntry('deterministic', 'false', cvkBoolean), False,
+      0);
+    { the command line's flag without a seed is seed 0, whatever a config
+      says }
+    Flag.ApplyExplicit('', False);
+    Flag.MarkFromCommandLine;
+    ExpectResolved(SingleEntry('deterministic', '7', cvkNumber), True, 0);
+    Flag.ApplyExplicit('9', True);
+    ExpectResolved(SingleEntry('deterministic', 'false', cvkBoolean), True, 9);
   finally
     Flag.Free;
   end;

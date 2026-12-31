@@ -34,6 +34,7 @@ const RELEASE: ReleaseInfo = {
     url: `https://example.com/gocciascript-0.99.0-${build}`,
     bytes: 40_045_274,
   })),
+  highlights: ["Several engines on one thread"],
 };
 
 describe.each([
@@ -105,7 +106,18 @@ describe("a release", () => {
     for (const { code } of PIN.samples(RELEASE))
       expect(code).toContain("0.99.0");
     for (const { output } of installWays(RELEASE))
-      for (const { text } of output ?? []) expect(text).not.toContain("0.21.0");
+      for (const { text } of output ?? []) expect(text).not.toContain("x.y.z");
+  });
+
+  test("has archives of the shared library, which no download of the programs is", () => {
+    const libraries = BUILDS.map((build) => ({
+      name: `libgoccia-0.99.0-${build}`,
+      url: `https://example.com/libgoccia-0.99.0-${build}`,
+      bytes: 5_000_000,
+    }));
+    expect(
+      downloads({ ...RELEASE, assets: [...libraries, ...RELEASE.assets] }),
+    ).toEqual(downloads(RELEASE));
   });
 
   test("is left out of a list it has no builds for", () => {

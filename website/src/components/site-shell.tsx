@@ -16,16 +16,16 @@ import { GITHUB_REPO_URL } from "@/lib/github";
 import { chooseTheme } from "@/lib/theme";
 
 const PAGES = [
+  { label: "Install", href: "/installation" },
   { label: "Docs", href: "/docs" },
+  { label: "Examples", href: "/examples" },
   { label: "Playground", href: "/playground" },
-  { label: "Sandbox", href: "/sandbox" },
   {
     label: "Results",
     href: "/results",
     // The pages with the details, which have no entry of their own.
     parts: ["/compatibility", "/performance"],
   },
-  { label: "Install", href: "/installation" },
 ] satisfies { label: string; href: string; parts?: string[] }[];
 
 /** Where the menu button takes the place of the links, as in `globals.css`. */

@@ -312,7 +312,8 @@ var
   { what the last compileAfterLimit saw: the compile was attempted, and failed }
   Attempted, CompileFailed, StubKept: Boolean;
   RegExpFault: Integer;
-  PrevRegExpValidate: function(const Pattern, Flags: UnicodeString; out Transient: Boolean): UnicodeString;
+  PrevRegExpValidate: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+    out Transient: Boolean): UnicodeString;
 
 const
   STAGE_ABORT = 1;
@@ -359,7 +360,8 @@ end;
 { the compiler's check of a regular expression literal, failing as RegExpFault says once: 1 a memory refusal,
   2 an out-of-memory error, 3 the native stack running short for the parser's or the compiler's nesting, 4 an
   engine fault, 5 a stack overflow (an engine fault too), 6 and 7 what 2 and 3 are, met inside a pattern's compile }
-function FaultingRegExpValidate(const Pattern, Flags: UnicodeString; out Transient: Boolean): UnicodeString;
+function FaultingRegExpValidate(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+  out Transient: Boolean): UnicodeString;
 var F: Integer; PrevHook: TCompileLimitHook; PrevLimit: NativeUInt; PrevSmall: Boolean;
 begin
   F := RegExpFault;
@@ -376,7 +378,7 @@ begin
         PrevHook := CompileLimitHook;
         CompileLimitHook := OutOfMemoryAtStep;
         try
-          Exit(PrevRegExpValidate(UnicodeString(StringOfChar('a', 20000)), Flags, Transient));
+          Exit(PrevRegExpValidate(UnicodeString(StringOfChar('a', 20000)), Flags, LimitIsError, Transient));
         finally
           CompileLimitHook := PrevHook;
         end;
@@ -387,13 +389,13 @@ begin
         PrevSmall := NativeStackIsSmall;
         SetNativeStackLimit(High(NativeUInt), PrevSmall);
         try
-          Exit(PrevRegExpValidate(UnicodeString(StringOfChar('(', 100) + 'x' + StringOfChar(')', 100)), Flags, Transient));
+          Exit(PrevRegExpValidate(UnicodeString(StringOfChar('(', 100) + 'x' + StringOfChar(')', 100)), Flags, LimitIsError, Transient));
         finally
           SetNativeStackLimit(PrevLimit, PrevSmall);
         end;
       end;
   end;
-  Result := PrevRegExpValidate(Pattern, Flags, Transient);
+  Result := PrevRegExpValidate(Pattern, Flags, LimitIsError, Transient);
 end;
 
 procedure RunOk(const What, Source: UnicodeString);
@@ -508,7 +510,7 @@ begin
       { the same two met inside the pattern's compile, which reports them as text (Goccia.RegExpV TryCompile) }
       CheckTransientFailure('out of memory in a pattern', 'valid9', 6, 'SyntaxError');
       CheckTransientFailure('the native stack in a pattern', 'valid10', 7, 'SyntaxError');
-      Check(PrevRegExpValidate('(', '', Transient) <> '', 'an invalid pattern passed');
+      Check(PrevRegExpValidate('(', '', True, Transient) <> '', 'an invalid pattern passed');
       Check(not Transient, 'an invalid pattern''s error is called transient');
       { an engine fault, a stack overflow among them, is not the script's to catch: it reaches the host }
       CheckFaultPropagates('an engine fault', 'valid7', 4);

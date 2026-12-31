@@ -38,16 +38,9 @@ type
   end;
 
 // WHATWG URL Standard §4.4 URL parsing
-// With AKeepNonASCIIDomain a special-scheme domain with a non-ASCII code
-// point skips UTS #46 and keeps that code point, its ASCII letters
-// lowercased: the parse of a request's domain ToASCII refuses
-// (Goccia.HTTP), so its `net` checks and non-ASCII host refusal judge the name
-// as written (ADR 0221).
-function ParseURL(const AInput: string;
-  const AKeepNonASCIIDomain: Boolean = False): TGocciaURLRecord; overload;
+function ParseURL(const AInput: string): TGocciaURLRecord;
 function ParseURLWithBase(const AInput: string;
-  const ABase: TGocciaURLRecord;
-  const AKeepNonASCIIDomain: Boolean = False): TGocciaURLRecord;
+  const ABase: TGocciaURLRecord): TGocciaURLRecord;
 
 // WHATWG URL Standard §4.4 basic URL parser with a URL given and a state
 // override, as the URL API's setters run it. It changes AURL in place, and
@@ -69,6 +62,10 @@ function TryURLDomainToASCII(const ADomain: string;
 // WHATWG URL Standard §3.5 ends in a number checker: the host parser reads such
 // a host as an IPv4 address or refuses it, never as a name.
 function EndsInANumber(const AInput: string): Boolean;
+
+// Whether the URL has a username or a password (WHATWG URL §4.1, includes
+// credentials).
+function URLHasCredentials(const AURL: TGocciaURLRecord): Boolean;
 
 // WHATWG URL Standard §4.5 URL serializing
 function SerializeURL(const AURL: TGocciaURLRecord;
@@ -825,13 +822,13 @@ end;
 
 // §3.3 domain to ASCII: the domain parser with beStrict false. An ASCII
 // domain is lowercased, whatever UTS #46 would say of it; any other goes
-// through UTS #46 ToASCII (Goccia.URL.IDNA.TryDomainToASCII), unless AKeepNonASCII.
-function DomainToASCII(const ADomain: string; const AKeepNonASCII: Boolean;
+// through UTS #46 ToASCII (Goccia.URL.IDNA.TryDomainToASCII).
+function TryURLDomainToASCII(const ADomain: string;
   out AResult: string): Boolean;
 var
   I: Integer;
 begin
-  if AKeepNonASCII or IsASCIIString(ADomain) then
+  if IsASCIIString(ADomain) then
     AResult := ASCIILowerString(ADomain)
   else if not TryDomainToASCII(ADomain, AResult) then
     Exit(False);
@@ -841,12 +838,6 @@ begin
     if IsForbiddenDomainCodePoint(AResult[I]) then
       Exit(False);
   Result := True;
-end;
-
-function TryURLDomainToASCII(const ADomain: string;
-  out AResult: string): Boolean;
-begin
-  Result := DomainToASCII(ADomain, False, AResult);
 end;
 
 // §3.5 opaque-host parser
@@ -864,8 +855,8 @@ end;
 
 // §3.5 host parser, returning the host serialized (§3.6). AIsSpecial is the
 // inverse of the standard's isOpaque.
-function ParseHost(const AInput: string; const AIsSpecial,
-  AKeepNonASCIIDomain: Boolean; out AHost: string): Boolean;
+function ParseHost(const AInput: string; const AIsSpecial: Boolean;
+  out AHost: string): Boolean;
 var
   Domain, ASCIIDomain: string;
   IPv4: Cardinal;
@@ -890,7 +881,7 @@ begin
     Exit(False);
 
   Domain := PercentDecodeString(AInput);
-  if not DomainToASCII(Domain, AKeepNonASCIIDomain, ASCIIDomain) then
+  if not TryURLDomainToASCII(Domain, ASCIIDomain) then
     Exit(False);
 
   if EndsInANumber(ASCIIDomain) then
@@ -1122,7 +1113,7 @@ end;
 // With AHasStateOverride the parser starts from AURL, the URL given.
 function ParseURLInternal(const AInput: string; const AHasBase: Boolean;
   const ABase: TGocciaURLRecord; const AStateOverride: TURLParserState;
-  const AHasStateOverride, AKeepNonASCIIDomain: Boolean;
+  const AHasStateOverride: Boolean;
   const AURL: TGocciaURLRecord): TGocciaURLRecord;
 var
   Input: string;
@@ -1601,7 +1592,7 @@ begin
           else
           begin
             Buffer := BufferBuilder.ToString;
-            if not ParseHost(Buffer, IsSpecial, AKeepNonASCIIDomain, Host) then
+            if not ParseHost(Buffer, IsSpecial, Host) then
             begin
               State := upsFailure;
             end
@@ -1630,7 +1621,7 @@ begin
           else
           begin
             Buffer := BufferBuilder.ToString;
-            if not ParseHost(Buffer, IsSpecial, AKeepNonASCIIDomain, Host) then
+            if not ParseHost(Buffer, IsSpecial, Host) then
             begin
               State := upsFailure;
             end
@@ -1812,7 +1803,7 @@ begin
           end
           else
           begin
-            if not ParseHost(Buffer, IsSpecial, AKeepNonASCIIDomain, Host) then
+            if not ParseHost(Buffer, IsSpecial, Host) then
             begin
               State := upsFailure;
             end
@@ -2085,23 +2076,21 @@ end;
 // ---------------------------------------------------------------------------
 
 // WHATWG URL §4.4 basic URL parser — no base URL
-function ParseURL(const AInput: string;
-  const AKeepNonASCIIDomain: Boolean): TGocciaURLRecord;
+function ParseURL(const AInput: string): TGocciaURLRecord;
 var
   DummyBase: TGocciaURLRecord;
 begin
   FillChar(DummyBase, SizeOf(DummyBase), 0);
   Result := ParseURLInternal(AInput, False, DummyBase, upsSchemeStart, False,
-    AKeepNonASCIIDomain, DummyBase);
+    DummyBase);
 end;
 
 // WHATWG URL §4.4 basic URL parser — with base URL
 function ParseURLWithBase(const AInput: string;
-  const ABase: TGocciaURLRecord;
-  const AKeepNonASCIIDomain: Boolean): TGocciaURLRecord;
+  const ABase: TGocciaURLRecord): TGocciaURLRecord;
 begin
   Result := ParseURLInternal(AInput, True, ABase, upsSchemeStart, False,
-    AKeepNonASCIIDomain, ABase);
+    ABase);
 end;
 
 // WHATWG URL §4.4 basic URL parser — with a URL given and a state override
@@ -2116,7 +2105,7 @@ var
   Parsed: TGocciaURLRecord;
 begin
   Parsed := ParseURLInternal(AInput, False, AURL, STATES[AStateOverride], True,
-    False, AURL);
+    AURL);
   Result := Parsed.IsValid;
   AURL := Parsed;
   AURL.IsValid := True;

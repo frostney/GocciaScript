@@ -527,12 +527,10 @@ const
   JSX_UNICODE_ESCAPE_PREFIX = '\u';
   JSX_UNICODE_ESCAPE_DIGITS = 4;
 
-// ES2026 §12.3 LineTerminator :: <LF> | <CR> | <LS> | <PS>
+// ES2026 §12.3 LineTerminator :: <LF> | <CR> | <LS> | <PS>, as positions count them (#2949)
 function EndsLine(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
-  Result := (AChar = #10) or (AChar = #13) or
-    (AChar = Char(JSX_LINE_SEPARATOR_CODE_POINT)) or
-    (AChar = Char(JSX_PARAGRAPH_SEPARATOR_CODE_POINT));
+  Result := IsSourceLineTerminator(AChar);
 end;
 
 // Whether the line after the character at AIndex is a new one, as the lexer

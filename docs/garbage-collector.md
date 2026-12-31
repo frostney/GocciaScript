@@ -58,10 +58,10 @@ itself, as the heap snapshot code runs a minor one before it walks the built-ins
 | After that minor collection, old space has grown since the last major one by more than 64 MiB or by its size after that collection, whichever is larger (`GOCCIA_MAJOR_FLOOR_MB` and `GOCCIA_MAJOR_GROWTH_PCT` override the two) | Major as well |
 | After that minor collection, old space and the external bytes are over the memory limit (`OverCeiling`) | Major as well |
 | After that minor collection, the shapes made since the last major collection outnumber those it left, and at least 65,536 (`ShapesDueMajor`) | Major as well |
-| A cell allocated directly in old space that trips the growth or limit test (the limit test counts the nursery's used part too) | Minor, then major when the test still holds after it, before the cell is allocated |
-| An explicit reservation that does not fit (`HeapReserve`) | Minor and major, then the test again |
+| A cell allocated directly in old space that trips the growth or limit test (the limit test counts what the nursery's used part can take in old space, a little over twice its bytes) | Minor, then major when the test still holds after it, before the cell is allocated |
+| An explicit reservation that does not fit (`HeapReserve`) | Minor and major, then the test again; the minor one alone when it makes room for bytes that only the nursery's rounding kept out |
 | `Goccia.gc()` | Minor and major |
-| The end of `InitIntrinsics` (an engine's or a new realm's) and of a host's set-up (`TGocciaEngine.InstallHost`) | Minor |
+| The end of `InitIntrinsics` (an engine's or a new realm's) and of a host's set-up (`TGocciaEngine.InstallHost`, `CreateHostRealm`) | Minor |
 
 The roots (`ScanRoots` in `Goccia.VM`) are the value stack up to its top, each frame's closure and `new.target`, the open
 upvalues, the global lexical bindings of every realm, each realm's intrinsics, every slot registered with `AddRoot`
@@ -82,21 +82,45 @@ values this collection would otherwise leave pointing at moved or freed cells (`
 every frame's end, such as a compiled field initializer's frame placed past its constructor's registers, writes the
 slots it exposes instead ([ADR 0209](adr/0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md)).
 
-Below the top, every register of a live frame is a root, also a temporary the frame will not read again. So the
-compiler empties what an expression evaluated only for its effects leaves: an expression statement, a `for` head's
-init or update, a comma's left operand. Each temporary it wrote a value of its own making to, its result and what the
-VM writes beside an instruction's register included, is set to `undefined` when it ends; one only a load of a binding
-declared outside the expression or of a constant wrote is left, as the binding holds the same value. A loop that
-discards what it allocates then keeps nothing it made from one turn while the next allocates (`ExprDiscard` in
-`Goccia.Compiler`,
-[ADR 0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)). Not emptied: a temporary that
-copied a binding which has changed since, the temporaries of an assignment that is the whole expression
-([#3692](https://github.com/frostney/GocciaScript/issues/3692)), the registers a returned call's frame used inside
-its caller's ([#3695](https://github.com/frostney/GocciaScript/issues/3695)), the temporaries of an expression whose
-value is used ([#3697](https://github.com/frostney/GocciaScript/issues/3697)), the argument of a script function
-called through a bound `Function.prototype.call` that reads a native getter of it
-([#3704](https://github.com/frostney/GocciaScript/issues/3704)), and the script's completion value where eval code or
-the host keeps it.
+Below the top, a frame's register is a root only while an instruction of the frame may still read it. Before it scans,
+`ScanRoots` sets to `undefined` every pointer register of each bytecode frame that its template's liveness does not name
+for the frame's PC (`GCClearDead` in `Goccia.GCLive.inc`). The liveness is computed from the template's bytecode the
+first time a collection meets one of its frames, and kept with the template: for each PC, what the instruction before it
+reads and writes while it runs, and what is read from the PC on, the `try` handlers that cover it included. A register
+the instruction writes only as its last step (`WLast` in `GCInsRegs`) does not count as written: it holds the value
+being replaced, which is dropped unless the instruction or a handler reads it ([ADR
+0419](adr/0419-a-collection-drops-a-register-s-old-value-while-its-instruction-runs.md)). A frame's `this`, its
+parameters, the registers of its `arguments` object, rest parameter, home object, `new.target` and async promise, those
+a closure captures and those a global lexical or module binding lives in always count as read. While an instruction
+calls, the registers from its A register on belong to the call, past the callee's last register too: a native the callee
+calls puts its own call's arguments there once the callee has lowered the top to its end. A template whose liveness
+would be too large to compute in a collection (past 16 MiB of rows, `try` blocks times code length past
+`GCLIVE_MAX_COVER`, or a fixpoint past `GCLIVE_MAX_WORK` row words) keeps every register. Every tier stores the frame's
+PC before anything that can collect: the interpreter at each dispatch, FastLoop and the baseline JIT before each helper
+that allocates, a generator's suspension before it saves the frame. The frame of a function into which the optimizing
+tier inlined a callee keeps every register while that callee runs. The walk goes from the top of the stack down to the
+first frame an earlier collection cleared, that one included, so a deep stack is walked once and not at every
+collection: the frames below have not run since, as the one above has not been popped. A cleared frame carries a mark in
+`TFrame.Argc` (`FRAME_CLEARED`), which the push of another frame in its place overwrites. `GOCCIA_GC_LIVENESS=0` turns
+the clearing off ([ADR 0394](adr/0394-a-collection-keeps-only-the-registers-a-frame-still-reads.md)).
+
+`new` of a native or bound constructor runs as a native call does: its `this` slot is set to `undefined` and the top is
+lowered to its last argument while it runs. Once `super()`'s parent has constructed `this`, the registers past the
+call's are set to `undefined` before the field initializers run, as they still belong to the running instruction. When
+a Script's frame returns or throws, the top goes back to the bottom of the stack, so its registers are not roots while
+the host runs its jobs or the next Script.
+
+The compiler still empties what an expression evaluated only for its effects leaves: an expression statement, a `for`
+head's init or update, a comma's left operand. Each temporary it wrote a value of its own making to, its result and what
+the VM writes beside an instruction's register included, is set to `undefined` when it ends; one only a load of a
+binding declared outside the expression or of a constant wrote is left, as the binding holds the same value
+(`ExprDiscard` in `Goccia.Compiler`, [ADR
+0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)). The clears matter to the optimizing
+tier, which removes the allocation of an object no register keeps. Still kept: a register's old value while an
+instruction whose write is not its last step runs (such as a `for await` head), the parameters and the other registers
+that always count as read, a suspended generator's or async function's registers, the registers of a callee the
+optimizing tier inlined and its caller's while it runs, a caller's registers past its callee's while the top stays above
+them, and the script's completion value where eval code or the host keeps it.
 
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.
@@ -174,7 +198,7 @@ These hold for every native, built-in and host routine in `source/engine` and fo
   one native call is registered with `AddRoot` (or `AddRootRange` for consecutive slots), guarded by
   `FirstInEngine`, so that a thread's next engine registers it again (`Goccia.Weak` and `Goccia.HeapSnapshot` do this).
 - **Set-up ends with its intrinsics old.** `InitIntrinsics` (an engine's, and each new realm's) and a host's
-  set-up (`TGocciaEngine.InstallHost`: its globals and preludes) each end with a minor collection, so the cells they
+  set-up (`TGocciaEngine.InstallHost` and `CreateHostRealm`: its globals and preludes) each end with a minor collection, so the cells they
   made, which threadvars such as `MapIterNextFn` point to, are in old space, which never moves, when a script runs
   (`scripts/engine/intrinsics-tenured-test.pas`). This is a safeguard, not leave to skip a root: the first rule
   still holds for every value. What a host makes after its set-up is young when the script starts, for example the
@@ -183,6 +207,18 @@ These hold for every native, built-in and host routine in `source/engine` and fo
 - **Anything held outside the heap by address is updated in a hook.** A table or record that keeps a cell pointer the
   collector does not trace (a weak target, an ephemeron key) must check it with `GCSurvives` in a collection hook,
   or the pointer dangles after the cell moves or dies. Hooks run inside the collection and must not allocate.
+- **Store the frame's PC before anything that can collect.** A collection clears the registers a frame will not
+  read again, judged from the frame's PC ([Collections](#collections)), so a helper that allocates from FastLoop or
+  compiled code is called with the PC past its instruction stored in the frame, or a register it still reads can be
+  cleared. A new opcode is described in `GCInsRegs` (`Goccia.GCLive.inc`), with every register it reads (`R`) and
+  writes (`W`, or `WLast` once every tier writes it after the last point where a collection can run),
+  and in `GCJumps` and `GCFallsThrough` where it branches or does not go on; one `GCInsRegs` does not describe counts
+  as reading every register. Compiled code that reads a register where its instruction does not (the optimizing
+  tier's element receiver) asks `GCKeepsReg` whether a collection keeps it there.
+- **Write `Argc` whole when you push a frame, and read it through `FRAME_ARGC`.** Its `FRAME_CLEARED` bit tells a
+  collection that the frames below have not run since an earlier one cleared them. A push that left the bit would leave
+  a dropped value in the caller's registers. Heap verification checks it: it walks every frame and stops when one
+  below a marked frame still has a register to clear.
 - **Stress covers compiled code too.** Under `--gc-stress` the baseline JIT builds array literals through its helper
   and the optimizing tier does not allocate objects inline, so those allocations go through `AllocCell` and its
   collection as well.
@@ -199,7 +235,8 @@ such as a `systemd-run` scope or a container, when one is set, else physical mem
 What counts against the ceiling is old space (`GCOldBytes`) plus the external bytes charged to it. The shared
 counter covers SharedArrayBuffer blocks and a sandbox search's native working memory. Each engine also tracks
 its own `THeapExternalCharge` reservations, including retained RegExp programs and matcher storage and the text
-buffers of `Array.prototype.join`, `JSON.stringify` and `String.prototype.replace` while they build. And it charges
+buffers of `Array.prototype.join`, `JSON.stringify` and `String.prototype.replace` while they build, and what the
+host keeps because of the script until the engine ends (`HeapKeepForHost`), such as printed lines. And it charges
 its own structures for keys and layouts (`HeapNativeCharge`): atoms, key atoms and symbols, which live as long as the
 engine (`HeapPermanentBytes`), and each shape's record and the key, flag and hash arrays it owns (`ShapeRecharge`),
 given back when the shape is freed. The built-ins' share of these and of old space sets the smallest ceiling a
@@ -209,24 +246,39 @@ platform's deferred globals, which are set up on their first use
 [ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)), about 1.3 MiB once it uses Temporal, and about
 1.93 MiB with that deferred set-up off (`GOCCIA_LAZY_SETUP=0`).
 
-Under a ceiling the nursery holds no more than the room the ceiling leaves free, except near the floor below:
-`NurseryFitCeiling` sets the nursery's bound to the room between old space plus external bytes and the ceiling, at
-least 64 KiB (`NURSERY_MIN_ROOM`) and at most the nursery's size, after each minor collection and where a host sets the
-limit. Old space and the charged bytes also grow without a minor collection: a cell allocated directly in old space, a
-charge for native storage (`THeapExternalCharge`, a SharedArrayBuffer's block, a sandbox search's memory) and a
-structure charge. After each, on the thread that made it, `NurseryFitDown` lowers the bound to the room left, never
-below the cells the nursery holds; `HeapInit` fits it too, for a limit set before the heap. A cell allocated directly
-in old space runs the minor collection first when old space, the nursery's used part, the charged bytes and the cell
-together would pass the ceiling, and the major collection after it when they still would (an allocation that may not
-collect, `NewObjectNoGC`, only fits the bound, so the next allocation that does not fit collects). So the minor collection, and the major
-collection that tests the limit after it, run before the heap can pass the ceiling. Within 64 KiB of the ceiling the bound stays at 64 KiB, or at the whole nursery when that is smaller
-(`GOCCIA_NURSERY_KB` below 64): there the nursery's used part can take the heap past the ceiling by less than that
-before the next minor collection tests it, since a bound fitted closer would collect at nearly every allocation and
-start most cells in old space. A structure charge that takes the heap past the ceiling sets the nursery's bound to its top, so the next
+The engines of nested sandbox runs share one limit (`THeapShare`): the ceiling of each is what the others leave free.
+Before one of them is refused memory, `HeapMakeRoom` collects those that wait for it
+([ADR 0400](adr/0400-the-time-and-instructions-of-nested-sandbox-runs-are-their-caller-s.md)). An engine that waits counts for
+what its nursery's cells can take in old space (`HeapHeldBytes`, by `PromotedAtMost` below), since that collection, or
+the next one once it goes on, moves them there. One that waits where it cannot be collected, such as in a console or
+audit callback of the host's, therefore keeps up to another 1.125 times its nursery's used part from the others.
+
+Under a ceiling the nursery holds no more than what fits in the room the ceiling leaves free once its cells are in old
+space, except near the floor below. A cell takes its size class there, less than twice what it took in the nursery
+(1,032 bytes take 2,048). The cell whose allocation finds the nursery full, at most a sixteenth of the nursery's bound,
+is made after that collection and comes on top. So `NurseryFitCeiling` sets the nursery's bound to 8/17 of the room, a
+little under half, between old space plus external bytes and the ceiling, at least 64 KiB (`NURSERY_MIN_ROOM`) and at
+most the nursery's size, after each minor collection and where a host sets the limit. Old space and the charged bytes
+also grow without a minor collection: a cell allocated directly in old space, a charge for native storage
+(`THeapExternalCharge`, a SharedArrayBuffer's block, a sandbox search's memory) and a structure charge. After each, on
+the thread that made it, `NurseryFitDown` lowers the bound to 8/17 of the room left, with the same floor, never below
+the cells the nursery holds; `HeapInit` fits it too, for a limit set before the heap. A cell allocated directly in old
+space runs the minor collection first when old space, twice the nursery's used part and an eighth more
+(`PromotedAtMost`), the charged bytes and the cell together would pass the ceiling, and the major collection after it
+when they still would (an allocation that may not collect, `NewObjectNoGC`, only fits the bound, so the next allocation
+that does not fit collects). So the minor collection, and the major collection that tests the limit after it, run
+before the heap can pass the ceiling. Within 136 KiB of the ceiling the bound stays at 64 KiB, or at the whole nursery
+when that is smaller (`GOCCIA_NURSERY_KB` below 64): there the nursery's cells can take the heap past the ceiling, by
+less than 64 KiB while they are in the nursery and less than 128 KiB once the minor collection has moved them, before
+the major one tests the limit. A bound fitted closer would collect at nearly every allocation and start most cells in
+old space. A structure charge that takes the heap past the ceiling sets the nursery's bound to its top, so the next
 allocation runs those collections. A cell that only the cut bound makes look large is measured again after them, so a
 small cell never starts in old space. Once charges take the heap past the ceiling again by a sixteenth of it more than
-the last major collection left, they ask again. Atoms and symbols are never freed, so once they alone pass the
-ceiling the charge marks the refusal at once, without a collection.
+the last major collection left, they ask again. A refusal can leave the heap a few bytes within the
+ceiling. After a refused reservation's collection, and again after the one that measures [what the script
+holds](#the-row-of-refusals), charges ask 64 KiB past what it left (`HeapSpareCharges`), so that a new shape in the
+script's catch block is not refused as well. Atoms and symbols are never freed, so once they alone pass the ceiling the charge marks the refusal at once,
+without a collection.
 
 ### Refusal at the next safe point
 
@@ -242,34 +294,96 @@ refuses at the next safe point, not at the allocation
    `RangeError: Allocation failed: GC heap size exceeds the configured memory limit`, with the suggestion to call
    `Goccia.gc()` or raise `--max-memory` (`DeliverMemoryRefusal`). Compiled loops poll the same `Interrupt` at every
    back edge. A refusal met at a call with at least 1,024 frames on the stack is the call stack's:
-   `RangeError: Maximum call stack size exceeded`, with the stack-memory suggestion. A refusal met where a job
+   `RangeError: Maximum call stack size exceeded`, with the stack-memory suggestion. A refusal pending when an
+   async function is called is thrown to the caller. One that comes from what the call itself allocates before the body
+   starts, such as its promise, rejects that promise, so a loop that drops the promises can end after eight refusals
+   (step 4) without its `catch` having seen one. A refusal met where a job
    resumes an async function or an async generator at an `await`, before its frame is back on the stack, is thrown
    into it at that `await` (`AsyncStep`, `AsyncGenResume`), so its own `try`/`catch` sees it as it sees one met inside
    it.
 3. A deadline already passed wins: the timeout aborts the run instead.
-4. Each refusal records what its collection left. Eight refusals in a row (`MEM_STRIKES_MAX`), each leaving no less
-   than the one before, end the run past every handler with `Live heap of N bytes exceeds the memory limit of M bytes`
-   (`AbortKind` 3; GocciaRunner's JSON report names it `MemoryLimitError`). A collection that ends within the limit
-   resets the count (`GCLimitClearHook`) when it leaves less than the last refusal's did; the one a refused reservation
-   ran resets nothing (below).
+4. Eight refusals in a row (`MEM_STRIKES_MAX`) end the run past every handler with `Live heap of N bytes exceeds the
+   memory limit of M bytes` (`AbortKind` 3; GocciaRunner's JSON report names it `MemoryLimitError`), as [counted
+   below](#the-row-of-refusals).
 
 The error therefore lands at a loop head or a call rather than at the allocating expression, and an allocation-heavy
-native finishes before the refusal. Making the refusal's own error does not refuse again, and `LimitsDisarm` drops a
+native finishes before the refusal. Promise jobs whose handler is a built-in, and failed imports, run on without
+looking at a pending refusal and can pass the limit by more
+([#3747](https://github.com/frostney/GocciaScript/issues/3747)). Making the refusal's own error does not refuse again, and `LimitsDisarm` drops a
 refusal the run never reached a safe point for.
+
+### The row of refusals
+
+A script that catches every refusal and keeps what it holds must still end, whichever built-in refuses it and whether
+or not it calls `Goccia.gc()`. So the row is counted by what the *script* holds
+([ADR 0423](adr/0423-the-memory-limit-counts-a-refusal-by-what-the-script-still-holds.md)), which the refused request's
+own collection cannot tell: a running built-in's buffer and half-built result are still live in it.
+
+- `CountMemoryRefusal` notes the refusal and how many bytes too few that collection left.
+- Where the error reaches a frame of the script's, `Execute`'s `LThrow` runs one more full collection
+  (`SettleMemoryRefusal`). The built-ins the error came through are gone by then, while the frame still has what the
+  script was building. An error that leaves one script function through a built-in into another is measured again
+  there, at most `MEM_SETTLES_MAX` times and where it is caught.
+- The engine's own JavaScript, such as `console.log`, is a built-in like the others: `MemoryRefusalLeaves` ends its frames
+  first, and clears the registers of the call that threw.
+- A refusal that reaches no frame of the script's, such as a `fetch`'s that rejects its promise, is measured before the
+  next job starts (`MemoryRefusalBetweenJobs`), so before a callback hears of it.
+- That collection marks every cell the script holds (`HeapHeldMark`), and the sweeps after it add up the marked cells
+  that die. The marks count to three refusals (`HELD_LONG`). A refusal's own error (`ofRefusal`) is left out at the first
+  three.
+- The next refusal, or a collection before it, starts a new row when the script has let go of enough (`MemoryLetGo`):
+  - Of what it had held for three refusals or longer, at least what the last request lacked, however little that is. A
+    cache's old entry counts here.
+  - With younger memory and shared buffers, at least that much too, and at least 1 KiB (`MEM_ROUND_BYTES`). The function
+    and the arguments that each round makes for its call, and drops, are less.
+  - A script that holds more than before, and more than the limit, has let go of nothing: a list that grows drops its old
+    elements each time.
+  - A refusal at a safe point counts as lacking a single byte (`MEM_LACK_UNKNOWN`). How far that collection was over the
+    limit depends on how much had been allocated since the one before it, and says nothing of how little would have done.
+- A refusal also starts a new row when the script holds less, by however little, than at every refusal of the row before
+  it. So does one where it holds less than at each of the last three (`MemHeldLast`) and dropped something it had held for
+  three: an error that it keeps from the row's first refusals on would hide a queue that gives up one entry at a time.
+- Every other refusal is one more, and the eighth ends the run.
+- A row belongs to one run of one engine: `LimitsDisarm` drops it, and it moves with its engine's state.
+
+**The memory limit is not the end of every loop.** A script can run on when it makes 1 KiB or more in each round and drops
+it, such as a list it builds, a log of its last few messages, or the promises of several async functions. At a safe point
+it also runs on when it drops anything it had held at three refusals, such as the array and iterator of a loop that tries
+each call three times. What it holds does not tell it from a cache that evicts and refills. Its memory stays within the
+limit; the time and instruction limits end it.
 
 ### Gated growth points
 
 The engine has no growth gate. Array elements and overflow property slots are ordinary heap cells, counted and collected
 like any other. Their growth stops doubling near the limit: when twice the capacity would not fit, an array's elements
 and an object's overflow slots grow to what they need and a sixteenth more (`GrowValueCap`). The old elements and the
-new ones are live together while they are copied, so the growth of an array a script grows by an index, a push, a
-splice, an unshift, a spread or a longer length is reserved before it is made (below); other growth is stopped by the
-[refusal above](#refusal-at-the-next-safe-point), among it `Object.defineProperty` of an array's next index, a pending
-promise's list of reactions and a job's `WeakRef` targets, which can pass the limit by more
-([#3715](https://github.com/frostney/GocciaScript/issues/3715)). The job queue never copies its jobs ([Synchronous
-Microtask Queue](architecture.md#synchronous-microtask-queue)), so queueing one adds at most a cell the nursery's bound
-holds, however many are queued, and settling a promise allocates nothing in proportion to its reactions
-([#3669](https://github.com/frostney/GocciaScript/issues/3669)). A concatenation's string buffer is reserved first
+new ones are live together while they are copied, so a list that a script decides the length of grows in one of two
+ways:
+
+- **Reserved.** Where the operation can throw, the growth is reserved before it is made and before anything changes
+  (below), so a refusal is a `RangeError` that leaves the list as it was. An array a script grows, by an index, a push,
+  a splice, an unshift, a spread, a longer length or `Object.defineProperty`, grows this way, and so does the array a
+  native collects its results in.
+- **In segments.** Where the owner cannot fail (settling a promise, `await`, `then`, `AddToKeptObjects`), the list is
+  a chain of segments (`Goccia.ValueChain`): a value array of 4 values, then each twice the one before, up to 507. A
+  segment is never copied, and is small enough to start in the nursery, so one more value adds at most a cell the
+  nursery's bound holds, and the [refusal above](#refusal-at-the-next-safe-point) stops the script. The reactions of a
+  pending promise from the second on, the rejections with no handler, the about-to-be-notified list and the rejection
+  tasks, the errors queued callbacks threw, an async generator's waiting requests, a job's `WeakRef` targets and the
+  imports that wait for a module's source are such chains
+  ([#3715](https://github.com/frostney/GocciaScript/issues/3715),
+  [#3712](https://github.com/frostney/GocciaScript/issues/3712)). The job queue has segments of its own
+  ([Synchronous Microtask Queue](architecture.md#synchronous-microtask-queue),
+  [#3669](https://github.com/frostney/GocciaScript/issues/3669)): it never copies its jobs, and settling a promise
+  allocates nothing in proportion to its reactions.
+
+[ADR 0403](adr/0403-a-list-whose-owner-cannot-fail-grows-in-segments.md) has the choice between the two. Property slots
+are neither: an object's overflow slots and its shape's arrays grow without a reservation, so an object with many named
+properties can pass the limit by up to 14 % ([#3748](https://github.com/frostney/GocciaScript/issues/3748)). A mapped
+`arguments` object of more than 496 arguments reserves its slots and its shape's names before it is made, but not the
+index texts those names are nor the room the shape's arrays double into, so a very long one is part of that issue too.
+
+A concatenation's string buffer is reserved first
 (below), and when twice the result does not fit, before any collection or after the one that reserving the result runs,
 it is the result and half the room left beside it (`ConcatBufferCap`). Each regrowth copies the string while the old
 buffer is still alive, so no buffer past half the room can grow again: a run of appends near the limit regrows a few
@@ -277,22 +391,25 @@ times and is then refused, rather than copying the string, and collecting, at ev
 
 What the engine has instead are **explicit reservations**: before an allocation whose size the script chose and that the
 engine can refuse cleanly, a native calls `HeapReserve(Bytes)`, or `ReserveHeap(Bytes)` (`Goccia.VM`), which throws the
-refusal itself. It succeeds when the bytes fit under the ceiling; otherwise it runs a full collection and tests again.
+refusal itself. It succeeds when the bytes fit under the ceiling; otherwise it collects and tests again: a minor
+collection when only the rounding of the nursery's cells keeps the bytes out, and a full one when they do not fit
+after it or would not fit beside the heap as it stands.
 A reservation that still does not fit is a catchable `RangeError` at once, with the same suggestion as a refusal at a
-safe point (`ThrowMemoryLimit`). When its collection ended within the limit, that collection resets nothing; the
-reservation is recorded (`ReserveRefusedBytes`), and once its refusal reaches the script, through `ThrowMemoryLimit` or a
-fetch's rejected body (`NoteReserveRefusal`), it counts toward the eight as one at a safe point does. The last in that
-row ends the run at once, past every handler, with `An allocation of N bytes does not fit under the memory limit of M
-bytes`. A native that retries a smaller request and fits (a builder's halved growth) clears the record, so nothing
-counts. A request larger than the limit itself never counts and resets nothing, so a script that keeps asking for one
-runs on; one a little smaller that the engine's own baseline already leaves no room for does count. A collection that
-ends within the limit outside a reservation, such as `Goccia.gc()` in the script's `catch`, resets the count only when
-it leaves less than the last refusal's collection did
+safe point (`ThrowMemoryLimit`). When its collection ended within the limit, the reservation is recorded
+(`ReserveRefusedBytes`), and once its refusal reaches the script, through `ThrowMemoryLimit` or a fetch's rejected body
+(`NoteReserveRefusal`), it counts toward [the eight](#the-row-of-refusals) as one at a safe point does. The last in that
+row ends the run, past every handler, with `An allocation of N bytes does not fit under the memory limit of M bytes`. A
+native that retries a smaller request and fits (a builder's halved growth) clears the record, so nothing
+counts. A request larger than the limit itself never counts, so a script that keeps asking for one runs on; one a little
+smaller that the engine's own baseline already leaves no room for does count
 ([ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). The callers are `ArrayBuffer` and typed array construction (the bytes, or a resizable
 buffer's maximum), `SharedArrayBuffer` blocks (`Goccia.Atomics`), a `Response`'s body, URL, status text and headers
 (`Goccia.Fetch`), the sandbox's file reads and search memory (`Goccia.Sandbox`), an array's elements allocated at once
-(`ArrayCreate`, `new Array(n)`), the growth of an array a script grows, to the capacity `GrowValueCap` gives: `push`,
-an element stored at its end, `unshift`, `splice`, a spread into an array literal and a longer `length`
+(`ArrayCreate`, `new Array(n)`), a call's argument list of more than 496 values, in the array a rest parameter, an
+arguments object, `bind`, `Reflect.apply` or a Proxy trap gets, and the two arrays a typed array's `sort` goes through
+(`ReserveElements` in `Goccia.VM`), the growth of an array a script grows, to the capacity `GrowValueCap` gives:
+`push`, an element stored or defined at its end, `unshift`, `splice` and a longer `length`, and a spread into an array
+literal, whose growth for one array is made once, for all its elements
 (`EnsureElementsCapChecked` and `ArrayPushChecked` in `Goccia.VM`,
 [#3655](https://github.com/frostney/GocciaScript/issues/3655)), a copy's result before it reads its source (`toSpliced`, `toReversed`, `toSorted`, `with`,
 `Array.from` of an array-like: past `ArrayDenseMax` every index of the result costs `SPARSE_INDEX_BYTES`), the
@@ -306,10 +423,13 @@ shorter result's buffer has the least capacity, 1,024 code units, and is made at
 room beyond the result, after it for appends and before it for a run of prepends, is part of what is reserved, and
 is at most the result's length when the result is longer than 512 code units), an array that a native loop grows by as much as the
 script's input decides, with no safe point between its steps (`ArrayPushReserved` and `EnsureElementsCapReserved`:
-the boundaries `Intl.Segmenter`'s `segment` lists, and `Array.prototype.concat`'s result when it appends an array's
-elements at once, and the values list of `Promise.all`, `Promise.allSettled` and `Promise.any`, and the `errors`
-list `AggregateError` builds from an iterable; each of these loops but `concat`'s, and `Promise.race`'s, also polls
-the limits at each step; `ArrayPushChecked` and `ThrowMemoryLimit` throw the refusal), a `Map`'s or `Set`'s entries
+the boundaries `Intl.Segmenter`'s `segment` lists, `Array.prototype.concat`'s result when it appends an array's
+elements at once, the values list of `Promise.all`, `Promise.allSettled` and `Promise.any`, the `errors` list
+`AggregateError` builds from an iterable, the keys `Object.keys`, `Reflect.ownKeys`, `for...in` and their relatives
+list, the parts of `split`, the matches of a `match` with the `g` flag, the parts of `Intl`'s `formatToParts`, the values `sort` and a typed array's `from`
+and `filter` collect, and an array `JSON.parse` reads with the records its reviver needs; each of these loops but
+`concat`'s and those of `JSON.parse`, `match` and a `split` by a RegExp, which look once in 1,024 steps, and
+`Promise.race`'s, also polls the limits at each step; `ArrayPushChecked` and `ThrowMemoryLimit` throw the refusal), a `Map`'s or `Set`'s entries
 and index as `set` and `add` grow them (`MapAppend`; the constructors' loop over an iterable polls at each step too),
 and a
 string a native builds outside the heap and then copies in, such as the results of the case conversions,
@@ -321,8 +441,8 @@ property key the script made, with the stack that repeats it (`ThrowError`, whic
 in its place). A string cell small enough to start in the nursery (no larger than a sixteenth of the
 nursery's bound) is not reserved: the string reservations (`HeapReserveString`, `HeapReserveCell`) succeed for it at
 once and leave it to the nursery's bound, which keeps the nursery within the room the limit leaves except within
-64 KiB of it ([Memory Ceiling](#memory-ceiling)). `HeapReserve` collects, so the caller's values must be rooted, as for any
-allocation.
+136 KiB of it ([Memory Ceiling](#memory-ceiling)). A reservation counts the nursery's used part twice and an eighth
+more, as what it can take in old space. `HeapReserve` collects, so the caller's values must be rooted, as for any allocation.
 
 For storage outside the collector, `THeapExternalCharge.TryGrow` reserves and records bytes against the owning
 engine. Release the charge when freeing the storage. This includes failed construction and replacement of a buffer.
@@ -335,7 +455,8 @@ non-collecting check while it reads the subject through a raw pointer. A refusal
 collects for the bytes it asked for, with the subject and the RegExp rooted, then matches again.
 
 **What the ceiling does not bound.** It bounds the collected heap and the charged bytes, not resident memory.
-Function templates, bytecode, the WeakMap and WeakSet tables, the parser's AST, the native allocator's free blocks and
+Function templates, bytecode, the WeakMap and WeakSet tables, the list of live `WeakRef`s (8 bytes each), the parser's
+AST, the native allocator's free blocks and
 the heap's free space are outside it, and old-space pages are kept until the engine ends, so a heap that shrinks after
 a collection keeps its pages for reuse. In ADR 0202's measurements a refused run peaked at 1.3 to 1.6 times the
 ceiling above the process's own baseline (near 20 MB for GocciaRunner). A host that needs a hard ceiling on the process imposes one outside it, with
@@ -401,6 +522,7 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 | `--gc-stress` | Every nursery allocation runs a minor collection, and every eighth minor collection a major one too (`GCStress`) |
 | `GCStressAt` (`Goccia.Core`, set with `GCStress`) | N > 0: a single minor collection, at the Nth nursery allocation from then on, after which `GCStress` goes off; no major collection is forced meanwhile. `--gc-stress` collects at every allocation and so tenures each object at the allocation after its own: an object a normal run still has young when code copies it into a local, with an allocation between its making and that copy, is already old under `--gc-stress`, and the collection inside the window does not move it. A sweep over N puts the one collection at each point of a run while everything made before it is still young (`scripts/engine/new-field-init-collection-test.pas`). For one engine thread at a time; N counts only the nursery allocations through `AllocCell` that did not collect anyway, so code the JIT or the optimizing tier compiled before `GCStress` was set, which allocates inline, is not counted |
 | `--gc-verify` | Before each minor collection, checks that every old cell pointing into the nursery is remembered and walks the nursery's cells; then, before the collection follows a nursery pointer, that it leads to the start of one of them: each root, each remembered cell's fields and each field of every cell the collection copies. A pointer to a cell a collection moved leads past the nursery's used part, or into the middle of a cell once the nursery has refilled; the write barrier, in the interpreter and in compiled code, also tests the nursery pointer it stores against the used part's end, the one test that catches such a pointer stored right after a collection, while the nursery is empty. After each collection, checks that no live cell points into the nursery or at a freed cell, and fills the emptied nursery with `$DB` (`GCVerify`). Not tested: the entries that weak collections, weak references and finalization registries visit. Not found: a pointer that by chance leads to the start of a new cell, and one whose run ends before the next collection when the barrier did not test its store: it went into a young cell, into an old cell already remembered, or into a root, or was copied into a cell together with other values. A failure prints the cell and field, or the root, to stderr, then the `Engine fault:` diagnostic, and exits with status 70 (`scripts/engine/gc-verify-stale-test.sh`) |
+| `GOCCIA_GC_LIVENESS=0` | A collection no longer clears the registers a frame does not read again, so every register of a live frame is a root again (`GCLiveOn`, read once per process at the first collection). A measurement aid: it shows what the clearing costs and which values only it frees ([ADR 0394](adr/0394-a-collection-keeps-only-the-registers-a-frame-still-reads.md)) |
 | `GOCCIA_NURSERY_KB=<n>` | A nursery of n KiB, so minor collections come every few kilobytes; `GOCCIA_NURSERY_MB` sets it in MiB. `Goccia.Engine` reads it once at start-up into `EngineNurseryBytes`, so every host's engines take it: `goccia` and `goccia --test`, GocciaRunner, GocciaTestRunner and the other applications, and the test262 host (`Goccia.Test262`). It wins over `GOCCIA_NURSERY_MB`. A value that is not a positive whole number, or is more than the build's `SizeInt` holds, leaves the default without a warning, so a stress run with a mistyped value runs unstressed: its JSON report's `memory.gc.collections` shows it |
 | `GOCCIA_GC_VERIFY=<any value>` | `--gc-verify` for every host. `Goccia.Engine` reads it once at start-up into `GCVerify`, so GocciaTestRunner and the other applications, which take no `--gc-verify`, verify the heap as `goccia --gc-verify` does, and so does the test262 host. The empty string leaves verification off |
 | `GOCCIA_HOST=1` | Installs the hidden `GocciaHost` object, whose `gc()` collects at once, for the regression scripts |
@@ -410,9 +532,10 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 
 1. Every Web Tooling digest bundle (`GOCCIA_WT_DIR`) and JetStream bundle (`GOCCIA_JS_DIR`) with `--gc-verify` under a nursery
    of KB KiB (default 256), plus the AWFY bundles (`GOCCIA_AWFY_DIR`, optional) without `--gc-verify`, whose heap walks
-   would take hours. A Web Tooling bundle passes when its `DIGEST` line matches `scripts/engine/digests.txt`.
+   would take hours. A Web Tooling bundle passes when its `DIGEST` line matches `scripts/engine/digests.txt`. A bundle
+   that exits with anything but 0 is `BAD`.
 2. Each script in `scripts/engine/regress` with `--gc-verify` under 16, 64 and 128 KiB nurseries, with `GOCCIA_HOST=1`; a first
-   line `// goccia-flags: ...` adds flags (`--gc-stress` among them). Each prints `ok` last.
+   line `// goccia-flags: ...` adds flags (`--gc-stress` among them). Each prints `ok` last and exits 0.
 3. `scripts/engine/gcstress-tests.py`, which runs every test file under `tests/` through GocciaTestRunner twice, under
    its `goccia.json` as the suite's CI runs it: as is, and with a 16 KiB nursery and `GOCCIA_GC_VERIFY=1`. A file whose
    plain run passed and whose stressed run differs or crashes is `BAD`; the passed and skipped tests are compared
@@ -437,6 +560,7 @@ The gate that runs this, and when to run it, is described in [Engine README — 
 - [Engine README](engine/README.md) — limits, reports and the gate
 - [ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md) — the memory limit's refusal at the next safe point
 - [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md) — a refused reservation counts toward the limit's end
+- [ADR 0423](adr/0423-the-memory-limit-counts-a-refusal-by-what-the-script-still-holds.md) — the row of refusals is counted by what the script holds
 - [ADR 0389](adr/0389-a-read-of-a-key-no-object-holds-makes-no-atom.md) — a read of a key no object holds makes no atom
 - [Heap Snapshots](heap-snapshots.md) — writing what a value reaches and restoring it in a fresh engine
 - [Embedding](embedding.md) — `TGocciaEngine` and its limits

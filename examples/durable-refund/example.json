@@ -1,0 +1,29 @@
+{
+  "title": "Durable refund",
+  "text": "This refund takes three days and is written as one `async` function. The process ends while it sleeps, and each new process takes the finished steps from a journal. When the last mail fails, the next run sends that mail and doesn't pay again. With `--deterministic`, `Math.random` gives the same reference each time.",
+  "files": ["refund.ts", "durable.ts", "shop.ts"],
+  "runs": [
+    {
+      "command": "GocciaRunner refund.ts --copy-rw .=/ --deterministic --module \"host:today=export default '2026-12-01'\"",
+      "output": [
+        "mail  to ada@example.com: €240 comes back to you in three days. Reference vsrqys.",
+        "asleep until 2026-12-04"
+      ]
+    },
+    {
+      "command": "GocciaRunner refund.ts --copy-rw .=/ --deterministic --module \"host:today=export default '2026-12-02'\"",
+      "output": ["asleep until 2026-12-04"]
+    },
+    {
+      "command": "GocciaRunner refund.ts --copy-rw .=/ --deterministic --module \"host:today=export default '2026-12-04'\"",
+      "output": [
+        "bank  €240 to DE02 1203 0000 0000 2020 51, reference vsrqys",
+        "stopped: the mail server is down"
+      ]
+    },
+    {
+      "command": "GocciaRunner refund.ts --copy-rw .=/ --deterministic --module \"host:today=export default '2026-12-05'\"",
+      "output": ["mail  to ada@example.com: €240 is on its way. Reference vsrqys."]
+    }
+  ]
+}

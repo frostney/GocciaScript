@@ -7,21 +7,22 @@ import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import dynamic from "next/dynamic";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { ChoiceRows } from "@/components/choice-rows";
+import { ChoiceRows, ChoiceSwitch } from "@/components/choice-rows";
 import {
   CodePanel,
   PanelCode,
   PanelFrame,
   PanelOutput,
 } from "@/components/code-panel";
-import { TextLink } from "@/components/page-section";
+import { Prose } from "@/components/page-section";
 import { codeLoaded } from "@/lib/code-loaded";
+import { ranInPage } from "@/lib/format-duration";
 import { formatBytes } from "@/lib/format-memory";
 import type { OutputLine } from "@/lib/home";
 import {
   commandLine,
   LIMITS,
-  LIMITS_LINK,
+  LIMITS_MORE,
   LIMITS_TITLE,
   outputLines,
   PROGRAMS,
@@ -99,9 +100,11 @@ export function RunPanel({
         engine,
         sandboxRequest(sample, option, textOf),
         controller.signal,
-        () => {
-          startedAt = performance.now();
-          show({ state: "running" });
+        {
+          onStarted: () => {
+            startedAt = performance.now();
+            show({ state: "running" });
+          },
         },
       );
       show(
@@ -133,11 +136,7 @@ export function RunPanel({
       case "running":
         return "Running…";
       case "ended":
-        return `Ran in this page in ${
-          run.ms < 1000
-            ? `${Math.max(1, Math.round(run.ms))} ms`
-            : `${(run.ms / 1000).toFixed(1)} s`
-        }`;
+        return ranInPage(run.ms);
       case "failed":
         return "";
       default:
@@ -147,25 +146,19 @@ export function RunPanel({
     }
   };
 
-  const choices = options.length > 1 && (
+  const choices = choice && options.length > 1 && (
     <>
       <HStack padding={3} gap={3} wrap="wrap" vAlign="center">
         <Text color="dimmed">{choice}</Text>
-        <HStack role="group" aria-label={choice} gap={1} wrap="wrap">
-          {options.map((one) => (
-            <Button
-              key={one.label}
-              size="sm"
-              label={one.label}
-              variant={one === option ? "choice-on" : "choice"}
-              aria-pressed={one === option}
-              onClick={() => {
-                setLabel(one.label);
-                forgetRun();
-              }}
-            />
-          ))}
-        </HStack>
+        <ChoiceSwitch
+          label={choice}
+          options={options.map((one) => ({ id: one.label, label: one.label }))}
+          value={option.label}
+          onChange={(next) => {
+            setLabel(next);
+            forgetRun();
+          }}
+        />
       </HStack>
       <Divider />
     </>
@@ -261,7 +254,7 @@ export function LimitControls({
           value={id}
           onChange={setId}
         />
-        <TextLink href={LIMITS_LINK.href}>{LIMITS_LINK.label}</TextLink>
+        <Prose>{LIMITS_MORE}</Prose>
       </VStack>
       <RunPanel key={id} sample={limit} engine={engine} />
     </>

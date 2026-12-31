@@ -35,7 +35,8 @@ const
     '  const ObjectProto = Object.prototype, SymToStringTag = Symbol.toStringTag;'#10 +
     '  const lazy = n.lazy, force = lazy.force;'#10 +
     '  // a promise''s [[PromiseIsHandled]] and state, and the record of a notification about it (ADR 0282)'#10 +
-    '  const promiseHandled = n.promiseHandled, promiseState = n.promiseState, rejectionNotified = n.rejectionNotified;'#10 +
+    '  const promiseHandled = n.promiseHandled, promiseState = n.promiseState;'#10 +
+    '  const nextRejected = n.nextRejected, rejectionNotified = n.rejectionNotified;'#10 +
     '  // Web IDL unsigned long: ToNumber, which throws for a BigInt or a Symbol, then truncated modulo 2^32'#10 +
     '  const toUint32 = (v) => { const x = +v; return NumberIsFinite(x) ? MathTrunc(x) >>> 0 : 0; };'#10 +
     ''#10 +
@@ -456,7 +457,7 @@ const
     '            signals.onAbort = (s, fn) => { if (!s.#aborted) append(s.#algorithms, fn); };'#10 +
     '            signals.isAborted = (s) => s.#aborted;'#10 +
     '            // the fetch pump found a deadline passed while requests waited on their signals: the timer tasks of the timeout'#10 +
-    '            // signals past their deadlines, on the wall clock the requests'' I/O keeps. A dependent signal (AbortSignal.any''s)'#10 +
+    '            // signals past their deadlines, on the real clock (hrNow) the pump waits by. A dependent signal (AbortSignal.any''s)'#10 +
     '            // has no deadline of its own: its sources that are timeout signals do. Every due one among all the waiting'#10 +
     '            // requests'' signals times out in the order their timer tasks would run, by deadline and then by creation, so'#10 +
     '            // the source due first aborts first and its reason is the one its dependents take (#2635)'#10 +
@@ -611,6 +612,7 @@ const
     '    return {'#10 +
     '      __proto__: null, isAbortSignal: signals.isAbortSignal, onAbort: signals.onAbort, isAborted: signals.isAborted,'#10 +
     '      expireTimeouts: signals.expireTimeouts, abortReason: signals.abortReason, signalRemaining: signals.signalRemaining,'#10 +
+    '      newSignal: () => createSignal(), abortSignal: (s, reason) => signalAbort(s, reason),'#10 +
     '      errorState,'#10 +
     '      // the trusted error event "report an exception" fires at the global'#10 +
     '      errorEvent: (r) => new ErrorEventSlots(new EventSlots(ObjectCreate(ErrorEvent.prototype), ''error'', false, true, false), r),'#10 +
@@ -781,8 +783,12 @@ const
     '      if (ReflectApply(h, G, [r.message, r.filename, r.lineno, r.colno, r.error]) === true) cancel(event);'#10 +
     '    } else invokeHandler(h, event);'#10 +
     '  });'#10 +
-    '  handlerAttribute(''onunhandledrejection'', ''unhandledrejection'', invokeHandler);'#10 +
-    '  handlerAttribute(''onrejectionhandled'', ''rejectionhandled'', invokeHandler);'#10 +
+    '  // rejected promises are the engine''s, which tells the first realm of them all: a further one (Goccia.HostAPI'#10 +
+    '  // CreateHostRealm) has no handler that would never be called'#10 +
+    '  if (shared.furtherRealm !== true) {'#10 +
+    '    handlerAttribute(''onunhandledrejection'', ''unhandledrejection'', invokeHandler);'#10 +
+    '    handlerAttribute(''onrejectionhandled'', ''rejectionhandled'', invokeHandler);'#10 +
+    '  }'#10 +
     ''#10 +
     '  // ---------------- the global object''s promise rejection events ----------------'#10 +
     '  // whether the global object has a listener for events of type: without one, firing an event there is not observable,'#10 +
@@ -807,8 +813,7 @@ const
     '  // failure, the report a browser would write to its console (ADR 0124)'#10 +
     '  shared.rejectionTask = (task, handled) => {'#10 +
     '    if (handled) { fireRejection(''rejectionhandled'', false, task); return; }'#10 +
-    '    for (let i = 0; i < task.length; i++) {'#10 +
-    '      const p = task[i];'#10 +
+    '    for (let p = nextRejected(task); p; p = nextRejected(task)) {'#10 +
     '      if (promiseHandled(p)) continue;'#10 +
     '      const notCanceled = fireRejection(''unhandledrejection'', true, p);'#10 +
     '      rejectionNotified(p, !notCanceled);'#10 +
@@ -831,6 +836,9 @@ const
     '  shared.expireTimeouts = (list) => force(group).expireTimeouts(list);'#10 +
     '  shared.abortReason = (s) => force(group).abortReason(s);'#10 +
     '  shared.signalRemaining = (s) => force(group).signalRemaining(s);'#10 +
+    '  // a signal of the engine''s own, for a fetch handler (Goccia.FetchHandler), and its abort'#10 +
+    '  shared.newSignal = () => force(group).newSignal();'#10 +
+    '  shared.abortSignal = (s, reason) => force(group).abortSignal(s, reason);'#10 +
     '  shared.EventTarget = EventTarget;'#10 +
     '  shared.runtimeGlobals.push(''EventTarget'', ''Event'', ''CustomEvent'', ''ErrorEvent'', ''PromiseRejectionEvent'', ''AbortController'', ''AbortSignal'', ''reportError'');'#10 +
     '})'#10;

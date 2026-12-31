@@ -27,7 +27,7 @@ import {
   writeFileSync,
 } from "fs";
 import { createHash } from "crypto";
-import { join, resolve } from "path";
+import { basename, join, resolve } from "path";
 import {
   BARE,
   BENCHRUNNER,
@@ -401,7 +401,7 @@ console.log("Removed and command-line-only config keys exit 2...");
 
 console.log("Boolean flags reject values; scope lists validate...");
 {
-  for (const flag of ["--compat-asi=false", "--compat-asi=", "--deterministic=true"]) {
+  for (const flag of ["--compat-asi=false", "--compat-asi=", "--strict-types=true"]) {
     const result = run(RUNNER, [flag, "missing.js"]);
     expectExit(result, 2, flag);
     expectIncludes(result.stderr, "does not take a value", flag);
@@ -686,6 +686,195 @@ console.log("Nothing beyond the project's module graph is granted by default..."
     expectIncludes(opened.stdout, "pkg 42", "--allow-import=node_modules");
     const ceiling = run(RUNNER, ["--allow-import=node_modules=project", join("project", "bare.mjs")], { cwd: tmp });
     expectIncludes(ceiling.stdout, "pkg 42", "--allow-import=node_modules=<dir> relative to cwd");
+
+    // A vi.mock grants nothing: a module the test file may not import stays refused, with the import's own error, and a
+    // factory's import() is refused as the test file's is.
+    writeFileSync(join(tmp, "outside.js"), "export default 1;\n");
+    const mockTest = (name: string, specifier: string, load = `import(${JSON.stringify(specifier)})`) => {
+      writeFileSync(join(project, name), [
+        'import { vi } from "vitest";',
+        `vi.mock(${JSON.stringify(specifier)}, () => ({ default: "mocked", load: () => import("../outside.js") }));`,
+        `test("t", async () => { expect(await ${load}.catch((e) => e.name + ": " + e.message)).toBe(""); });`,
+        "",
+      ].join("\n"));
+      return join(project, name);
+    };
+    const nodeModules = "--allow-import=node_modules";
+    // a mocked CommonJS module is refused by the permission as well, not as CommonJS
+    mkdirSync(join(project, "node_modules", "cjs"));
+    writeFileSync(join(project, "node_modules", "cjs", "package.json"), '{"name": "cjs", "main": "index.js"}\n');
+    writeFileSync(join(project, "node_modules", "cjs", "index.js"), "module.exports = 1;\n");
+    writeFileSync(join(tmp, "outside.cjs"), "module.exports = 1;\n");
+    for (const [what, args, expected] of [
+      ...["pkg", "cjs"].flatMap((name) => {
+        const packageMock = mockTest(`mock-${name}.test.js`, name);
+        return [
+          [`${name}, no grant`, [packageMock], `Expected Error: Cannot resolve bare module specifier "${name}"`],
+          [`${name}, --deny-import`, [nodeModules, "--deny-import=node_modules", packageMock],
+            `Expected PermissionDenied: import: ${name}`],
+          [`${name}, --deny-read`, [nodeModules, `--deny-read=${join(project, "node_modules")}`, packageMock],
+            `Expected PermissionDenied: read: ${name}`],
+        ];
+      }),
+      ["outside the project", [mockTest("mock-outside.test.js", "../outside.js")],
+        "Expected PermissionDenied: read: ../outside.js"],
+      ["a .cjs file outside the project", [mockTest("mock-outside-cjs.test.js", "../outside.cjs")],
+        "Expected PermissionDenied: read: ../outside.cjs"],
+      ["outside the project, by an alias",
+        ["--alias", `out=${join(tmp, "outside.js")}`, mockTest("mock-alias.test.js", "out")],
+        "Expected PermissionDenied: read: out"],
+      ["a factory's import()", [nodeModules, mockTest("mock-factory.test.js", "pkg", '(await import("pkg")).load()')],
+        "Expected PermissionDenied: read: ../outside.js"],
+    ] as [string, string[], string][]) {
+      const refused = run(TESTRUNNER, ["-P", "--no-progress", ...args]);
+      expectExit(refused, 1, `vi.mock, ${what}`);
+      expectIncludes(refused.stdout, expected, `vi.mock, ${what}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("import.meta.resolve is judged as an import is, and tells nothing of a file it may not read...");
+{
+  const tmp = makeTmp();
+  try {
+    const project = join(tmp, "project");
+    mkdirSync(join(project, "lib"), { recursive: true });
+    mkdirSync(join(tmp, "secret"));
+    writeFileSync(join(project, "goccia.json"), '{"imports": {"@/": "./", "named": "./lib/x", "./x.js": "./lib/x.js"}}');
+    writeFileSync(join(project, "lib", "x.js"), "export default import.meta.url;\n");
+    writeFileSync(join(tmp, "secret", "there.js"), "export default import.meta.url;\n");
+    const entry = join(project, "main.mjs");
+    const answers = (specifiers: string[], ...flags: string[]): string[] => {
+      writeFileSync(entry, `for (const s of ${JSON.stringify(specifiers)}) console.log(import.meta.resolve(s).split("/${basename(tmp)}/").pop());\n`);
+      const result = run(RUNNER, [...flags, entry], { cwd: tmp });
+      expectExit(result, 0, `import.meta.resolve ${flags.join(" ")}`);
+      return result.stdout.trim().split(/\r?\n/).slice(0, specifiers.length);
+    };
+    const same = (actual: string[], expected: string[], label: string) => {
+      if (actual.join("|") !== expected.join("|")) throw new Error(`${label}: got ${actual.join("|")}, expected ${expected.join("|")}`);
+    };
+
+    // There and gone alike: the mapped path, without the extension that only a look at the host would find.
+    const outside = ["@/../secret/there", "@/../secret/gone"];
+    same(answers(outside), ["secret/there", "secret/gone"], "a mapped path outside the project");
+    same(answers(outside, "--allow-read", "--deny-read=secret"), ["secret/there", "secret/gone"], "a mapped path under a deny scope");
+    same(answers(outside, "--allow-read=secret"), ["secret/there.js", "secret/gone"], "a mapped path under a read grant");
+    same(answers(["named", "./x.js", "@/lib/x"]), ["project/lib/x.js", "project/lib/x.js", "project/lib/x.js"], "mapped project files");
+    same(answers(["named", "./x.js", "@/lib/x"], "--deny-read=project/lib"), ["project/lib/x", "project/lib/x.js", "project/lib/x"], "mapped project files under a deny scope");
+
+    // A module loaded from its bytecode companion has its source's address.
+    writeFileSync(join(project, "lib", "typed.ts"), "export default import.meta.url as string;\n");
+    writeFileSync(join(project, "lib", "gone.js"), "export default import.meta.url;\n");
+    for (const name of ["x.js", "typed.ts", "gone.js"]) {
+      expectExit(run(BUNDLER, [join(project, "lib", name)]), 0, `a companion for lib/${name}`);
+      if (!existsSync(join(project, "lib", name.replace(/\.\w+$/, ".gbc")))) throw new Error(`no companion for lib/${name}`);
+    }
+    rmSync(join(project, "lib", "gone.js"));
+    const compiled = ["named", "./x.js", "@/lib/typed", "@/lib/typed.js", "@/lib/gone"];
+    same(answers(compiled, "--prefer-bytecode"), ["x.js", "x.js", "typed.ts", "typed.ts", "gone.js"].map((name) => `project/lib/${name}`), "mapped files with bytecode companions");
+    writeFileSync(entry, 'import x from "named";\nimport t from "@/lib/typed";\nimport g from "@/lib/gone";\nconsole.log(["named", "@/lib/typed", "@/lib/gone"].map((s) => import.meta.resolve(s)).join() === [x, t, g].join());\n');
+    expectIncludes(run(RUNNER, ["--prefer-bytecode", entry], { cwd: tmp }).stdout, "true", "import.meta.resolve gives each companion's import.meta.url");
+    rmSync(join(project, "lib", "gone.gbc"));
+
+    // A refused answer is no read, and no refusal to report.
+    answers(outside, "--audit-log=resolve.jsonl");
+    expectExcludes(readFileSync(join(tmp, "resolve.jsonl"), "utf8"), "secret", "import.meta.resolve of a refused path emits no event");
+    answers(outside, "--allow-read=secret", "--audit-log=allowed.jsonl");
+    expectExcludes(readFileSync(join(tmp, "allowed.jsonl"), "utf8"), '"read.file"', "import.meta.resolve of a granted path emits no event");
+
+    // A sandbox's files are its own: the same answers, by its own paths.
+    writeFileSync(entry, 'import at from "./x.js";\nconsole.log(at, ["./x.js", "named", "@/lib/gone"].map((s) => import.meta.resolve(s)).join(" "));\n');
+    const sandboxed = run(RUNNER, ["--sandbox", "--copy=lib", `--import-map=${join(project, "goccia.json")}`, "main.mjs"], { cwd: project });
+    expectExit(sandboxed, 0, "import.meta.resolve in a sandbox");
+    expectIncludes(sandboxed.stdout, "file:///lib/x.js file:///lib/x.js file:///lib/x.js file:///lib/gone", "import.meta.resolve in a sandbox");
+    writeFileSync(entry, 'import "host:v";\n');
+    const virtual = run(RUNNER, ["--sandbox", '--module=host:v=console.log(import.meta.resolve("nobare"));', "main.mjs"], { cwd: project });
+    expectExit(virtual, 0, "import.meta.resolve in a sandbox's virtual module");
+    expectIncludes(virtual.stdout, "file:///nobare", "import.meta.resolve in a sandbox's virtual module");
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("A package a granted node_modules scope finds outside the project is part of the module graph...");
+{
+  const tmp = makeTmp();
+  try {
+    const project = join(tmp, "app");
+    const modules = join(tmp, "node_modules");
+    const add = (directory: string, files: Record<string, string>) => {
+      for (const [path, text] of Object.entries(files)) {
+        const full = join(directory, ...path.split("/"));
+        mkdirSync(join(full, ".."), { recursive: true });
+        writeFileSync(full, text);
+      }
+    };
+    add(project, { "goccia.json": "{}" });
+    add(tmp, { "outside.js": 'export default "outside";\n' });
+    add(join(modules, "pkg"), {
+      "package.json": '{"name": "pkg", "exports": {".": "./index.js", "./escape": "./escape.js"}}',
+      "index.js": 'import inner from "./lib/inner.js";\nimport dep from "dep";\nexport default `${inner} ${dep}`;\nexport const url = import.meta.url;\nexport const later = () => import("./lib/later.js");\n',
+      "lib/inner.js": 'export default "inner";\n',
+      "lib/later.js": 'export default "later";\n',
+      "escape.js": 'export { default } from "../../outside.js";\n',
+    });
+    add(join(modules, "dep"), { "package.json": '{"name": "dep", "main": "index.js"}', "index.js": 'export { default } from "./value.js";\n', "value.js": 'export default "dep";\n' });
+    const imports = (source: string, ...flags: string[]) => {
+      writeFileSync(join(project, "main.mjs"), source);
+      return run(RUNNER, ["--allow-import=node_modules", ...flags, join(project, "main.mjs")], { cwd: tmp });
+    };
+
+    const uses = 'import p, { url, later } from "pkg";\nconsole.log(p, (await later()).default, import.meta.resolve("pkg") === url);\n';
+    const loaded = imports(uses, "--audit-log=packages.jsonl");
+    expectExit(loaded, 0, "a package above the project");
+    expectIncludes(loaded.stdout, "inner dep later true", "a package above the project");
+    expectExcludes(readFileSync(join(tmp, "packages.jsonl"), "utf8"), '"read.file"', "a package above the project emits no read event");
+
+    // The exemption is the package's: not its neighbours', not a path into it, not a computed import's.
+    const refusals: Array<[string, string, string[], string]> = [
+      ["a package file that leaves the package", 'import p from "pkg/escape";\n', [], "PermissionDenied: read: ../../outside.js"],
+      ["a path into the package", 'import "pkg";\nimport "../node_modules/pkg/index.js";\n', [], "PermissionDenied: read: ../node_modules/pkg/index.js"],
+      ["a computed import of the package", 'await import(["pkg"].join());\n', [], "PermissionDenied: read: pkg"],
+      ["a package under a deny scope", 'import "pkg";\n', ["--deny-read=node_modules/pkg"], "PermissionDenied: read: pkg"],
+      ["a package's file under a deny scope", 'import "pkg";\n', ["--deny-read=node_modules/pkg/lib"], "PermissionDenied: read: ./lib/inner.js"],
+    ];
+    for (const [label, source, flags, message] of refusals) {
+      const refused = imports(source, ...flags);
+      expectExit(refused, 1, label);
+      expectIncludes(refused.combined, message, label);
+    }
+
+    // A linked workspace package counts where it really lives.
+    if (!isWindows) {
+      add(join(tmp, "packages", "linked"), { "package.json": '{"name": "linked", "main": "index.js"}', "index.js": 'export { default } from "./value.js";\n', "value.js": 'export default "linked";\n' });
+      mkdirSync(join(project, "node_modules"));
+      symlinkSync(join(tmp, "packages", "linked"), join(project, "node_modules", "linked"));
+      const linked = imports('import l from "linked";\nconsole.log(l);\n');
+      expectExit(linked, 0, "a linked workspace package");
+      expectIncludes(linked.stdout, "linked", "a linked workspace package");
+
+      // One that contains the project: the project's own files are still held to the project.
+      add(tmp, { "package.json": '{"name": "root", "main": "root.js"}', "root.js": 'export { default } from "./outside.js";\n' });
+      symlinkSync(tmp, join(project, "node_modules", "root"));
+      const root = imports('import r from "root";\nconsole.log(`root:${r}`);\nawait import("../outside.js");\n');
+      expectExit(root, 1, "a project file beside its linked workspace root");
+      expectIncludes(root.stdout, "root:outside", "a linked workspace root");
+      expectIncludes(root.combined, "PermissionDenied: read: ../outside.js", "a project file beside its linked workspace root");
+
+      // Nor does a link open the provider package cache: one to a package around it, by a name or from that
+      // package's own file, or one into it.
+      const cached = "app/.goccia/packages/p/f.js";
+      add(tmp, { [cached]: 'export default "cached";\n', "cache.js": `export { default } from "./${cached}";\n` });
+      add(join(project, ".goccia", "packages", "p"), { "package.json": '{"name": "p", "main": "f.js"}' });
+      symlinkSync(join(project, ".goccia", "packages", "p"), join(project, "node_modules", "cached"));
+      for (const [specifier, refusal] of [[`root/${cached}`, `root/${cached}`], ["root/cache.js", `./${cached}`], ["cached", "cached"]]) {
+        const cache = imports(`import c from "${specifier}";\nconsole.log(c);\n`);
+        expectExit(cache, 1, `the provider package cache by ${specifier}`);
+        expectIncludes(cache.combined, `PermissionDenied: read: ${refusal}`, `the provider package cache by ${specifier}`);
+      }
+    }
   } finally {
     clean(tmp);
   }
@@ -2960,6 +3149,15 @@ console.log("Module specifiers and config paths with embedded NUL characters are
       JSON.stringify({ name: "badpkg", type: "module", exports: { ".": "./index.js\u0000zzz" } }),
     );
     writeFileSync(join(badPkg, "index.js"), 'export const b = "badpkg";\n');
+    // a package target with an unpaired surrogate names no file either (ADR 0372)
+    mkdirSync(join(badPkg, "..", "badsurr"), { recursive: true });
+    writeFileSync(
+      join(badPkg, "..", "badsurr", "package.json"),
+      JSON.stringify({ name: "badsurr", type: "module", exports: { ".": "./index.js\uD800" } }),
+    );
+    writeFileSync(join(badPkg, "..", "badsurr", "index.js"), 'export const b = "badsurr";\n');
+    // the file a conversion to U+FFFD would reach instead
+    writeFileSync(join(badPkg, "..", "badsurr", "index.js\uFFFD"), 'export const b = "badsurr twin";\n');
 
     // The issue's dynamic imports: each fails as a missing module would, and no file is read. Under a deny-read on the
     // file before the NUL the import is refused before any capability decision, so it is not PermissionDenied either.
@@ -3036,7 +3234,7 @@ console.log("Module specifiers and config paths with embedded NUL characters are
     writeFileSync(
       join(proj, "bare-and-alias.mjs"),
       [
-        'for (const p of ["legacy/sub.js\\0zzz", "wild/sub.js\\0zzz", "badpkg", "@d/key.txt\\0zzz"]) {',
+        'for (const p of ["legacy/sub.js\\0zzz", "wild/sub.js\\0zzz", "badpkg", "badsurr", "@d/key.txt\\0zzz"]) {',
         "  try {",
         '    const m = p.startsWith("@d/") ? await import(p, { with: { type: "text" } }) : await import(p);',
         '    console.log("LOADED " + JSON.stringify(p) + " " + String(m.default ?? m.v ?? m.w ?? m.b));',
@@ -3056,6 +3254,7 @@ console.log("Module specifiers and config paths with embedded NUL characters are
     expectIncludes(bareRes.stdout, 'Module not found: \\"legacy/sub.js\\u0000zzz\\"', "bare legacy NUL");
     expectIncludes(bareRes.stdout, 'Module not found: \\"wild/sub.js\\u0000zzz\\"', "bare wild NUL");
     expectIncludes(bareRes.stdout, 'Module not found: \\"badpkg\\"', "package.json exports NUL target");
+    expectIncludes(bareRes.stdout, 'Module not found: \\"badsurr\\"', "package.json exports surrogate target");
     expectIncludes(bareRes.stdout, 'Module not found: \\"@d/key.txt\\u0000zzz\\"', "prefix alias NUL");
 
     // Sandbox mode dynamic import with NUL.
@@ -3131,6 +3330,19 @@ console.log("Module specifiers and config paths with embedded NUL characters are
         expected: ["Module not found:", 'g.js\0zzz"'],
       },
       {
+        // a `..` after the NUL's segment would fold it away and name ./g.js (ADR 0372)
+        label: "globals module folded by dot-dot",
+        files: { "g.js": 'console.log("LOAD" + "ED"); export const G = 1;\n' },
+        config: { globals: ["./x\u0000/../g.js"] },
+        expected: ["Module not found:", 'x\0/../g.js"'],
+      },
+      {
+        label: "module manifest folded by dot-dot",
+        files: { "m.mjs": 'console.log("LOAD" + "ED");\nexport default { "v:mod": "export const v = 5;" };\n' },
+        config: { modules: ["./x\u0000/../m.mjs"] },
+        expected: ["Module not found:", 'x\0/../m.mjs"'],
+      },
+      {
         label: "globals data file",
         files: { "secret.json": '{"LEAK": "SECRET"}\n' },
         config: { globals: ["./secret.json\u0000.json"] },
@@ -3182,6 +3394,19 @@ console.log("Module specifiers and config paths with embedded NUL characters are
         config: { permissions: { "allow-read": ["./key.txt\u0000zzz"] } },
         expected: [`invalid scope in "permissions.allow-read": "./key.txt\0zzz" ${MALFORMED_PATH}`],
       },
+      {
+        // An import scope's node_modules ceiling is a path too (ADR 0372).
+        label: "allow-import scope",
+        files: {},
+        config: { permissions: { "allow-import": ["node_modules=./x\u0000zz"] } },
+        expected: [`invalid scope in "permissions.allow-import": "node_modules=./x\0zz" ${MALFORMED_PATH}`],
+      },
+      {
+        label: "deny-import scope",
+        files: {},
+        config: { permissions: { "allow-import": ["node_modules"], "deny-import": ["node_modules=./x\u0000"] } },
+        expected: [`invalid scope in "permissions.deny-import": "node_modules=./x\0" ${MALFORMED_PATH}`],
+      },
     ];
     for (const c of configCases) {
       const dir = join(tmp, `cfg-${c.label.replace(/[^a-z]+/g, "-")}`);
@@ -3197,6 +3422,342 @@ console.log("Module specifiers and config paths with embedded NUL characters are
       for (const text of c.expected) expectIncludes(res.combined, text, `config ${c.label} with NUL`);
       expectExcludes(res.stdout, "LOADED", `config ${c.label} with NUL`);
       expectExcludes(res.stdout, "RAN", `config ${c.label} with NUL`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Module specifiers and config paths with an unpaired surrogate are refused in every locale...");
+// The scripts print "R" + "AN" and "LO" + "ADED", so a refusal's code frame, which
+// shows the script's source, never holds the marker the checks look for.
+{
+  // No file name holds a lone surrogate (ADR 0372). Each request below names a file beside two that a lossy
+  // conversion would reach instead, the one named without the surrogate and the one with U+FFFD in its place, and
+  // each fails as a request for a missing file does, under every locale and whatever the read scopes say.
+  const FFFD = "\uFFFD";
+  const tmp = makeTmp();
+  try {
+    const proj = join(tmp, "proj");
+    const data = join(proj, "data");
+    const legacyPkg = join(proj, "node_modules", "legacy");
+    mkdirSync(data, { recursive: true });
+    mkdirSync(legacyPkg, { recursive: true });
+    mkdirSync(join(proj, "lib"));
+    for (const name of ["key.txt", `key${FFFD}.txt`, `ke${FFFD}y.txt`, `${FFFD}key.txt`]) writeFileSync(join(data, name), "LOADED\n");
+    for (const name of ["val.json", `val${FFFD}.json`]) writeFileSync(join(data, name), '{"a":"LOADED"}\n');
+    for (const name of ["mod.js", `mod${FFFD}.js`, `mo${FFFD}d.js`]) writeFileSync(join(data, name), 'export const x = "LOADED";\n');
+    writeFileSync(join(legacyPkg, "package.json"), JSON.stringify({ name: "legacy", type: "module" }));
+    for (const name of ["sub.js", `sub${FFFD}.js`]) writeFileSync(join(legacyPkg, name), 'export const v = "LOADED";\n');
+
+    const dynamicCases: [string, string, string | undefined][] = [
+      ["text-start", "./data/\\uD800key.txt", "text"],
+      ["text-mid", "./data/ke\\uDBFFy.txt", "text"],
+      ["text-end", "./data/key\\uDC00.txt", "text"],
+      ["json-end", "./data/val\\uDFFF.json", "json"],
+      ["bytes-mid", "./data/ke\\uD800y.txt", "bytes"],
+      ["mod-mid", "./data/mo\\uDC00d.js", undefined],
+      ["mod-end", "./data/mod\\uD800.js", undefined],
+      ["mod-pair-reversed", "./data/mod\\uDC00\\uD800.js", undefined],
+      ["dir", "./da\\uD800ta/mod.js", undefined],
+    ];
+    writeFileSync(
+      join(proj, "dynamic.mjs"),
+      [
+        "const cases = [",
+        ...dynamicCases.map(
+          ([label, spec, type]) =>
+            `  [${JSON.stringify(label)}, "${spec}", ${type ? `{ with: { type: ${JSON.stringify(type)} } }` : "undefined"}],`,
+        ),
+        "];",
+        "for (const [label, spec, opts] of cases) {",
+        "  try {",
+        "    const m = opts ? await import(spec, opts) : await import(spec);",
+        '    console.log(label + " LO" + "ADED " + String(m.default ?? m.x));',
+        "  } catch (e) {",
+        '    console.log(label + " " + e.name + ": " + JSON.stringify(e.message));',
+        "  }",
+        "}",
+        // the file: URL keeps the character's place as U+FFFD's bytes, as Node's does
+        'console.log("resolve " + import.meta.resolve("./data/mod\\uD800.js").split("/").pop());',
+      ].join("\n") + "\n",
+    );
+    const evalSpec = (spec: string): string => JSON.parse(`"${spec}"`);
+    for (const [localeLabel, locale] of [
+      ["LC_ALL=C", ASCII_LOCALE],
+      ["a UTF-8 locale", UTF8_LOCALE],
+      ["a Latin-1 locale", LATIN1_LOCALE],
+    ] as const) {
+      for (const [label, flags] of [
+        ["with a read grant", ["--allow-read=./data"]],
+        ["without a read grant", []],
+        ["under a deny-read on the files a conversion would reach", ["--allow-read=./data", "--deny-read=./data/key.txt", "--deny-read=./data/mod.js"]],
+        ["under an allow-read of only the files a conversion would reach", ["--allow-read=./data/key.txt", "--allow-read=./data/val.json", "--allow-read=./data/mod.js"]],
+      ] as const) {
+        const context = `dynamic surrogate imports (${label}, ${localeLabel})`;
+        const auditPath = join(proj, "audit-surrogate.jsonl");
+        rmSync(auditPath, { force: true });
+        const res = run(RUNNER, ["dynamic.mjs", ...flags, `--audit-log=${auditPath}`], { cwd: proj, env: locale });
+        expectExit(res, 0, context);
+        expectExcludes(res.stdout, "LOADED", context);
+        expectExcludes(res.stdout, "PermissionDenied", context);
+        for (const [caseLabel, spec] of dynamicCases)
+          expectIncludes(res.stdout, `${caseLabel} Error: ${JSON.stringify(`Module not found: "${evalSpec(spec)}"`)}`, context);
+        expectIncludes(res.stdout, "resolve mod%EF%BF%BD.js", context);
+        const events = readEvents(auditPath);
+        if (events.length > 0) throw new Error(`${context} must not probe or read any file: ${JSON.stringify(events)}`);
+      }
+
+      // A static import, a bare specifier, a prefix alias, a sandbox path and a registered module's directory.
+      writeFileSync(join(proj, "static.mjs"), 'import { x } from "./data/mod\\uD800.js";\nconsole.log("R" + "AN " + x);\n');
+      const staticRes = run(RUNNER, ["static.mjs", "--allow-read=./data"], { cwd: proj, env: locale });
+      expectExit(staticRes, 1, `static surrogate import (${localeLabel})`);
+      expectIncludes(staticRes.combined, 'Module not found: "./data/mod', `static surrogate import (${localeLabel})`);
+      expectExcludes(staticRes.combined, 'Module not found: "./data/mod.js"', `static surrogate import (${localeLabel})`);
+      expectExcludes(staticRes.stdout, "RAN", `static surrogate import (${localeLabel})`);
+
+      writeFileSync(
+        join(proj, "bare-and-alias.mjs"),
+        [
+          'for (const p of ["legacy/sub\\uD800.js", "@d/key\\uDC00.txt", "./lib\\uD800/v.js", "./lib/v\\uDC00.js"]) {',
+          "  try {",
+          '    const m = p.startsWith("@d/") ? await import(p, { with: { type: "text" } }) : await import(p);',
+          '    console.log("LO" + "ADED " + JSON.stringify(p) + " " + String(m.default ?? m.v));',
+          "  } catch (e) {",
+          '    console.log(JSON.stringify(p) + " -> " + e.name + ": " + JSON.stringify(e.message));',
+          "  }",
+          "}",
+          'console.log("GOOD " + (await import("./lib/v.js")).default);',
+        ].join("\n") + "\n",
+      );
+      const bareRes = run(
+        RUNNER,
+        [
+          "bare-and-alias.mjs",
+          "--allow-import=node_modules",
+          "--allow-read=.",
+          "--alias",
+          "@d/=./data/",
+          "--module",
+          `${join(proj, "lib", "v.js")}=export default 7`,
+        ],
+        { cwd: proj, env: locale },
+      );
+      expectExit(bareRes, 0, `bare, alias and registered surrogate imports (${localeLabel})`);
+      expectExcludes(bareRes.stdout, "LOADED", `bare, alias and registered surrogate imports (${localeLabel})`);
+      expectIncludes(bareRes.stdout, "GOOD 7", `bare, alias and registered surrogate imports (${localeLabel})`);
+      for (const spec of ["legacy/sub\\ud800.js", "@d/key\\udc00.txt", "./lib\\ud800/v.js", "./lib/v\\udc00.js"])
+        expectIncludes(bareRes.stdout, `Module not found: \\"${spec}\\"`, `surrogate import ${spec} (${localeLabel})`);
+
+      writeFileSync(
+        join(proj, "sandbox-import.mjs"),
+        [
+          "try {",
+          '  const m = await import("/data/key\\uD800.txt", { with: { type: "text" } });',
+          '  console.log("LO" + "ADED " + m.default);',
+          "} catch (e) {",
+          '  console.log(e.name + ": " + JSON.stringify(e.message));',
+          "}",
+          'console.log("resolve " + import.meta.resolve("/data/key\\uD800.txt"));',
+        ].join("\n") + "\n",
+      );
+      const sbRes = run(RUNNER, ["sandbox-import.mjs", "--sandbox", "--copy", "./data=/data"], { cwd: proj, env: locale });
+      expectExit(sbRes, 0, `sandbox surrogate import (${localeLabel})`);
+      expectExcludes(sbRes.stdout, "LOADED", `sandbox surrogate import (${localeLabel})`);
+      expectIncludes(sbRes.stdout, 'Error: "Module not found: \\"/data/key\\ud800.txt\\""', `sandbox surrogate import (${localeLabel})`);
+      expectIncludes(sbRes.stdout, "resolve file:///data/key%EF%BF%BD.txt", `sandbox surrogate resolve (${localeLabel})`);
+    }
+
+    // Paths a config names: each fails as a missing file would, never reading a file a conversion would reach, and
+    // a read scope with a lone surrogate is refused as one with a NUL is. Each case runs where the file named
+    // without the surrogate and the one with U+FFFD in its place both exist and would print LOADED.
+    const twins = (name: string, at: number, text: string): Record<string, string> => ({
+      [name]: text,
+      [name.slice(0, at) + FFFD + name.slice(at)]: text,
+    });
+    const configCases: {
+      label: string;
+      files: Record<string, string>;
+      config: Record<string, unknown>;
+      flags?: string[];
+      script?: string;
+      expected: string[];
+      unexpected?: string[];
+    }[] = [
+      {
+        label: "import-map",
+        files: { ...twins("map.json", 3, JSON.stringify({ imports: { x: "./real.js" } })), "real.js": 'export const x = "LOADED";\n' },
+        config: { "import-map": "./map\uD800.json" },
+        script: 'import { x } from "x";\nconsole.log("R" + "AN " + x);\n',
+        expected: ["Import map not found", MALFORMED_PATH],
+      },
+      {
+        label: "imports target",
+        files: twins("real.js", 4, 'export const x = "LOADED";\n'),
+        config: { imports: { m: "./real\uDC00.js" } },
+        script: 'import { x } from "m";\nconsole.log("R" + "AN " + x);\n',
+        expected: ['Module not found: "m"'],
+      },
+      // A repeatable option ("globals", "modules", "alias", "global") keeps its values as 8-bit text, which would put
+      // U+FFFD in the surrogate's place, so the config refuses such a value as it is read, naming it.
+      {
+        label: "globals module",
+        files: twins("g.js", 1, 'console.log("LOADED"); export const G = 1;\n'),
+        config: { globals: ["./g\uD800.js"] },
+        expected: ['"globals" names ./g', MALFORMED_PATH],
+      },
+      {
+        label: "globals data file",
+        files: twins("secret.json", 6, '{"LEAK": "LOADED"}\n'),
+        config: { globals: ["./secret\uD800.json"] },
+        expected: ['"globals" names ./secret', MALFORMED_PATH],
+      },
+      {
+        label: "globals data file under a deny-read on the files a conversion would reach",
+        files: twins("secret.json", 6, '{"LEAK": "LOADED"}\n'),
+        config: {
+          globals: ["./secret\uDC00.json"],
+          permissions: { "allow-read": ["."], "deny-read": ["./secret.json", `./secret${FFFD}.json`] },
+        },
+        expected: ['"globals" names ./secret', MALFORMED_PATH],
+      },
+      {
+        label: "globals data file under --deny-read on the file named without the surrogate",
+        files: twins("secret.json", 6, '{"LEAK": "LOADED"}\n'),
+        config: { globals: ["./secret\uD800.json"] },
+        flags: ["--deny-read=./secret.json"],
+        expected: ['"globals" names ./secret', MALFORMED_PATH],
+      },
+      {
+        label: "modules",
+        files: twins("mods.json", 4, JSON.stringify({ "v:mod": 'console.log("LOADED"); export const v = 5;' })),
+        config: { modules: ["./mods\uD800.json"] },
+        script: 'import { v } from "v:mod";\nconsole.log("R" + "AN " + v);\n',
+        expected: ['"modules" names ./mods', MALFORMED_PATH],
+      },
+      {
+        label: "alias",
+        files: { ...twins("d/key.txt", 1, "LOADED\n") },
+        config: { alias: ["@d/=./d\uD800/"] },
+        script: 'const m = await import("@d/key.txt", { with: { type: "text" } });\nconsole.log("R" + "AN " + m.default);\n',
+        expected: ['"alias" names @d/=./d', MALFORMED_PATH],
+      },
+      {
+        label: "inline global",
+        files: {},
+        config: { global: ["LEAK=a\uDC00b"] },
+        expected: ['"global" holds an unpaired surrogate'],
+      },
+      {
+        label: "host-environment",
+        files: twins("env.js", 3, 'console.log("LOADED");\n'),
+        config: { "host-environment": "./env\uDC00.js" },
+        expected: ['Module not found: "./env', MALFORMED_PATH],
+        unexpected: ['Module not found: "./env.js"'],
+      },
+      {
+        label: "deny-read scope",
+        files: twins("key.txt", 3, "LOADED\n"),
+        config: { permissions: { "allow-read": ["."], "deny-read": ["./key\uD800.txt"] } },
+        expected: ['invalid scope in "permissions.deny-read": "./key', MALFORMED_PATH],
+      },
+      {
+        label: "allow-read scope",
+        files: twins("key.txt", 3, "LOADED\n"),
+        config: { permissions: { "allow-read": ["./key.txt\uDC00"] } },
+        expected: ['invalid scope in "permissions.allow-read": "./key.txt', MALFORMED_PATH],
+      },
+      {
+        label: "allow-ffi scope",
+        files: twins("l.so", 3, "not a library\n"),
+        config: { permissions: { "allow-ffi": ["./l.so\uD800"] } },
+        expected: ['invalid scope in "permissions.allow-ffi": "./l.so', MALFORMED_PATH],
+      },
+      // A `..` after the segment that holds the surrogate would fold that segment away and name the file after it;
+      // such a path is never folded, so each kind of config path is refused or not found as any other with one is.
+      {
+        label: "allow-read scope folded by dot-dot",
+        files: { "data/key.txt": "LOADED\n" },
+        config: { permissions: { "allow-read": ["./x\uD800/../data/key.txt"] } },
+        expected: ['invalid scope in "permissions.allow-read": "./x', MALFORMED_PATH],
+      },
+      {
+        label: "deny-read scope folded by dot-dot",
+        files: { "data/key.txt": "LOADED\n" },
+        config: { permissions: { "allow-read": ["."], "deny-read": ["./x\uDC00/../data/key.txt"] } },
+        expected: ['invalid scope in "permissions.deny-read": "./x', MALFORMED_PATH],
+      },
+      {
+        label: "allow-ffi scope folded by dot-dot",
+        files: { "l.so": "not a library\n" },
+        config: { permissions: { "allow-ffi": ["./x\uD800/../l.so"] } },
+        expected: ['invalid scope in "permissions.allow-ffi": "./x', MALFORMED_PATH],
+      },
+      {
+        label: "allow-import scope folded by dot-dot",
+        files: { "nm/node_modules/pkg/index.js": 'console.log("LOADED");\n' },
+        config: { permissions: { "allow-import": ["node_modules=./x\uD800/../nm"] } },
+        expected: ['invalid scope in "permissions.allow-import": "node_modules=./x', MALFORMED_PATH],
+      },
+      {
+        label: "import map folded by dot-dot",
+        files: { "im.json": JSON.stringify({ imports: { m: "./real.js" } }), "real.js": 'export const x = "LOADED";\n' },
+        config: { "import-map": "./x\uD800/../im.json" },
+        script: 'import { x } from "m";\nconsole.log("R" + "AN " + x);\n',
+        expected: ["Import map not found", MALFORMED_PATH],
+      },
+      {
+        label: "imports target folded by dot-dot",
+        files: { "real.js": 'export const x = "LOADED";\n' },
+        config: { imports: { m: "./x\uDC00/../real.js" } },
+        script: 'import { x } from "m";\nconsole.log("R" + "AN " + x);\n',
+        expected: ['Module not found: "m"'],
+      },
+      {
+        label: "host-environment folded by dot-dot",
+        files: { "env.js": 'console.log("LOADED");\n' },
+        config: { "host-environment": "./x\uDC00/../env.js" },
+        expected: ['Module not found: "./x', MALFORMED_PATH],
+      },
+      {
+        // An import scope's node_modules ceiling is a path too.
+        label: "allow-import scope",
+        files: { "x/node_modules/pkg/index.js": 'console.log("LOADED");\n' },
+        config: { permissions: { "allow-import": ["node_modules=./x\uD800"] } },
+        expected: ['invalid scope in "permissions.allow-import": "node_modules=./x', MALFORMED_PATH],
+      },
+      {
+        label: "deny-import scope",
+        files: { "x/node_modules/pkg/index.js": 'console.log("LOADED");\n' },
+        config: { permissions: { "allow-import": ["node_modules"], "deny-import": ["node_modules=./x\uDC00"] } },
+        expected: ['invalid scope in "permissions.deny-import": "node_modules=./x', MALFORMED_PATH],
+      },
+    ];
+    for (const c of configCases) {
+      const dir = join(tmp, `cfg-surrogate-${c.label.replace(/[^a-z]+/g, "-")}`);
+      mkdirSync(dir);
+      for (const [name, text] of Object.entries(c.files)) {
+        mkdirSync(join(dir, name, ".."), { recursive: true });
+        writeFileSync(join(dir, name), text);
+      }
+      writeFileSync(join(dir, "goccia.json"), JSON.stringify(c.config));
+      writeFileSync(
+        join(dir, "run.mjs"),
+        c.script ?? 'console.log("R" + "AN " + (typeof LEAK === "undefined" ? "" : LEAK));\n',
+      );
+      for (const [localeLabel, locale] of [
+        ["LC_ALL=C", ASCII_LOCALE],
+        ["a UTF-8 locale", UTF8_LOCALE],
+        ["a Latin-1 locale", LATIN1_LOCALE],
+      ] as const) {
+        const context = `config ${c.label} with a lone surrogate (${localeLabel})`;
+        const res = run(RUNNER, ["run.mjs", "-P", ...(c.flags ?? [])], { cwd: dir, env: locale });
+        expectExit(res, 1, context);
+        for (const text of c.expected) expectIncludes(res.combined, text, context);
+        for (const text of c.unexpected ?? []) expectExcludes(res.combined, text, context);
+        expectExcludes(res.combined, "LOADED", context);
+        expectExcludes(res.stdout, "RAN", context);
+      }
     }
   } finally {
     clean(tmp);

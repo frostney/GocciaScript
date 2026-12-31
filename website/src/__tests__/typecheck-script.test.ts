@@ -8,5 +8,10 @@ test("type-check regenerates .source/ after next typegen and before tsc", () => 
   const steps = packageJson.scripts.typecheck
     .split("&&")
     .map((step) => step.trim());
-  expect(steps).toEqual(["next typegen", "fumadocs-mdx", "tsc --noEmit"]);
+  expect(steps).toEqual([
+    "next typegen",
+    "fumadocs-mdx",
+    "bun scripts/build-examples.ts",
+    "tsc --noEmit",
+  ]);
 });

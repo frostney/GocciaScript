@@ -2,9 +2,10 @@ unit Goccia.Promise;
 { Promise objects, their jobs and the microtask queue (ES2026 27.2), and the await machinery of async functions
   (27.7).
 
-  A promise is an okPromise object: Aux1 the result, Aux2 its reactions (undefined, one reaction, or an array of
-  them), Pad the state, OFlags bit 1 [[PromiseIsHandled]], bit 2 in the global's outstanding rejected promises
-  (HTML 8.1.4.7) and bit 4 its unhandledrejection event canceled (ADR 0282).
+  A promise is an okPromise object: Aux1 the result, Aux2 its reactions (undefined, one reaction, or a chain of
+  them, Goccia.ValueChain, so that adding one copies none of the others: #3715), Pad the state, OFlags bit 1
+  [[PromiseIsHandled]], bit 2 in the global's outstanding rejected promises (HTML 8.1.4.7) and bit 4 its
+  unhandledrejection event canceled (ADR 0282).
   A reaction is a value array [kind, onFulfilled, onRejected, capability]. The capability is undefined (none),
   a promise object (a capability of %Promise% itself, settled directly: no resolving functions are made), or a
   value array [promise, resolve, reject] from NewPromiseCapability of another constructor. An await reaction
@@ -12,7 +13,7 @@ unit Goccia.Promise;
   Jobs are quads [kind, a, b, c] in a chain of segments of JOB_SEG_JOBS jobs each, so queueing a job allocates
   nothing until a segment fills, and then only one small segment: the queue never copies what it holds, and its
   growth is a cell as small as the nursery's, which the memory limit's collections test as any other (#3669). A
-  promise settled with several reactions queues one quad for all of them, [jkReactions, its reaction array, value,
+  promise settled with several reactions queues one quad for all of them, [jkReactions, its reaction chain, value,
   state], whose reactions run one job each, in order, before the quad leaves the queue: settling allocates nothing
   however many reactions wait, and JobCount counts each reaction. }
 {$mode delphiunicode}{$H+}
@@ -33,14 +34,14 @@ function RunMicrotasks: Boolean;
 function TakeUnhandledRejection(var Reason: TValue): Boolean;
 { the test runner's attribution of host work to the describe body, hook or test that left it (GocciaTestRunner's
   per-unit accounting): RejectionMark counts the promises rejected without a handler so far, TakeRejections removes
-  those tracked since a mark and returns them (an array), FirstUnhandledOf goes through such a list for the first
+  those tracked since a mark and returns them (an opaque list), FirstUnhandledOf goes through such a list for the first
   promise that is rejected, has no handler and had no report of it canceled, gives its reason and skips the rest; with
-  JobErrorsToHost a queued callback that throws is recorded (TakeJobErrors, an array or undefined) instead of ending
-  the run; DiscardJobs drops every queued job }
+  JobErrorsToHost a queued callback that throws is recorded (TakeJobErrors, which gives the first and drops the rest)
+  instead of ending the run; DiscardJobs drops every queued job }
 function RejectionMark: Integer;
 function TakeRejections(From: Integer): TValue;
 function FirstUnhandledOf(List: TValue; var Reason: TValue): Boolean;
-function TakeJobErrors: TValue;
+function TakeJobErrors(out First: TValue): Boolean;
 procedure DiscardJobs;
 { drops, without running them, the jobs queued after the oldest Keep }
 procedure DiscardJobsAfter(Keep: Integer);
@@ -51,7 +52,8 @@ procedure DiscardRejections;
   fires unhandledrejection and rejectionhandled (ADR 0282). With SetRejectionEvents on, a promise rejected with no
   handler joins the about-to-be-notified list, and one in the outstanding set that gets a handler queues a
   rejectionhandled task. RejectionCheckpoint, at the end of a microtask checkpoint, moves the list into a task;
-  TakeRejectionTask takes the oldest task, an array of promises to notify about or the promise now handled.
+  TakeRejectionTask takes the oldest task, a list of promises to notify about, which NextRejected takes one by one, or
+  the promise now handled.
   MarkRejectionNotified records what the notification found: a promise still unhandled is outstanding, and one whose
   unhandledrejection event was canceled no longer fails the run (TakeUnhandledRejection, FirstUnhandledOf skip it).
   RejectionsPending is whether the list or the tasks hold anything yet to notify about.
@@ -60,6 +62,7 @@ procedure SetRejectionEvents(On: Boolean);
 procedure RejectionCheckpoint;
 function RejectionsPending: Boolean;
 function TakeRejectionTask(var Task: TValue): Boolean;
+function NextRejected(Task: TValue; out P: TValue): Boolean;
 function PromiseIsHandled(P: TValue): Boolean;
 procedure MarkRejectionNotified(P: TValue; Canceled: Boolean);
 procedure DiscardRejectionTasks;
@@ -118,7 +121,7 @@ implementation
 
 uses
   SysUtils, Math, Goccia.Error.Messages, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Weak,
-  Goccia.ThreadState;
+  Goccia.ValueChain, Goccia.ThreadState;
 
 const
   okPromise = 20;
@@ -144,9 +147,8 @@ threadvar
   EntryAsyncCtx: TValue;
   AsyncCtxRootedGen: Integer;
   { JobHead the first quad's index in Jobs (JOB_SEG_JOBS once Jobs is drained), JobTailN the quads in JobTail,
-    JobCount the jobs in all (a jkReactions quad's reactions left each count), JobNext the next reaction of the first
-    quad when it is a jkReactions one }
-  JobHead, JobTailN, JobCount, JobNext: Integer;
+    JobCount the jobs in all (a jkReactions quad's reactions left each count) }
+  JobHead, JobTailN, JobCount: Integer;
   AtomThen, AtomResolve: PStr;
 
 function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
@@ -284,7 +286,6 @@ begin
   JobHead := 0;
   JobTailN := 0;
   JobCount := 0;
-  JobNext := 0;
 end;
 
 { ---------------- promise core ---------------- }
@@ -304,12 +305,14 @@ end;
 
 { 27.2.1.4 FulfillPromise / 27.2.1.7 RejectPromise, then 27.2.1.8 TriggerPromiseReactions }
 threadvar
-  { the promises rejected while they had no handler, in order (an array; undefined until the first) }
+  { the promises rejected while they had no handler, in order (a chain, Goccia.ValueChain); RejectedMark the last
+    position RejectionMark gave out that the chain still holds }
   Rejected: TValue;
+  RejectedMark: Integer;
   RejectedRootedGen: Integer;
-  { HTML's about-to-be-notified rejected promises list (an array; undefined while empty) and the rejection tasks
-    queued (an array of such lists and of promises now handled), while the host fires the rejection events
-    (RejectionEventsGen the engine that turned them on) }
+  { HTML's about-to-be-notified rejected promises list (a chain) and the rejection tasks queued (a chain of such
+    chains and of promises now handled), while the host fires the rejection events (RejectionEventsGen the engine
+    that turned them on) }
   AboutToNotify, RejectionTasks: TValue;
   RejectionRootsGen, RejectionEventsGen: Integer;
   RejectionEventsSet: Boolean;
@@ -334,88 +337,112 @@ begin
   RejectionEventsSet := True;
 end;
 
-{ appends V to the array the rooted variable Slot holds, making the array first when it holds none }
-procedure AppendTo(var Slot: TValue; V: TValue);
+{ an object a host's prelude holds a chain of promises by (TakeRejections, TakeRejectionTask): Aux1 the chain }
+const
+  REJECTION_LIST_MAGIC = $524C5354;   { a plain object's Pad: 'RLST' }
+
+function NewRejectionList(Chain: TValue): TValue;
+var O: PObj;
 begin
-  PushRoot(V);
-  if not IsObject(Slot) then Slot := MkPtr(NewArray(0, 4));
-  ArrayPush(ObjOf(Slot), RootAt(TempTop - 1));
+  PushRoot(Chain);
+  O := NewPlainObject(VNull, 0);
+  O^.Pad := REJECTION_LIST_MAGIC;
+  O^.Aux1 := RootAt(TempTop - 1);
   PopRoots(1);
+  Result := MkPtr(O);
+end;
+
+function IsRejectionList(V: TValue): Boolean;
+begin
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okPlain) and (ObjOf(V)^.Pad = REJECTION_LIST_MAGIC);
 end;
 
 procedure TrackRejection(P: TValue); noinline;
-var A: PObj;
 begin
   if FirstInEngine(RejectedRootedGen) then
   begin
     AddRoot(@Rejected);
     Rejected := VUndefined;
+    RejectedMark := 0;
   end;
   PushRoot(P);
-  if not IsObject(Rejected) then
-  begin
-    A := NewArray(0, 4);
-    Rejected := MkPtr(A);
-  end;
-  ArrayPush(ObjOf(Rejected), RootAt(TempTop - 1));
+  ChainAdd(Rejected, RootAt(TempTop - 1));
   { HTML 8.1.6.4 "reject": appended to the about-to-be-notified list }
-  if RejectionEventsOn then AppendTo(AboutToNotify, RootAt(TempTop - 1));
+  if RejectionEventsOn then ChainAdd(AboutToNotify, RootAt(TempTop - 1));
   PopRoots(1);
+end;
+
+{ P taken out of the chain at Root. The newest value leaves the chain, with the undefined places before it, down to the
+  first Keep; so does the oldest, with those after it, when no place is to be kept: rejections are handled mostly in
+  the order they were made, or each at once. Another's place becomes undefined, so the values after it keep theirs }
+procedure ChainForget(var Root: TValue; P: TValue; Keep: Integer);
+var At: TChainPos; Left: Integer; V: TValue;
+begin
+  if ChainLast(Root, At) and (ChainAt(At) = P) then
+  begin
+    if Keep > 0 then Left := ChainCount(Root) - Keep else Left := MaxInt;
+    if Left > 0 then
+    begin
+      repeat
+        ChainDropLast(Root);
+        Dec(Left);
+      until (Left = 0) or not ChainLast(Root, At) or (ChainAt(At) <> VUndefined);
+      Exit;
+    end;
+  end;
+  if (Keep <= 0) and ChainFirst(Root, At) and (ChainAt(At) = P) then
+  begin
+    repeat
+      ChainTake(Root, V, Root);
+    until not ChainFirst(Root, At) or (ChainAt(At) <> VUndefined);
+    Exit;
+  end;
+  if ChainFindLast(Root, P, At) then ChainPut(At, VUndefined);
 end;
 
 { HTML 8.1.6.4 HostPromiseRejectionTracker(P, "handle"): a promise in the about-to-be-notified list leaves it, so the
   list no longer keeps it and its reason alive; one in the outstanding rejected promises set leaves the set, and a
   task fires rejectionhandled }
 procedure RejectionHandled(P: TValue); noinline;
-var E: PValueArray; I, J, N: Integer;
 begin
   if (ObjOf(P)^.OFlags and pfOutstanding) <> 0 then
   begin
     ObjOf(P)^.OFlags := ObjOf(P)^.OFlags and not pfOutstanding;
-    if RejectionEventsOn then AppendTo(RejectionTasks, P);
+    if RejectionEventsOn then ChainAdd(RejectionTasks, P);
     Exit;
   end;
-  if not RejectionEventsOn or not IsObject(AboutToNotify) then Exit;
-  N := ArrayLen(ObjOf(AboutToNotify));
-  E := ObjOf(AboutToNotify)^.Elements;
-  for I := N - 1 downto 0 do
-    if E^.Data[I] = P then
-    begin
-      for J := I + 1 to N - 1 do E^.Data[J - 1] := E^.Data[J];
-      if N = 1 then AboutToNotify := VUndefined
-      else ArraySetLength(ObjOf(AboutToNotify), N - 1);
-      Exit;
-    end;
+  if RejectionEventsOn then ChainForget(AboutToNotify, P, 0);
 end;
 
 procedure RejectionCheckpoint;
 begin
-  if not RejectionEventsOn or not IsObject(AboutToNotify) then Exit;
+  if not RejectionEventsOn or ChainIsEmpty(AboutToNotify) then Exit;
   { the list itself becomes the task; the next rejection starts a new one }
-  AppendTo(RejectionTasks, AboutToNotify);
+  ChainAdd(RejectionTasks, AboutToNotify);
   AboutToNotify := VUndefined;
 end;
 
 function RejectionsPending: Boolean;
 begin
-  Result := RejectionEventsOn and
-    ((IsObject(AboutToNotify) and (ArrayLen(ObjOf(AboutToNotify)) > 0)) or
-     (IsObject(RejectionTasks) and (ArrayLen(ObjOf(RejectionTasks)) > 0)));
+  Result := RejectionEventsOn and not (ChainIsEmpty(AboutToNotify) and ChainIsEmpty(RejectionTasks));
 end;
 
 function TakeRejectionTask(var Task: TValue): Boolean;
-var E: PValueArray; I, N: Integer;
 begin
+  Result := RejectionEventsOn and ChainTake(RejectionTasks, Task, RejectionTasks);
+  if Result and IsChain(Task) then Task := NewRejectionList(Task);
+end;
+
+function NextRejected(Task: TValue; out P: TValue): Boolean;
+var Next: TValue;
+begin
+  P := VUndefined;
   Result := False;
-  if not RejectionEventsOn or not IsObject(RejectionTasks) then Exit;
-  N := ArrayLen(ObjOf(RejectionTasks));
-  if N > 0 then
+  while not Result and IsRejectionList(Task) and ChainTake(ObjOf(Task)^.Aux1, P, Next) do
   begin
-    E := ObjOf(RejectionTasks)^.Elements;
-    Task := E^.Data[0];
-    for I := 1 to N - 1 do E^.Data[I - 1] := E^.Data[I];
-    ArraySetLength(ObjOf(RejectionTasks), N - 1);
-    Result := True;
+    ObjOf(Task)^.Aux1 := Next;
+    WriteBarrier(@ObjOf(Task)^.Hdr, Next);
+    Result := P <> VUndefined;   { (one handled since it was listed left an undefined place) }
   end;
 end;
 
@@ -441,108 +468,101 @@ begin
   RejectionTasks := VUndefined;
 end;
 
-{ 27.2.1.9 HostPromiseRejectionTracker(P, "handle"): a tracked promise that has a handler now is forgotten, so the
-  list no longer keeps it and its reason alive. Its entry becomes undefined: the marks the host took
-  (RejectionMark) keep naming the same entries. }
-procedure UntrackRejection(P: TValue); noinline;
-var I: Integer; E: PValueArray;
+{ whether a tracked place holds a promise that still counts: no handler, and its report not canceled }
+function StillUnhandled(P: TValue): Boolean; inline;
 begin
-  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
-  E := ObjOf(Rejected)^.Elements;
-  for I := Integer(E^.Len) - 1 downto 0 do
-    if E^.Data[I] = P then
-    begin
-      E^.Data[I] := VUndefined;
-      Exit;
-    end;
+  Result := IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0);
+end;
+
+{ 27.2.1.9 HostPromiseRejectionTracker(P, "handle"): a tracked promise that has a handler now is forgotten, so the
+  list no longer keeps it and its reason alive. The places up to the mark the host took (RejectionMark) stay, so that
+  mark keeps naming the same promises. }
+procedure UntrackRejection(P: TValue); noinline;
+begin
+  if SameEngine(RejectedRootedGen) then ChainForget(Rejected, P, RejectedMark);
+end;
+
+{ the tracked rejections after the first Count dropped }
+procedure KeepRejections(Count: Integer);
+begin
+  if not SameEngine(RejectedRootedGen) then Exit;
+  ChainTruncate(Rejected, Count);
+  RejectedMark := Min(RejectedMark, Count);
 end;
 
 function TakeUnhandledRejection(var Reason: TValue): Boolean;
-var I, N: Integer; P: TValue;
+var At: TChainPos; Found: Boolean;
 begin
   Result := False;
-  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
-  N := ArrayLen(ObjOf(Rejected));
-  for I := 0 to N - 1 do
-  begin
-    P := ObjOf(Rejected)^.Elements^.Data[I];
-    if IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0) then
-    begin
-      Reason := ObjOf(P)^.Aux1;
-      Exit(True);
-    end;
-  end;
+  if not SameEngine(RejectedRootedGen) then Exit;
+  Found := ChainFirst(Rejected, At);
+  while Found and not StillUnhandled(ChainAt(At)) do Found := ChainNext(At);
+  if not Found then Exit;
+  Reason := ObjOf(ChainAt(At))^.Aux1;
+  Result := True;
 end;
 
 function RejectionMark: Integer;
 begin
-  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit(0);
-  Result := ArrayLen(ObjOf(Rejected));
+  if not SameEngine(RejectedRootedGen) then Exit(0);
+  Result := ChainCount(Rejected);
+  RejectedMark := Result;
 end;
 
-{ one exit, not an Exit before the loop: with one, FPC 3.2.4, and 3.3.1 before 3.3.1+10, at -O2 and above moved the
-  result to another register for the loop and returned that register's stale value on the early path (a callee-saved
+{ one exit, not an Exit before the split: with one, FPC 3.2.4, and 3.3.1 before 3.3.1+10, at -O2 and above moved the
+  result to another register for a loop and returned that register's stale value on the early path (a callee-saved
   register's value from the caller on x86_64-linux, an unwritten stack slot on x86_64-darwin; #2232,
   frostney/fpc-toolchain#24; scripts/engine/resultscan.py) }
 function TakeRejections(From: Integer): TValue;
-var I, N: Integer; A: PObj;
+var Taken: TValue;
 begin
-  A := NewArray(0, 4);
-  Result := MkPtr(A);
-  if SameEngine(RejectedRootedGen) and IsObject(Rejected) then
+  Taken := VUndefined;
+  if SameEngine(RejectedRootedGen) then
   begin
-    N := ArrayLen(ObjOf(Rejected));
-    if From < 0 then From := 0;
-    PushRoot(Result);
-    for I := From to N - 1 do ArrayPush(ObjOf(RootAt(TempTop - 1)), ObjOf(Rejected)^.Elements^.Data[I]);
-    if From < N then ObjOf(Rejected)^.Elements^.Len := From;
-    Result := RootAt(TempTop - 1);
-    PopRoots(1);
+    ChainSplit(Rejected, From, Taken);
+    RejectedMark := Min(RejectedMark, Max(From, 0));
   end;
+  Result := NewRejectionList(Taken);
 end;
 
 function TakeFirstRejection(out Reason: TValue): Boolean;
-var I, J, N: Integer; E: PValueArray; P: TValue;
+var P: TValue;
 begin
   Reason := VUndefined;
   Result := False;
-  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
-  N := ArrayLen(ObjOf(Rejected));
-  I := 0;
-  while (I < N) and not Result do
+  if not SameEngine(RejectedRootedGen) then Exit;
+  while not Result and ChainTake(Rejected, P, Rejected) do
   begin
-    P := ObjOf(Rejected)^.Elements^.Data[I];
-    Result := IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0);
+    Result := StillUnhandled(P);
     if Result then Reason := ObjOf(P)^.Aux1;
-    Inc(I);
   end;
-  if I = 0 then Exit;
-  E := ObjOf(Rejected)^.Elements;
-  for J := I to N - 1 do E^.Data[J - I] := E^.Data[J];
-  ArraySetLength(ObjOf(Rejected), N - I);
 end;
 
 function RejectionHeld: Boolean;
-var I, N: Integer; E: PValueArray; P: TValue;
+var At, Free: TChainPos; Found: Boolean; N: Integer;
 begin
   Result := False;
-  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
-  E := ObjOf(Rejected)^.Elements;
+  if not SameEngine(RejectedRootedGen) then Exit;
   N := 0;
-  for I := 0 to ArrayLen(ObjOf(Rejected)) - 1 do
+  Found := ChainFirst(Rejected, At);
+  Free := At;
+  while Found do
   begin
-    P := E^.Data[I];
-    if not IsObject(P) or ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) <> 0) then Continue;
-    E^.Data[N] := P;
-    Inc(N);
+    if StillUnhandled(ChainAt(At)) then
+    begin
+      ChainPut(Free, ChainAt(At));
+      ChainNext(Free);
+      Inc(N);
+    end;
+    Found := ChainNext(At);
   end;
-  ArraySetLength(ObjOf(Rejected), N);
+  KeepRejections(N);
   Result := N > 0;
 end;
 
 procedure ForgetRejections;
 begin
-  if SameEngine(RejectedRootedGen) and IsObject(Rejected) then ArraySetLength(ObjOf(Rejected), 0);
+  KeepRejections(0);
 end;
 
 procedure MarkRejectionHandled(P: TValue);
@@ -556,29 +576,24 @@ end;
 
 procedure DiscardRejections;
 begin
-  if SameEngine(RejectedRootedGen) and IsObject(Rejected) then ArraySetLength(ObjOf(Rejected), 0);
+  KeepRejections(0);
   DiscardRejectionTasks;
 end;
 
 function FirstUnhandledOf(List: TValue; var Reason: TValue): Boolean;
-var I: Integer; P: TValue;
+var At: TChainPos; Found: Boolean;
 begin
   Result := False;
-  if not IsObject(List) or (ObjOf(List)^.OKind <> okArray) then Exit;
-  for I := 0 to ArrayLen(ObjOf(List)) - 1 do
-  begin
-    P := ObjOf(List)^.Elements^.Data[I];
-    if IsPromise(P) and (ObjOf(P)^.Pad = psRejected) and
-      ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0) then
-    begin
-      Reason := ObjOf(P)^.Aux1;
-      Exit(True);
-    end;
-  end;
+  if not IsRejectionList(List) then Exit;
+  Found := ChainFirst(ObjOf(List)^.Aux1, At);
+  while Found and not StillUnhandled(ChainAt(At)) do Found := ChainNext(At);
+  if not Found then Exit;
+  Reason := ObjOf(ChainAt(At))^.Aux1;
+  Result := True;
 end;
 
 threadvar
-  JobErrors: TValue;
+  JobErrors: TValue;   { a chain }
   JobErrorsRootedGen: Integer;
 
 procedure RecordJobError(E: TValue);
@@ -588,36 +603,24 @@ begin
     AddRoot(@JobErrors);
     JobErrors := VUndefined;
   end;
-  PushRoot(E);
-  if not IsObject(JobErrors) then JobErrors := MkPtr(NewArray(0, 2));
-  ArrayPush(ObjOf(JobErrors), RootAt(TempTop - 1));
-  PopRoots(1);
+  ChainAdd(JobErrors, E);
 end;
 
-function TakeJobErrors: TValue;
+function TakeJobErrors(out First: TValue): Boolean;
 begin
-  Result := VUndefined;
-  if not SameEngine(JobErrorsRootedGen) then Exit;
-  Result := JobErrors;
-  JobErrors := VUndefined;
+  Result := TakeJobError(First);
+  if Result then JobErrors := VUndefined;
 end;
 
 function JobErrorHeld: Boolean;
 begin
-  Result := SameEngine(JobErrorsRootedGen) and IsObject(JobErrors) and (ArrayLen(ObjOf(JobErrors)) > 0);
+  Result := SameEngine(JobErrorsRootedGen) and not ChainIsEmpty(JobErrors);
 end;
 
 function TakeJobError(out E: TValue): Boolean;
-var D: PValueArray; I, N: Integer;
 begin
   E := VUndefined;
-  Result := JobErrorHeld;
-  if not Result then Exit;
-  N := ArrayLen(ObjOf(JobErrors));
-  D := ObjOf(JobErrors)^.Elements;
-  E := D^.Data[0];
-  for I := 1 to N - 1 do D^.Data[I - 1] := D^.Data[I];
-  ArraySetLength(ObjOf(JobErrors), N - 1);
+  Result := SameEngine(JobErrorsRootedGen) and ChainTake(JobErrors, E, JobErrors);
 end;
 
 procedure DiscardJobs;
@@ -627,17 +630,16 @@ begin
 end;
 
 procedure DiscardJobsAfter(Keep: Integer);
-var S: TValue; Q: PValueArray; L, I, N, C, First: Integer;
+var S: TValue; Q: PValueArray; L, I, N, C: Integer;
 begin
   if Keep < 0 then Keep := 0;
   if JobCount <= Keep then Exit;
   if Keep = 0 then begin ResetJobs; Exit; end;
   { the quads from the oldest, each with the jobs it holds (a jkReactions quad its reactions left), up to the one the
     Keepth job is in, which becomes the queue's end: a jkReactions quad cut there keeps its first reactions (the
-    array is the quad's own), and the quads after it, and the segments after those, are dropped }
+    chain is the quad's own), and the quads after it, and the segments after those, are dropped }
   S := Jobs;
   L := JobHead;
-  First := JobNext;
   N := Keep;
   while True do
   begin
@@ -647,13 +649,11 @@ begin
       L := 0;
     end;
     Q := VA(S);
-    if IntOf(Q^.Data[1 + L * 4]) = jkReactions then C := ArrayLen(ObjOf(Q^.Data[2 + L * 4])) - First else C := 1;
-    First := 0;
+    if IntOf(Q^.Data[1 + L * 4]) = jkReactions then C := ChainCount(Q^.Data[2 + L * 4]) else C := 1;
     Inc(L);
     if N <= C then
     begin
-      if N < C then
-        ArraySetLength(ObjOf(Q^.Data[2 + (L - 1) * 4]), ArrayLen(ObjOf(Q^.Data[2 + (L - 1) * 4])) - (C - N));
+      if N < C then ChainTruncate(Q^.Data[2 + (L - 1) * 4], N);
       Break;
     end;
     Dec(N, C);
@@ -667,7 +667,7 @@ begin
 end;
 
 procedure Settle(P: TValue; State: Integer; V: TValue);
-var O: PObj; R: TValue; N: Integer;
+var O: PObj; R: TValue;
 begin
   O := ObjOf(P);
   if O^.Pad <> psPending then Exit;
@@ -687,14 +687,10 @@ begin
   R := O^.Aux2;
   O^.Aux2 := VUndefined;
   if R = VUndefined then Exit;
-  { 27.2.1.8 TriggerPromiseReactions: a job for each reaction, in order; several in one quad that holds the array
+  { 27.2.1.8 TriggerPromiseReactions: a job for each reaction, in order; several in one quad that holds their chain
     (no other holds it now), so that settling allocates nothing in proportion to them }
-  if not IsObject(R) then EnqueueJob(jkReaction, R, V, MkInt(State))
-  else
-  begin
-    N := ArrayLen(ObjOf(R));
-    if N > 0 then EnqueueJobs(jkReactions, R, V, MkInt(State), N);
-  end;
+  if IsChain(R) then EnqueueJobs(jkReactions, R, V, MkInt(State), ChainCount(R))
+  else EnqueueJob(jkReaction, R, V, MkInt(State));
 end;
 
 procedure RejectPromise(P, Reason: TValue);
@@ -850,7 +846,7 @@ end;
 
 { 27.2.5.4.1 PerformPromiseThen }
 procedure PerformThen(P: TValue; Kind: Integer; OnF, OnR, Cap: TValue);
-var Rec, Old: TValue; O: PObj; A: PObj;
+var Rec, Old: TValue; O: PObj;
 begin
   if not IsCallable(OnF) and (Kind = rkThen) then OnF := VUndefined;
   if not IsCallable(OnR) and (Kind = rkThen) then OnR := VUndefined;
@@ -866,17 +862,14 @@ begin
       O^.Aux2 := RootAt(TempTop - 1);
       WriteBarrier(@O^.Hdr, O^.Aux2);
     end
-    else if IsObject(Old) then ArrayPush(ObjOf(Old), RootAt(TempTop - 1))
     else
     begin
-      PushRoot(Old);
-      A := NewArray(0, 4);
-      ArrayPush(A, RootAt(TempTop - 1));
-      ArrayPush(A, RootAt(TempTop - 2));
-      PopRoots(1);
+      { the second reaction starts a chain with the first }
+      if not IsChain(Old) then Old := ChainAppend(VUndefined, Old);
+      Old := ChainAppend(Old, RootAt(TempTop - 1));
       O := ObjOf(RootAt(TempTop - 2));
-      O^.Aux2 := MkPtr(A);
-      WriteBarrier(@O^.Hdr, O^.Aux2);
+      O^.Aux2 := Old;
+      WriteBarrier(@O^.Hdr, Old);
     end;
   end
   else
@@ -988,8 +981,8 @@ begin
 end;
 
 { ---------------- async generators (27.6) ----------------
-  An async generator is an okAsyncGen object run by the generator machinery. Its request queue (a JS array of
-  [kind, value, promise] quads; kind 0 next, 1 throw, 2 return) is an internal-key property. Its state is in
+  An async generator is an okAsyncGen object run by the generator machinery. Its request queue (a chain of
+  [kind, value, promise] quads, Goccia.ValueChain; kind 0 next, 1 throw, 2 return) is an internal-key property. Its state is in
   OFlags beside the bits every object has (KindFlags): 0 suspended-start, 1 suspended-yield, 2 executing,
   3 completed, 4 awaiting-return. }
 const
@@ -1000,9 +993,14 @@ const
 threadvar
   AtomAGQueue: PStr;
 
-function AGQueue(G: TValue): PObj; inline;
+function AGQueue(G: TValue): TValue; inline;
 begin
-  Result := ObjOf(GetSlot(ObjOf(G), ShapeLookup(ObjOf(G)^.Shape, AtomAGQueue)));
+  Result := GetSlot(ObjOf(G), ShapeLookup(ObjOf(G)^.Shape, AtomAGQueue));
+end;
+
+procedure SetAGQueue(G, Queue: TValue); inline;
+begin
+  SetSlot(ObjOf(G), ShapeLookup(ObjOf(G)^.Shape, AtomAGQueue), Queue);
 end;
 
 function NewIterResult(V: TValue; Done: Boolean): TValue;
@@ -1022,15 +1020,11 @@ procedure AsyncGenDrain(G: TValue); forward;
 
 { 27.6.3.4 AsyncGeneratorCompleteStep: the front request settles with a throw (Throwing) or an iterator result }
 procedure AGCompleteStep(G: TValue; Throwing: Boolean; V: TValue; Done: Boolean);
-var Q: PObj; Req, P: TValue; I, N: Integer; Module: Boolean;
+var Queue, Req, P: TValue; Module: Boolean;
 begin
-  Q := AGQueue(G);
-  N := ArrayLen(Q);
-  if N = 0 then Exit;
+  if not ChainTake(AGQueue(G), Req, Queue) then Exit;
+  SetAGQueue(G, Queue);
   Module := PFuncTemplate(ObjOf(ObjOf(G)^.Aux1)^.Native)^.TopLevel;
-  Req := Q^.Elements^.Data[0];
-  for I := 1 to N - 1 do Q^.Elements^.Data[I - 1] := Q^.Elements^.Data[I];
-  ArraySetLength(Q, N - 1);
   P := VA(Req)^.Data[2];
   if Throwing then RejectPromise(P, V)
   else
@@ -1046,11 +1040,10 @@ begin
 end;
 
 function AGFront(G: TValue; var Req: TValue): Boolean;
-var Q: PObj;
+var At: TChainPos;
 begin
-  Q := AGQueue(G);
-  Result := ArrayLen(Q) > 0;
-  if Result then Req := Q^.Elements^.Data[0];
+  Result := ChainFirst(AGQueue(G), At);
+  if Result then Req := ChainAt(At);
 end;
 
 { 27.6.3.9 AsyncGeneratorAwaitReturn }
@@ -1175,7 +1168,8 @@ var Req: TValue;
 begin
   PushRoot(G);
   Req := NewQuad(MkInt(Kind), V, P, VUndefined);
-  ArrayPush(AGQueue(RootAt(TempTop - 1)), Req);
+  Req := ChainAppend(AGQueue(RootAt(TempTop - 1)), Req);
+  SetAGQueue(RootAt(TempTop - 1), Req);
   PopRoots(1);
 end;
 
@@ -1243,14 +1237,11 @@ end;
 
 { the call of an async generator function: G is its suspended frame }
 function AsyncGenStart(G: TValue): TValue;
-var Q: TValue;
 begin
   PushRoot(G);
-  Q := MkPtr(NewArray(0, 2));
-  G := RootAt(TempTop - 1);
   ObjOf(G)^.OKind := okAsyncGen;
   SetKindFlags(ObjOf(G), agStart);
-  AddProperty(ObjOf(G), AtomAGQueue, Q, 0);
+  AddProperty(ObjOf(G), AtomAGQueue, VUndefined, 0);
   Result := RootAt(TempTop - 1);
   PopRoots(1);
 end;
@@ -1512,6 +1503,7 @@ begin
   Result := True;
   while JobCount > 0 do
   begin
+    if MemoryRefusalBetweenJobs then Exit(False);
     Q := VA(Jobs);
     if JobHead = JOB_SEG_JOBS then
     begin
@@ -1529,12 +1521,11 @@ begin
     B := Q^.Data[J + 2]; C := Q^.Data[J + 3];
     if Kind = jkReactions then
     begin
-      { a settled promise's next reaction: the quad stays the oldest until its last one is taken, and the slot is
+      { a settled promise's next reaction: the quad stays the oldest until its last one is taken, and its slot is
         cleared, so a reaction that has run (its derived promise and result) is not kept alive by the ones after it }
-      A := ObjOf(Q^.Data[J + 1])^.Elements^.Data[JobNext];
-      ObjOf(Q^.Data[J + 1])^.Elements^.Data[JobNext] := VUndefined;
-      Inc(JobNext);
-      Last := JobNext >= ArrayLen(ObjOf(Q^.Data[J + 1]));
+      ChainTake(Q^.Data[J + 1], A, R);
+      ValueArrayStore(Q, J + 1, R);
+      Last := ChainIsEmpty(R);
       Kind := jkReaction;
     end
     else
@@ -1546,7 +1537,6 @@ begin
     begin
       Q^.Data[J + 1] := VUndefined; Q^.Data[J + 2] := VUndefined; Q^.Data[J + 3] := VUndefined;
       Inc(JobHead);
-      JobNext := 0;
     end;
     Dec(JobCount);
     { the queue empty: the jobs this one queues start its segment again (it is the newest) }
@@ -2037,7 +2027,7 @@ begin
   end;
   AtomThen := AtomOf('then');
   AtomResolve := AtomOf('resolve');
-  RealmVals([@PromiseProto, @PromiseCtor, @ThenFn, @AsyncGenNextFn]);
+  RealmVals([@PromiseProto, @PromiseCtor, @ThenFn, @AsyncGenNextFn, @Scratch]);
   { the agent's job queue (9.5): all realms share it }
   if not RealmInit then
   begin
@@ -2045,7 +2035,7 @@ begin
     Jobs := MkPtr(Q);
     JobTail := Jobs;
     JobSpare := VUndefined;
-    JobHead := 0; JobTailN := 0; JobCount := 0; JobNext := 0;
+    JobHead := 0; JobTailN := 0; JobCount := 0;
     { a test runner's attribution is its engine's: an engine made after a test host on this thread reports a
       throwing callback as uncaught }
     JobErrorsToHost := False;

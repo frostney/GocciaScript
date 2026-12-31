@@ -1,0 +1,12 @@
+{
+  "title": "npm: imports",
+  "text": "You can import `zod` and `date-fns` by name without installing anything. The script fetches each package from `esm.sh` into memory, and that's the only host it can reach.",
+  "files": ["npm.ts", "src/booking.ts", "src/schema.ts", "goccia.json"],
+  "network": "https://esm.sh/zod@4",
+  "runs": [
+    {
+      "command": "GocciaRunner npm.ts --copy src --allow-net=esm.sh",
+      "output": ["Ada leaves on Friday, 1 January", "Please correct: guest, arrival, nights"]
+    }
+  ]
+}

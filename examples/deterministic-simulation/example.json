@@ -1,0 +1,54 @@
+{
+  "title": "Deterministic simulation",
+  "text": "One seed decides every delay and every lost packet, so you can replay a failure as often as you need to. A shop charges a card through a payment provider, over fibre, 4G and the Wi-Fi on a train. On the train, 89 of 1,000 customers pay twice, and seed 5 shows how. The first request is slow, so the shop gives up after three seconds and asks again with the same idempotency key. The second request arrives before the provider has stored its answer to the first, so the bank charges both. In the fixed version the provider stores the key before the bank has answered. The second request then gets the first one's answer, and nobody pays twice.",
+  "files": ["simulation.test.ts", "shop.ts", "provider.ts", "provider-fixed.ts", "network.ts"],
+  "runs": [
+    {
+      "command": "GocciaTestRunner simulation.test.ts --alias provider=./provider.ts --no-progress --no-results",
+      "output": [
+        "fibre: 0 of 1000 customers pay twice",
+        "4G: 0 of 1000 customers pay twice",
+        "train: 89 of 1000 customers pay twice, the first with seed 5",
+        "    ❌ nobody pays twice over train: Expected 89 to be 0"
+      ],
+      "exitCode": 1
+    },
+    {
+      "command": "GocciaTestRunner simulation.test.ts --alias provider=./provider.ts --global seed=5 --global connection=train --no-progress --no-results",
+      "output": [
+        "0.000 s  shop      request 1: please charge €40",
+        "2.571 s  provider  has request 1",
+        "3.000 s  shop      no answer in 3 seconds",
+        "3.000 s  shop      request 2: please charge €40",
+        "3.114 s  provider  has request 2",
+        "3.538 s  bank      charges €40",
+        "3.629 s  shop      has receipt 1, for request 1",
+        "4.333 s  bank      charges €40",
+        "4.620 s  shop      has receipt 2, for request 2",
+        "    ❌ one payment over train, seed 5: Expected 2 to be less than 2"
+      ],
+      "exitCode": 1
+    },
+    {
+      "command": "GocciaTestRunner simulation.test.ts --alias provider=./provider-fixed.ts --global seed=5 --global connection=train --no-progress --no-results",
+      "output": [
+        "0.000 s  shop      request 1: please charge €40",
+        "2.571 s  provider  has request 1",
+        "3.000 s  shop      no answer in 3 seconds",
+        "3.000 s  shop      request 2: please charge €40",
+        "3.114 s  provider  has request 2",
+        "3.538 s  bank      charges €40",
+        "4.019 s  shop      has receipt 1, for request 1",
+        "5.404 s  shop      has receipt 1, for request 2"
+      ]
+    },
+    {
+      "command": "GocciaTestRunner simulation.test.ts --alias provider=./provider-fixed.ts --no-progress --no-results",
+      "output": [
+        "fibre: 0 of 1000 customers pay twice",
+        "4G: 0 of 1000 customers pay twice",
+        "train: 0 of 1000 customers pay twice"
+      ]
+    }
+  ]
+}

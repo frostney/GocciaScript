@@ -1,6 +1,6 @@
 # Built-in Objects
 
-<!-- doc-length-limit: 1100 -->
+<!-- doc-length-limit: 1140 -->
 
 *For contributors adding or modifying built-in objects, and for script authors looking up available APIs.*
 
@@ -10,7 +10,7 @@
 - **Runtime opt-ins** — Testing, benchmarking, timers, sandbox modules and FFI are installed only by the hosts that ask for them
 - **Goccia runtime modules** — Non-standard data-format APIs and SemVer are named-export-only modules (`goccia:csv`, `goccia:json5`, `goccia:jsonl`, `goccia:toml`, `goccia:tsv`, `goccia:yaml`, `goccia:semver`); use namespace imports for `CSV.parse(...)`-style call sites
 - **Node-addressed modules** — `node:async_hooks` provides `AsyncLocalStorage` and `AsyncResource` at Node's own address, with engine-level async-context propagation; see [Async Context](built-ins-async-context.md)
-- **Sandbox modules** — `GocciaRunner`'s sandbox mode installs import-only `"fs"`, `"goccia"` and `"goccia:search"` modules for sandbox filesystem, shell/nested-execution access and file search; they are not globals
+- **Sandbox modules** — `GocciaRunner`'s sandbox mode, and an embedded engine with files in memory, install import-only `"fs"`, `"goccia"` and `"goccia:search"` modules for sandbox filesystem, shell/nested-execution access and file search; they are not globals
 - **ECMAScript shims** — Legacy standard names such as global `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `Date`, `__proto__`, and legacy getter/setter helpers are listed in Goccia.shims
 - **Adding new built-ins** — See [Adding Built-in Types](adding-built-in-types.md) for the step-by-step recipe
 - **Always-present globals** — `globalThis` and `Goccia` namespace are registered after all built-ins
@@ -23,9 +23,9 @@ Core language built-ins (Math, Object, Array, Number, JSON, Symbol, Set, Map, We
 
 Runtime globals (Console, Performance, TextEncoder/TextDecoder, Blob, File, URL, fetch, Headers, Response, AbortController/AbortSignal, EventTarget/Event/CustomEvent) are installed by the CLI host: `TGocciaEngine.InstallHost` calls `InstallHostGlobals` in `Goccia.HostAPI`, which runs the host preludes in `source/engine/prelude` (`console.js`, `url.js`, `web.js`, `events.js`, `fetch.js`, ...) on the realm. The same host installs the named-export-only Goccia modules for non-standard data-format APIs and SemVer: `goccia:csv`, `goccia:json5`, `goccia:jsonl`, `goccia:toml`, `goccia:tsv`, `goccia:yaml`, and `goccia:semver`. `GocciaRunner`, `GocciaREPL`, `GocciaTestRunner` and `GocciaBenchmarkRunner` all install it. `GocciaTestRunner` additionally calls `InstallTestingAPI`, which defines the global `describe`/`test`/`expect` and the `goccia:test` module, so it is the only binary with either; `GocciaBenchmarkRunner` calls `InstallBenchmarkAPI`, which registers `goccia:microbench`. See [Test Framework API](testing-api.md#availability-per-binary) for the per-binary table. `GocciaScriptLoaderBare` runs the bare host (`TGocciaEngine.Bare`): `print(...args)` and `Goccia`, without the console, web APIs, timers or `goccia:` modules. The dedicated `GocciaTest262Runner` installs its own conformance host instead (`Goccia.Test262`).
 
-The timers (`source/engine/prelude/timers.js`) register the `setTimeout`, `clearTimeout`, `setInterval` and `clearInterval` globals plus the `goccia:timers` control module over a deterministic virtual timer queue: no timer waits on wall time, except in a host that [runs the engine in steps](running-in-steps.md), whose timers fire in real time. `TGocciaEngine.ExposeTimers` decides whether a script sees them; it is on by default. `GocciaRunner` (and its sandbox mode's nested runs), `GocciaBenchmarkRunner` and `GocciaScriptLoaderBare` turn it off, so of the CLI tools `GocciaTestRunner` and `GocciaREPL` have the timer globals: the timers carry no ambient authority, but a scheduling surface is one a sandboxed script does not otherwise get. Without them the queue still serves the host's own users, such as `AbortSignal.timeout`. See [Fake timers](testing-api.md#fake-timers) and [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md). A timer's arguments convert as Web IDL's: a handler that is not a function converts as a string and is then a `TypeError`, as GocciaScript compiles no code from a string, after the timeout converts. The timeout converts once through `ToNumber`, so a BigInt or a Symbol is a `TypeError`. A negative or `NaN` timeout is 0, a fraction is truncated, and a timeout past 2^31 − 1 is 1 ms, as in Node and Bun, and for a finite timeout in Vitest's fake timers, where HTML's `long` would wrap it modulo 2^32 and then make a negative timeout 0 ([ADR 0384](adr/0384-a-timeout-past-the-long-range-is-1-ms.md)). `clearTimeout` and `clearInterval` convert their id as a `long`, so `"5"` clears timer 5 and a Symbol is a `TypeError`.
+The timers (`source/engine/prelude/timers.js`) register the `setTimeout`, `clearTimeout`, `setInterval` and `clearInterval` globals plus the `goccia:timers` control module over a deterministic virtual timer queue: no timer waits on wall time, except in a host that [runs the engine in steps](running-in-steps.md), whose timers fire in real time. `TGocciaEngine.ExposeTimers` decides whether a script sees them; it is on by default. `GocciaBenchmarkRunner` and `GocciaScriptLoaderBare` turn it off, and so does `GocciaRunner` (and its sandbox mode's nested runs) without `--virtual-timers`, which also moves the script's clocks by what the timers wait ([Virtual timers](virtual-timers.md)). So of the CLI tools `GocciaTestRunner` and `GocciaREPL` always have the timer globals: the timers carry no ambient authority, but a scheduling surface is one a script does not otherwise get. Without them the queue still serves the host's own users, such as `AbortSignal.timeout`. See [Fake timers](testing-api.md#fake-timers) and [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md). A timer's arguments convert as Web IDL's: a handler that is not a function converts as a string and is then a `TypeError`, as GocciaScript compiles no code from a string, after the timeout converts. The timeout converts once through `ToNumber`, so a BigInt or a Symbol is a `TypeError`. A negative or `NaN` timeout is 0, a fraction is truncated, and a timeout past 2^31 − 1 is 1 ms, as in Node and Bun, and for a finite timeout in Vitest's fake timers, where HTML's `long` would wrap it modulo 2^32 and then make a negative timeout 0 ([ADR 0384](adr/0384-a-timeout-past-the-long-range-is-1-ms.md)). `clearTimeout` and `clearInterval` convert their id as a `long`, so `"5"` clears timer 5 and a Symbol is a `TypeError`.
 
-In sandbox mode, the host also runs `source/engine/prelude/sandbox.js` over the natives in `Goccia.Sandbox`. It registers sandbox capabilities as import-only runtime modules named `"fs"`, `"goccia"` and `"goccia:search"`; it does not create global `fs`, `$`, or `runScript` bindings.
+In sandbox mode, and in an engine with a [sandbox host's files](sandbox-host.md#an-engine-of-the-hosts-own), the host also runs `source/engine/prelude/sandbox.js` over the natives in `Goccia.Sandbox`. It registers sandbox capabilities as import-only runtime modules named `"fs"`, `"goccia"` and `"goccia:search"`; it does not create global `fs`, `$`, or `runScript` bindings.
 
 FFI is not part of the default runtime. It needs the engine's `ffi` capability: `TGocciaEngine.InstallHost` installs the `FFI` global (`InstallFFI` in `Goccia.FFI`) when the engine's `Capabilities` grant it, which CLI tools do for `--allow-ffi[=<library>,...]` or `"allow-ffi"` in a config file's `permissions` block once the config is trusted, or accepted for one run with `-P` ([Config trust](permissions.md#config-trust)). See [Permissions](permissions.md).
 
@@ -299,7 +299,7 @@ RegExp is available as both `RegExp()` and `new RegExp()`. Regex literals (`/pat
 - **Named capture groups** (`(?<name>...)`) are supported. Group names must use valid identifier-name code points. Match results include a `groups` property (an object with `null` prototype) mapping group names to matched strings. Non-participating named groups are `undefined`. When no named groups exist, `groups` is `undefined`.
 - **Duplicate named capture groups:** the same group name may appear in different alternatives of a disjunction (`|`). For example, `/(?<year>\d{4})-\d{2}|\d{2}-(?<year>\d{4})/`. The `groups` property on the match result returns the value from whichever alternative participated; non-participating duplicates are `undefined`. Using the same name in the same alternative (where both groups could participate) is a `SyntaxError`.
 - **Named backreferences** (`\k<name>`) reference a previously captured named group within the same pattern. With duplicate named capture groups, `\k<name>` resolves to the group with that name in the same alternative branch.
-- **Compile cost:** compiling a pattern takes time linear in its length, also with tens of thousands of alternatives, named groups, loops or empty groups, except as this paragraph says. The passes that then improve the program, such as dropping a loop's check for empty iterations or sorting the literals of an alternation by length, are linear in the program's length. A run of single-character alternatives such as `a|b|c` compiles to one character class, like `[abc]`, in `m log m` time in its number of character ranges `m` (for example, `[a-z0-9]` has two ranges and `\p{L}` has hundreds). A name is looked up in a hash map. Duplicate named groups are checked for sharing an alternative (ES2026 §22.2.1.1 `MightBothParticipate`) by walking the tree of groups and alternatives once per name, not by comparing every pair, so that check also grows with how deeply the groups nest. The compiler copies the body of a quantified group, and of a lookbehind, once for each quantifier or lookbehind around it, so that cost grows with the depth of nesting too. The 1,024-level nesting limit bounds both. The compiled program can still grow faster than the source: a counted quantifier repeats its body, and `\k<name>` to a name that many groups share tries each of them.
+- **Compile cost:** compiling a pattern takes time linear in its length, also with tens of thousands of alternatives, named groups, loops or empty groups, except as this paragraph says. The passes that then improve the program, such as dropping a loop's check for empty iterations or sorting the literals of an alternation by length, are linear in the program's length. A run of single-character alternatives such as `a|b|c` compiles to one character class, like `[abc]`, in `m log m` time in its number of character ranges `m` (for example, `[a-z0-9]` has two ranges and `\p{L}` has hundreds), and so does a class whose characters are written out of order. `--` and `&&` between sets of `\q{…}` strings take `n log n` comparisons in the number of strings `n`, and comparing two strings of the same length can read both to the end. A class nested in another with `--`, `&&` or `[^…]` around it is gone over once more for each such level, and its strings once more for each class around it, sorted again where there is an operator. The same nesting limit bounds both. A name is looked up in a hash map. Duplicate named groups are checked for sharing an alternative (ES2026 §22.2.1.1 `MightBothParticipate`) by walking the tree of groups and alternatives once per name, not by comparing every pair, so that check also grows with how deeply the groups nest. The compiler copies the body of a quantified group, and of a lookbehind, once for each quantifier or lookbehind around it, so that cost grows with the depth of nesting too. The 1,024-level nesting limit bounds both. The compiled program can still grow faster than the source: a counted quantifier repeats its body, and `\k<name>` to a name that many groups share tries each of them.
 - Replacement strings in `replace()` and `replaceAll()` support `$$`, `$&`, the pre-match token `$` followed by a backtick, `$'`, numeric captures such as `$1`, and **named group references** `$<name>` for regex matches with named groups. An unmatched `$<name>` produces an empty string when named groups exist; `$<` without a closing `>` is literal.
 - When the replacer is a function and named groups are present, the `groups` object is passed as the last argument after `input`.
 - RegExp prototype symbol methods accept RegExp protocol objects with a callable `exec` method, while `exec()` and `test()` still require real RegExp instances.
@@ -761,7 +761,7 @@ See [Binary Data Built-ins](built-ins-binary-data.md) for the complete ArrayBuff
 
 ### Sandbox Modules
 
-Only available in `GocciaRunner`'s [sandbox mode](permissions.md#sandbox-mode); host mode has neither module. Sandbox mode installs capabilities as import-only modules; it does not create global `fs`, `$`, or `runScript` bindings.
+Only available where scripts run over files in memory: in `GocciaRunner`'s [sandbox mode](permissions.md#sandbox-mode), under an embedder's [sandbox host](sandbox-host.md), and in [the shared library](build-system.md#shared-library) after `goccia_config_set_memory_files`. Host mode has neither module. Sandbox mode installs capabilities as import-only modules; it does not create global `fs`, `$`, or `runScript` bindings.
 
 ```javascript
 import fs from "fs";
@@ -773,7 +773,7 @@ callback, and promise forms, `Stats`, and Node-shaped errors while keeping every
 path inside the sandbox namespace; it never reads from or writes to the host
 filesystem. This covers the listed `fs` surface, not the entire Node.js host or every Node `fs` method.
 A relative path starts at the sandbox's working directory: `/`, or the one `GocciaRunner --cwd` names, until a `cd` in `$` moves it for `fs`, `$` and the searches alike. A nested `runScript` sandbox starts at its own `/`.
-A file's name is the string the script gave, whatever the host's locale: names that differ in any character, an unpaired surrogate included, are two files, and `readdirSync` lists them in code point order (an unpaired surrogate after every character up to U+FFFF). Write-back writes a name as its UTF-8 bytes in every locale and skips one with an unpaired surrogate, which no host name can hold ([Permissions — Write-back](permissions.md#write-back)).
+A file's name is the string the script gave, whatever the host's locale: names that differ in any character, an unpaired surrogate included, are two files, and `readdirSync` lists them in code point order (an unpaired surrogate after every character up to U+FFFF). A new name is at most 255 UTF-16 code units long, and its path at most 8,192. Write-back writes a name as its UTF-8 bytes in every locale and skips one with an unpaired surrogate, which no host name can hold ([Permissions — Write-back](permissions.md#write-back)).
 
 | Method / Property | Description |
 |-------------------|-------------|
@@ -837,14 +837,14 @@ promise methods reject with the same shape. See
 [Sandbox filesystem errors](errors.md#sandbox-filesystem-errors) for the full
 mapping and message format.
 
-Sandbox mode also registers `goccia:search`, whose `grep` and `fuzzyFind` search file contents and rank paths by a fuzzy query. [Sandbox Search Built-ins](built-ins-sandbox-search.md) specifies them with `fs.globSync`.
+`goccia:search` comes with these modules. Its `grep` and `fuzzyFind` search file contents and rank paths by a fuzzy query. [Sandbox Search Built-ins](built-ins-sandbox-search.md) specifies them with `fs.globSync`.
 
 The `"goccia"` module exposes sandbox orchestration helpers.
 
 | Export | Description |
 |--------|-------------|
 | `$` | Bun-like shell tagged template / command factory. Commands run against the sandbox filesystem and return a lazy command object, which runs once, when it is first awaited or by `.run()`, `.text()`, or `.json()`. `.quiet()`, `.nothrow()`, `.cwd(path)`, and `.env(vars)` set it up |
-| `runScript(path, options?)` | Execute another sandbox entry path on an engine of its own. Shared VFS is the default; `{ sandbox: true }` creates a child VFS. Returns `{ ok, exitCode, stdout, stderr, result, error, diff, failureKind }` |
+| `runScript(path, options?)` | Execute another sandbox entry path on an engine of its own. Shared VFS is the default; `{ sandbox: true }` creates a child VFS. Returns `{ ok, exitCode, stdout, stderr, result, error, diff, failureKind }`. The lines of `stdout`, `stderr`, `error` and `diff` end in `\n` on every system |
 
 `$` accepts tagged templates or command strings. Tagged-template substitutions are shell-quoted before command parsing. The sandbox shell supports pipelines (`|`), command chaining (`&&`, `||`, `;`, newlines), globs, redirections (`<`, `>`, `>>`, `2>`, `2>>`, `2>&1`, `1>&2`, `/dev/null`), `$VAR`/`$?` expansion, scoped `VAR=VALUE` assignments, and coreutils (`pwd`, `cd`, `ls`, `mkdir`, `touch`, `cat`, `echo`, `printf`, `rm`, `cp`, `mv`, `stat`, `tree`, `df`, `true`, `false`, `test`/`[`, `export`, `unset`, `env`, `basename`, `dirname`, `tee`, `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `tr`, `xargs`, `find`, `sed`, `grep`, `help`, plus `goccia <entry>`). `.cwd(path)` and `.env(vars)` scope a single command without mutating the shell's working directory or environment. Bash control-flow scripting (`if`, `for`, `while`, `eval`, `$(...)`, process substitution, heredocs, background jobs) is rejected with exit code `2`. `await` on a command gives what `.run()` gives: `{ exitCode, stdout, stderr, ok }`, with the output as strings. A command that exits with another code than `0` rejects with a `TypeError` that names the code and the command's standard error; after `.nothrow()` it gives its result instead. `.quiet()` changes nothing: in Bun it stops the echo to the terminal and keeps the output, and the sandbox shell never echoes.
 
@@ -867,15 +867,21 @@ Anything else after a command stops `sed` with exit code 2 and no output: `sed 3
 |---------------|---------|
 | `"none"` | The run completed. `ok` is `true` and `error` is `null` |
 | `"script-error"` | The child failed: it threw, left a promise rejected with no handler, failed to parse or link, or named a path the sandbox filesystem does not have — its own entry path, or a `copy` source |
-| `"resource-limit"` | A host-set ceiling refused the run: `--max-memory`, `--max-instructions`, the sandbox filesystem quota, or the `runScript` nesting depth |
-| `"timeout"` | The `--timeout` deadline elapsed |
-| `"host-error"` | The runner itself could not carry the run out. Nothing the child does produces this |
+| `"resource-limit"` | A host-set ceiling refused the run: its part of `--max-memory` or `--max-instructions`, the sandbox filesystem quota, or the `runScript` nesting depth |
+| `"timeout"` | The child's part of the `--timeout` elapsed |
+| `"host-error"` | The host could not carry the run out, or stopped it. Nothing the child does produces this |
 | `"child-process-crash"` | Reserved for out-of-process execution; never produced in-process |
+
+`--timeout`, `--max-instructions` and `--max-memory` hold for a script and all of its children together, at every depth. A child gets [what its caller has left](sandbox-host.md#nested-runs); of the time and the instructions, the caller keeps a small part so that it can still report the child. A child's `Goccia.gc.maxBytes` is the memory that it can use, and its caller has that memory again when the child has returned.
+
+A child runs on the native stack that is left. When it has no room for another, as at the end of a deep recursion, `runScript` throws a `RangeError` instead of returning a result.
+
+`result` is a copy of the child's completion value: primitives, arrays, own enumerable properties, `Date`, bytes (as a `Uint8Array`) and an error's name and message. A fulfilled promise gives its value. What has no copy, such as a function, a `Map`, a cycle or what is nested more than 1,000 deep, is `undefined`. A child whose value cannot be read fails: a getter threw, or its copy is larger than the child's memory limit or too deep for the native stack that is left.
 
 ```javascript
 const child = runScript("/child.js");
 if (child.failureKind === "resource-limit") {
-  // Raise the ceiling or split the work; retrying unchanged will not help.
+  // Give the whole run a higher limit or the child less to do; retrying unchanged will not help.
 }
 ```
 
@@ -925,8 +931,8 @@ to a `.tsx` file.
 
 ### FFI
 
-See [FFI Built-ins](built-ins-ffi.md) for the complete native-library,
-aggregate type, callback, lifetime, and safety reference.
+See [FFI Built-ins](built-ins-ffi.md) for the complete native-library, aggregate
+type, native memory, callback, function pointer, lifetime, and safety reference.
 
 ### Test Assertions
 
@@ -1061,7 +1067,7 @@ The legacy multi-byte encodings decode natively too (`multiByteDecode`), each wi
 
 Implements the [WHATWG URL Standard](https://developer.mozilla.org/en-US/docs/Web/API/URL). See [MDN URL reference](https://developer.mozilla.org/en-US/docs/Web/API/URL) for the full API. A path, query, fragment, userinfo, opaque path and non-special host are percent-encoded as UTF-8 (a surrogate pair is one code point, a lone surrogate is U+FFFD); `URLSearchParams` encodes and decodes names and values as UTF-8 too.
 
-A special-scheme host is parsed as the standard's host parser does: percent-decoded, refused when it holds a forbidden domain code point (a C0 control, space, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|` or DEL), and read as an IPv4 address when its last label is a number, so `http://0x7f.1/` is `http://127.0.0.1/`. An IPv6 address, in any scheme, is serialized in its compressed form (`http://[0:0::1]/` is `http://[::1]/`). A domain with a non-ASCII code point goes through UTS #46 ToASCII with the options the standard names, so `http://café/` is `http://xn--caf-dma/` and a domain IDNA refuses is a `TypeError`; the IDNA tables are Unicode 17.0.0's.
+A special-scheme host is parsed as the standard's host parser does: percent-decoded, refused when it holds a forbidden domain code point (a C0 control, space, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|` or DEL), and read as an IPv4 address when its last label is a number, so `http://0x7f.1/` is `http://127.0.0.1/`. An IPv6 address, in any scheme, is serialized in its compressed form (`http://[0:0::1]/` is `http://[::1]/`). A domain with a non-ASCII code point goes through UTS #46 ToASCII with the options the standard names, so `http://café/` is `http://xn--caf-dma/` and a domain IDNA refuses is a `TypeError`; the IDNA tables are Unicode 18.0.0's.
 
 `URL.parse` and `URL.canParse` convert both arguments before they parse, so an argument whose `toString` throws throws from them too; only text that does not parse gives `null` or `false`.
 

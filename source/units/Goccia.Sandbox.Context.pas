@@ -22,6 +22,33 @@ const
   SANDBOX_DIFF_FORMAT_UNIFIED = 'unified';
 
 type
+  { DiffJson, DiffJson with each created or changed file's bytes, or
+    DiffUnified. }
+  TGocciaSandboxDiffFormat = (sdfJson, sdfJsonContents, sdfUnified);
+
+  { What a run did to one path since the baseline. A file that took a
+    directory's place, or the reverse, is replaced. }
+  TGocciaSandboxChangeKind = (
+    schCreate,
+    schMakeDirectory,
+    schModify,
+    schReplace,
+    schDelete
+  );
+
+  TGocciaSandboxChange = record
+    Kind: TGocciaSandboxChangeKind;
+    Path: string;
+    { What the path is now; for a deleted one, what it was. }
+    NodeKind: TSandboxFsNodeKind;
+    { Sizes in bytes, 0 where there is no file; for a replaced or deleted
+      directory, how many entries it has or had. }
+    OldBytes: Int64;
+    NewBytes: Int64;
+  end;
+
+  TGocciaSandboxChangeArray = array of TGocciaSandboxChange;
+
   TGocciaSandboxContext = class;
 
   { A sandbox filesystem clock that reads a host clock's epoch time, so file
@@ -108,6 +135,13 @@ type
     classifies as the resource limit it is, instead of falling through
     to the host-error branch or being recognised by message text. }
   EGocciaSandboxNestingLimitExceeded = class(Exception);
+  { Raised when the native stack has no room for a nested run's engine: the
+    script gets a RangeError that it can catch, as for its own recursion. }
+  EGocciaSandboxStackLow = class(Exception);
+  { Raised when a host's callback raised an exception inside a nested run and
+    the calling engine carries it (Goccia.VM CarryHostException), which ends
+    the calling run too. }
+  EGocciaSandboxHostException = class(Exception);
 
   TGocciaSandboxRunResult = record
     Ok: Boolean;
@@ -119,9 +153,10 @@ type
     Diff: string;
     DiffRequested: Boolean;
     { A nested run's completion value for the calling program's realm: the
-      engine's values cannot outlive their thread, so the child encodes it
+      engine's values are its own, so the child encodes it
       (Goccia.Sandbox EncodeSandboxValue) and the caller decodes it in its
-      realm. }
+      realm. The root run's when the host was asked for it
+      (TGocciaSandboxHost.CopyRootResult). }
     ResultEncoded: string;
     HasResultEncoded: Boolean;
     { The root run's completion value as --print shows it, when the host was
@@ -170,7 +205,7 @@ type
       const ABaselineStat, ACurrentStat: TSandboxFsStat);
     procedure AppendUnifiedMetadataChange(var AResult: string;
       const APath: string; const ABaselineStat,
-      ACurrentStat: TSandboxFsStat);
+      ACurrentStat: TSandboxFsStat; const ALineBreak: string);
   public
     { AClock stamps every file and directory the context's filesystem holds,
       from its root on, and the baseline CaptureBaseline forks keeps it; nil
@@ -183,12 +218,24 @@ type
       const AClock: TSandboxFsClock = nil);
     destructor Destroy; override;
 
+    { What Changes and the diffs compare with: a copy of the filesystem as it
+      is now. Without one, everything counts as new. }
     procedure CaptureBaseline;
+    { What changed since the baseline, by path: what there is now first, then
+      what is gone. }
+    function Changes: TGocciaSandboxChangeArray;
+    { The paths of all files, in code point order. }
+    function Files: TStringArray;
+    { Writes a file with the directories it needs. }
+    procedure StoreFile(const APath: string; const AData: TBytes);
     { AIncludeContents: each change that leaves a file carries its bytes, so
-      a host can apply the diff without reading the sandbox. }
+      a host can apply the diff without reading the sandbox. ALineBreak ends
+      each line that the diff adds; the files' own text and names stay. }
     function DiffJson(const AIncludeMetadata: Boolean = False;
-      const AIncludeContents: Boolean = False): string;
-    function DiffUnified(const AIncludeMetadata: Boolean = False): string;
+      const AIncludeContents: Boolean = False;
+      const ALineBreak: string = sLineBreak): string;
+    function DiffUnified(const AIncludeMetadata: Boolean = False;
+      const ALineBreak: string = sLineBreak): string;
 
     property Fs: TSandboxVirtualFileSystem read FFs;
     property Baseline: TSandboxVirtualFileSystem read FBaseline;
@@ -228,6 +275,13 @@ const
     'timeout',
     'host-error',
     'child-process-crash'
+  );
+  CHANGE_KIND_NAMES: array[TGocciaSandboxChangeKind] of string = (
+    'create',
+    'mkdir',
+    'modify',
+    'replace',
+    'delete'
   );
 
 function SandboxFailureKindName(
@@ -466,7 +520,7 @@ begin
     Options, Error) then
   begin
     AResult.ErrorOutput := AResult.ErrorOutput +
-      'goccia: ' + Error + sLineBreak;
+      'goccia: ' + Error + #10;
     AResult.ExitCode := 2;
     Exit;
   end;
@@ -474,7 +528,7 @@ begin
   if not Assigned(FRunScriptCallback) then
   begin
     AResult.ErrorOutput := AResult.ErrorOutput +
-      'goccia: nested script execution is not configured' + sLineBreak;
+      'goccia: nested script execution is not configured' + #10;
     AResult.ExitCode := 127;
     Exit;
   end;
@@ -488,7 +542,7 @@ begin
   begin
     if RunResult.ErrorMessage <> '' then
       AResult.ErrorOutput := AResult.ErrorOutput + 'goccia: ' +
-        RunResult.ErrorMessage + sLineBreak;
+        RunResult.ErrorMessage + #10;
     AResult.ExitCode := RunResult.ExitCode;
   end;
 end;
@@ -668,7 +722,8 @@ end;
 
 procedure TGocciaSandboxContext.AppendUnifiedMetadataChange(
   var AResult: string; const APath: string; const ABaselineStat,
-  ACurrentStat: TSandboxFsStat);
+  ACurrentStat: TSandboxFsStat;
+  const ALineBreak: string);
 var
   Changes: string;
 
@@ -678,9 +733,9 @@ var
     if AOldValue = ANewValue then
       Exit;
     Changes := Changes + '-' + AName + ': ' +
-      TimestampMillisecondsText(AOldValue) + sLineBreak;
+      TimestampMillisecondsText(AOldValue) + ALineBreak;
     Changes := Changes + '+' + AName + ': ' +
-      TimestampMillisecondsText(ANewValue) + sLineBreak;
+      TimestampMillisecondsText(ANewValue) + ALineBreak;
   end;
 
 begin
@@ -695,96 +750,129 @@ begin
     ACurrentStat.BirthTime);
   if Changes <> '' then
     AResult := AResult + '@@ sandbox metadata changed ' + APath + ' @@' +
-      sLineBreak + Changes;
+      ALineBreak + Changes;
 end;
 
-{ The lines of ALines, each ended by sLineBreak, as TStrings.Text gives
-  them. }
-function JoinLines(const ALines: TUnicodeStringList): string;
+{ The lines of ALines, each ended by ALineBreak. }
+function JoinLines(const ALines: TUnicodeStringList;
+  const ALineBreak: string): string;
 var
   I: Integer;
 begin
   Result := '';
   for I := 0 to ALines.Count - 1 do
-    Result := Result + ALines[I] + sLineBreak;
+    Result := Result + ALines[I] + ALineBreak;
+end;
+
+function TGocciaSandboxContext.Files: TStringArray;
+var
+  Paths: TStringArray;
+  I, Count: Integer;
+begin
+  Paths := SortedPaths(FFs);
+  Count := 0;
+  for I := 0 to High(Paths) do
+    if FFs.IsFile(Paths[I]) then
+    begin
+      Paths[Count] := Paths[I];
+      Inc(Count);
+    end;
+  SetLength(Paths, Count);
+  Result := Paths;
+end;
+
+procedure TGocciaSandboxContext.StoreFile(const APath: string;
+  const AData: TBytes);
+begin
+  FFs.StoreAllBytes(APath, AData);
+end;
+
+function TGocciaSandboxContext.Changes: TGocciaSandboxChangeArray;
+var
+  CurrentPaths, BaselinePaths: TStringArray;
+  Count, I: Integer;
+  Path: string;
+  CurrentStat, BaselineStat: TSandboxFsStat;
+
+  procedure Add(const AKind: TGocciaSandboxChangeKind;
+    const ANodeKind: TSandboxFsNodeKind; const AOldBytes, ANewBytes: Int64);
+  begin
+    if Count = Length(Result) then
+      SetLength(Result, Count * 2 + PATH_CAPACITY_STEP);
+    Result[Count].Kind := AKind;
+    Result[Count].Path := Path;
+    Result[Count].NodeKind := ANodeKind;
+    Result[Count].OldBytes := AOldBytes;
+    Result[Count].NewBytes := ANewBytes;
+    Inc(Count);
+  end;
+
+begin
+  Result := nil;
+  Count := 0;
+  BaselinePaths := nil;
+  if Assigned(FBaseline) then
+    BaselinePaths := SortedPaths(FBaseline);
+  CurrentPaths := SortedPaths(FFs);
+  for I := 0 to High(CurrentPaths) do
+  begin
+    Path := CurrentPaths[I];
+    if Path = '/' then
+      Continue;
+    CurrentStat := FFs.Stat(Path);
+    if (not Assigned(FBaseline)) or (not FBaseline.Exists(Path)) then
+    begin
+      if CurrentStat.Kind = nkFile then
+        Add(schCreate, nkFile, 0, CurrentStat.Size)
+      else
+        Add(schMakeDirectory, nkDirectory, 0, 0);
+      Continue;
+    end;
+    BaselineStat := FBaseline.Stat(Path);
+    if CurrentStat.Kind <> BaselineStat.Kind then
+      Add(schReplace, CurrentStat.Kind, BaselineStat.Size, CurrentStat.Size)
+    else if (CurrentStat.Kind = nkFile) and
+      not FFs.SnapshotSameBytes(Path, FBaseline, Path) then
+      Add(schModify, nkFile, BaselineStat.Size, CurrentStat.Size);
+  end;
+  for I := 0 to High(BaselinePaths) do
+  begin
+    Path := BaselinePaths[I];
+    if (Path = '/') or FFs.Exists(Path) then
+      Continue;
+    BaselineStat := FBaseline.Stat(Path);
+    Add(schDelete, BaselineStat.Kind, BaselineStat.Size, 0);
+  end;
+  SetLength(Result, Count);
 end;
 
 function TGocciaSandboxContext.DiffJson(
-  const AIncludeMetadata, AIncludeContents: Boolean): string;
+  const AIncludeMetadata, AIncludeContents: Boolean;
+  const ALineBreak: string): string;
 var
   Builder: TUnicodeStringList;
   CurrentPaths: TStringArray;
-  BaselinePaths: TStringArray;
   First: Boolean;
   I: Integer;
-  Path: string;
-  CurrentStat: TSandboxFsStat;
-  BaselineStat: TSandboxFsStat;
-
-  function ContentsField: string;
-  begin
-    if AIncludeContents and (CurrentStat.Kind = nkFile) then
-      Result := ', "contents": "' +
-        EncodeBase64Standard(FFs.SnapshotReadAllBytes(Path)) + '"'
-    else
-      Result := '';
-  end;
-
+  Path, Contents: string;
+  Change: TGocciaSandboxChange;
 begin
   { Not a TStringList: its lines would hold each path in the process code
     page. }
   Builder := TUnicodeStringList.Create;
-  BaselinePaths := nil;
   try
-    if Assigned(FBaseline) then
-      BaselinePaths := SortedPaths(FBaseline);
-    CurrentPaths := SortedPaths(FFs);
-
     Builder.Add('{');
     Builder.Add('  "changes": [');
     First := True;
-
-    for I := 0 to High(CurrentPaths) do
+    for Change in Changes do
     begin
-      Path := CurrentPaths[I];
-      if Path = '/' then
-        Continue;
-      CurrentStat := FFs.Stat(Path);
-      if (not Assigned(FBaseline)) or (not FBaseline.Exists(Path)) then
-      begin
-        if CurrentStat.Kind = nkFile then
-          AppendJsonChange(Builder, First, 'create', Path, 0,
-            CurrentStat.Size, ContentsField)
-        else
-          AppendJsonChange(Builder, First, 'mkdir', Path, 0, 0);
-        Continue;
-      end;
-
-      BaselineStat := FBaseline.Stat(Path);
-      if CurrentStat.Kind <> BaselineStat.Kind then
-      begin
-        AppendJsonChange(Builder, First, 'replace', Path,
-          BaselineStat.Size, CurrentStat.Size, ContentsField);
-        Continue;
-      end;
-
-      if CurrentStat.Kind = nkFile then
-      begin
-        if not FFs.SnapshotSameBytes(Path, FBaseline, Path) then
-          AppendJsonChange(Builder, First, 'modify', Path,
-            BaselineStat.Size, CurrentStat.Size, ContentsField);
-      end;
-    end;
-
-    for I := 0 to High(BaselinePaths) do
-    begin
-      Path := BaselinePaths[I];
-      if (Path <> '/') and (not FFs.Exists(Path)) then
-      begin
-        BaselineStat := FBaseline.Stat(Path);
-        AppendJsonChange(Builder, First, 'delete', Path,
-          BaselineStat.Size, 0);
-      end;
+      Contents := '';
+      if AIncludeContents and (Change.Kind <> schDelete) and
+        (Change.NodeKind = nkFile) then
+        Contents := ', "contents": "' +
+          EncodeBase64Standard(FFs.SnapshotReadAllBytes(Change.Path)) + '"';
+      AppendJsonChange(Builder, First, CHANGE_KIND_NAMES[Change.Kind],
+        Change.Path, Change.OldBytes, Change.NewBytes, Contents);
     end;
 
     Builder.Add('  ]');
@@ -794,20 +882,21 @@ begin
       Builder.Add('  "metadataChanges": [');
       First := True;
       if Assigned(FBaseline) then
+      begin
+        CurrentPaths := SortedPaths(FFs);
         for I := 0 to High(CurrentPaths) do
         begin
           Path := CurrentPaths[I];
           if (Path = '/') or (not FBaseline.Exists(Path)) then
             Continue;
-          CurrentStat := FFs.Stat(Path);
-          BaselineStat := FBaseline.Stat(Path);
-          AppendJsonMetadataChange(Builder, First, Path, BaselineStat,
-            CurrentStat);
+          AppendJsonMetadataChange(Builder, First, Path,
+            FBaseline.Stat(Path), FFs.Stat(Path));
         end;
+      end;
       Builder.Add('  ]');
     end;
     Builder.Add('}');
-    Result := JoinLines(Builder);
+    Result := JoinLines(Builder, ALineBreak);
   finally
     Builder.Free;
   end;
@@ -820,10 +909,10 @@ begin
   Result := (AText = '') or (AText[Length(AText)] = #10);
 end;
 
-{ Each line of AText after AMark, ended by sLineBreak. AShowMissingEnd says so
+{ Each line of AText after AMark, ended by ALineBreak. AShowMissingEnd says so
   where the last line has no line break. }
 function MarkedLines(const AMark, AText: string;
-  const AShowMissingEnd: Boolean): string;
+  const AShowMissingEnd: Boolean; const ALineBreak: string): string;
 var
   Lines: TUnicodeStringList;
   LineStart, LineEnd: Integer;
@@ -841,14 +930,14 @@ begin
     end;
     if AShowMissingEnd and not EndsLine(AText) then
       Lines.Add('\ No newline at end of file');
-    Result := JoinLines(Lines);
+    Result := JoinLines(Lines, ALineBreak);
   finally
     Lines.Free;
   end;
 end;
 
 function TGocciaSandboxContext.DiffUnified(
-  const AIncludeMetadata: Boolean): string;
+  const AIncludeMetadata: Boolean; const ALineBreak: string): string;
 var
   CurrentPaths: TStringArray;
   BaselinePaths: TStringArray;
@@ -877,9 +966,9 @@ begin
        FBaseline.SnapshotSameBytes(Path, FFs, Path) then
       Continue;
     Shown := ToWellFormedUTF16(Path);
-    Result := Result + '--- ' + Shown + sLineBreak;
-    Result := Result + '+++ ' + Shown + sLineBreak;
-    Result := Result + '@@ sandbox file changed @@' + sLineBreak;
+    Result := Result + '--- ' + Shown + ALineBreak;
+    Result := Result + '+++ ' + Shown + ALineBreak;
+    Result := Result + '@@ sandbox file changed @@' + ALineBreak;
     NewText := FFs.SnapshotReadAllText(Path);
     if Assigned(FBaseline) and FBaseline.IsFile(Path) then
     begin
@@ -887,11 +976,11 @@ begin
       { Two texts that differ in their last line break only would look the
         same without the marker diff writes. }
       EndsDiffer := EndsLine(OldText) <> EndsLine(NewText);
-      Result := Result + MarkedLines('-', OldText, EndsDiffer) +
-        MarkedLines('+', NewText, EndsDiffer);
+      Result := Result + MarkedLines('-', OldText, EndsDiffer, ALineBreak) +
+        MarkedLines('+', NewText, EndsDiffer, ALineBreak);
     end
     else
-      Result := Result + MarkedLines('+', NewText, False);
+      Result := Result + MarkedLines('+', NewText, False, ALineBreak);
   end;
 
   for I := 0 to High(BaselinePaths) do
@@ -900,11 +989,12 @@ begin
     if (Path = '/') or (not FBaseline.IsFile(Path)) or FFs.Exists(Path) then
       Continue;
     Shown := ToWellFormedUTF16(Path);
-    Result := Result + '--- ' + Shown + sLineBreak;
-    Result := Result + '+++ ' + Shown + sLineBreak;
-    Result := Result + '@@ sandbox file deleted @@' + sLineBreak;
+    Result := Result + '--- ' + Shown + ALineBreak;
+    Result := Result + '+++ ' + Shown + ALineBreak;
+    Result := Result + '@@ sandbox file deleted @@' + ALineBreak;
     Result := Result +
-      MarkedLines('-', FBaseline.SnapshotReadAllText(Path), False);
+      MarkedLines('-', FBaseline.SnapshotReadAllText(Path), False,
+        ALineBreak);
   end;
 
   if AIncludeMetadata and Assigned(FBaseline) then
@@ -916,7 +1006,7 @@ begin
       CurrentStat := FFs.Stat(Path);
       BaselineStat := FBaseline.Stat(Path);
       AppendUnifiedMetadataChange(Result, ToWellFormedUTF16(Path), BaselineStat,
-        CurrentStat);
+        CurrentStat, ALineBreak);
     end;
 end;
 

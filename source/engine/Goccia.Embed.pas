@@ -36,7 +36,24 @@ type
   TGocciaCleanUp = Goccia.Handles.TGocciaCleanUp;
   TGocciaValueType = Goccia.Handles.TGocciaValueType;
   TGocciaValueStatus = Goccia.Handles.TGocciaValueStatus;
+  TGocciaPromiseState = Goccia.Handles.TGocciaPromiseState;
   EGocciaValueError = Goccia.Handles.EGocciaValueError;
+  { a promise was rejected with AReason, which the engine holds until the event returns }
+  TGocciaRejectionEvent = procedure(const AReason: TGocciaHandle) of object;
+  { raised by an audit sink: it leaves through the call that ran the script, as an exception of a host's function does,
+    where any other exception of a sink ends the run with gaHostAbort }
+  EGocciaHostStop = class(Exception);
+  TGocciaEngine = class;
+  { a module whose exports are the properties of an object of the host's (TGocciaEngine.DefineModule) }
+  TObjectModule = class
+  private
+    FEngine: TGocciaEngine;
+    FIndex: Integer;
+  public
+    constructor Create(AEngine: TGocciaEngine; AIndex: Integer);
+    { a TNativeModuleFactory }
+    function MakeExports(var AList: TValue): Boolean;
+  end;
   { how the entry's completion value is reported: not at all, as String(value) (--print), or as JSON (a CLI's JSON
     report: JSON.stringify's text, with undefined as null and a function or what JSON leaves out as its quoted
     String form), or as handles (Value, Thrown) }
@@ -85,6 +102,9 @@ type
   TGocciaRunResult = record
     Ok: Boolean;
     Aborted: TGocciaAbort;
+    { gaHostAbort at a limit of the sandbox's: the nesting of runScript, a quota that leaves an isolated run nothing, what
+      the shell takes on, or an embedder's own (Goccia.Sandbox's SandboxCeiling) }
+    SandboxLimit: Boolean;
     { the entry was compiled: False for a syntax error, whose message is in ErrorMessage }
     Compiled: Boolean;
     IsModule: Boolean;
@@ -99,12 +119,14 @@ type
     ErrorLine, ErrorColumn: Integer;
     { the stack the error was made with, '' without one }
     ErrorStack: UnicodeString;
-    { a static import that failed to load: the path its resolution tried, for the host's "Resolved to" line }
+    { a static import that failed to load: the path its resolution tried, or the address for a relative import in a
+      virtual module, for the host's "Resolved to" line }
     ErrorResolvedPath: UnicodeString;
     { nanoseconds spent parsing and compiling the entry (lexing included), and running it with its event loop }
     CompileNanoseconds, ExecuteNanoseconds: Int64;
     { Dispatch and native work charged while running this entry and its event loop; with a shared
-      InstructionBudget attached, the job's count so far instead (do not add those up across engines) }
+      InstructionBudget attached, the job's count so far instead (do not add those up across engines), and for an
+      engine that has LimitWithin's allowance, what is charged to that so far }
     HasInstructionCount: Boolean;
     InstructionCount: QWord;
     { ResultForm: the entry's completion value as String(value) or JSON (a module's too: the value of its last
@@ -167,6 +189,13 @@ type
     Refusal: UnicodeString;
   end;
 
+  { the stop requests that reach an entry, a use of Values or a set-up step while it runs (BindStop): Signal is its own,
+    nil when nobody can request one. Under FollowStop, Outer and Handle (the captured one, or nil) pass theirs to it,
+    and what they passed them to before is put back: a request for the one never marks the other }
+  TStopLink = record
+    Signal, Outer, OuterInner, Handle, HandleInner: IRunAbortSignal;
+  end;
+
   { what an entry changes for its time and CloseScope puts back. Returned: it ended without an exception of the host's }
   TEntryScope = record
     Use: TEngineUse;
@@ -188,7 +217,10 @@ type
     Entry: TEntryScope;
     { the audit hook in place when it began (one an entry left between entries), which it puts back }
     AuditHook: TAuditHook;
+    Stop: TStopLink;
   end;
+
+  TGocciaEngineAction = procedure of object;
 
   TGocciaEngine = class
   private
@@ -201,9 +233,16 @@ type
     FTimeoutMs, FMaxInstructions, FMaxMemory: Int64;
     FMeasureInstructions: Boolean;
     FInstructionBudget: IGocciaInstructionBudget;
+    { LimitWithin's }
+    FEndsBy: QWord;
+    FHeapShare: THeapShare;
+    { the engine's set-up fitted in it }
+    FFitsShare: Boolean;
+    FAllowance: IGocciaInstructionBudget;
     FSetupAborted: TGocciaAbort;
     FSetupAbortFile: UnicodeString;
     FNextRunAbort: IRunAbortSignal;
+    FOuterStop: IRunAbortSignal;
     FMaxFrames: Integer;
     FNativeStackReserve: PtrUInt;
     FHostReady: Boolean;
@@ -216,6 +255,9 @@ type
       Memory's count }
     FSetUpCollections: Integer;
     FExposeTimers: Boolean;
+    FVirtualTimers: Boolean;
+    { StartClockAhead's }
+    FClockStart: Int64;
     FBare: Boolean;
     FResultForm: TGocciaResultForm;
     FOnConsole: TGocciaConsoleEvent;
@@ -267,6 +309,7 @@ type
     FDiagnosticPathRoot: UnicodeString;
     FCoverage: Boolean;
     FRandomRoot: IGocciaHostRandom;
+    FDeterministicSeed: Int64;
     FProfileOpcodes, FProfileFunctions: Boolean;
     FJSModuleSources: Boolean;
     { the engine's place on its thread, which counts the entries under way (a host callback such as a module provider
@@ -285,9 +328,9 @@ type
     FSuiteLimits: Boolean;
     FValues: IGocciaValues;
     FTable: TGocciaValues;
-    { the entry a use of a handle opened (OpenValues), and the abort handle bound for it }
+    { the entry a use of a handle opened (OpenValues), and the stop requests bound for it }
     FValuesScope: TEntryScope;
-    FValuesAbort: IRunAbortSignal;
+    FValuesStop: TStopLink;
     { the handle in the entry's result that the host has not got yet }
     FGiven: TGocciaHandle;
     { the entry under way, or the last one, is a step }
@@ -307,6 +350,11 @@ type
     FStepReported: Boolean;
     { an abort may have stopped a timer's callback (RecoverTimers) }
     FTimersStopped: Boolean;
+    FOnUnhandledRejection: TGocciaRejectionEvent;
+    { roots of the engine once FHostValuesRooted: the function of SetModuleLoader, and the objects of DefineModule }
+    FModuleLoader, FModuleObjects: TValue;
+    FHostValuesRooted: Boolean;
+    FObjectModules: array of TObjectModule;
     FWakeSignal: TWakeSignal;
     FWake: IGocciaWakeHandle;
     FProjectRoot: string;
@@ -322,6 +370,14 @@ type
       (EntryKey); False with R's error fields set }
     function LoadEntryArtifact(const FileName: string; var T: PFuncTemplate; var EntryKey: UnicodeString;
       var R: TGocciaRunResult): Boolean;
+    { Goccia.HostAPI's rejection sink }
+    function TellRejection(AReason: TValue): Boolean;
+    procedure RootHostValues;
+    { the value of a handle that a set-up of the host's gives the engine, made current by AUse; raises gvsRefused }
+    function BeginHostValue(out AUse: TEngineUse; const AHandle: TGocciaHandle): TValue;
+    { ModuleFallback for SetModuleLoader }
+    function LoadThroughFunction(const ASpecifier, AImporter: UnicodeString;
+      var AAnswer: TGocciaModuleProviderAnswer): Boolean;
     function NextRandom(Realm: Integer; out D: Double): Boolean;
     function AuditRead(Allow: Boolean; const Subject, Reason: string): Boolean;
     function HostReady(var Err: UnicodeString): Boolean;
@@ -332,6 +388,7 @@ type
     function AuditFromScript(Kind: TAuditKind; Allow: Boolean; const Subject, Reason: UnicodeString): Boolean;
     procedure SetCapabilities(const Value: TGocciaCapabilities);
     procedure SetProjectRoot(const Value: string);
+    procedure SetDeterministicSeed(const Value: Int64);
     procedure SetResolver(Value: TModuleResolver);
     procedure SetFallback(const Value: TModuleFallback);
     procedure SetContentCheck(const Value: TModuleContentCheck);
@@ -357,6 +414,12 @@ type
     procedure BeginUse(out Use: TEngineUse);
     procedure CloseEntry(var S: TEntryScope);
     procedure SetSandboxContext(Value: TGocciaSandboxContext);
+    { the engine's limits set for one entry, use or set-up step, inside what LimitWithin gave it }
+    function ArmLimits(AMeasures: Boolean): Boolean;
+    { whether the engine fitted its share of a memory limit (LimitWithin) as its first step began: the abort is
+      recorded when it did not. From then on the limit refuses what the script allocates, as any engine's does }
+    function SetUpFitsShare: Boolean;
+    function BudgetInForce: IGocciaInstructionBudget;
     procedure DisarmLimits;
     procedure DropCancelled;
     function Busy: Boolean;
@@ -364,6 +427,9 @@ type
     procedure DropFailedWork(Thrown: TValue; const FailText: UnicodeString; HasThrown: Boolean);
     { Goccia.Handles' TValuesOpen and TValuesClose }
     function OpenValues(ARunsScript: Boolean): Boolean;
+    procedure BindStop(var L: TStopLink; const AHandle: IRunAbortSignal);
+    procedure StopSuites;
+    function UnbindStop(var L: TStopLink): Boolean;
     function BeginValues(ARunsScript: Boolean): EGocciaValueError;
     procedure LeaveValues(out ALate: Boolean);
     function CloseValues(ARunsScript, AReturned: Boolean): EGocciaValueError;
@@ -385,6 +451,8 @@ type
     function HostSettings: TGocciaHostSettings;
     procedure SetHeapSnapshots(V: Boolean);
     procedure SetOnModuleWarning(const Value: TGocciaModuleWarningEvent);
+    procedure SetOnUnhandledRejection(const AEvent: TGocciaRejectionEvent);
+    procedure ApplyRejectionSink;
     procedure SetNativeStackReserve(Value: PtrUInt);
     { the one way in for a run, a call and a step: the calling thread's floating-point settings and abort handle, and what
       each kind arms and settles inside, put back however it ends }
@@ -398,6 +466,7 @@ type
     function PendingEntry(const E: TEntry): TGocciaRunResult;
     { the settings an entry applies to the thread's engine, apart from the import settings, which hold already }
     procedure ApplyEntrySettings;
+    function MemoryInForce: Int64;
     procedure ApplyMemoryLimit;
     procedure TakeLateStop;
     procedure TakeMarks;
@@ -441,8 +510,16 @@ type
     { the engine is the one that code using the engine's own routines and raw values (TValue) works on, until a call on
       another engine of the thread. Raises while another engine is inside a call }
     procedure MakeCurrent;
+    { calls AAction with the engine as the current one, as MakeCurrent makes it, inside another engine's call too: that
+      engine gets the thread back as AAction ends, however it ends }
+    procedure Within(const AAction: TGocciaEngineAction);
+    { whether an entry of the engine is under way, on its thread }
+    function Running: Boolean;
+    { whether this engine compiles code that runs often to machine code (JitRunsHere, Goccia.VM) }
+    function UsesJit: Boolean;
     { the sandbox the engine runs in (nil: none), whose files it then reads instead of the host's. Set before the host is
-      prepared; the caller frees it after the engine }
+      prepared; the caller frees it after the engine. TGocciaSandboxHost.Attach sets it for an engine whose scripts may
+      start others }
     property Sandbox: TGocciaSandboxContext read FSandbox write SetSandboxContext;
     { the host's globals and modules (console, timers, URL, goccia:*, ...), installed before the first run: the
       ShadowRealm switch and ConfigJson (the host config as a JSON object of strings, goccia.json's keys) are
@@ -451,8 +528,23 @@ type
     { whether the engine is a clone of a template's image (CreateFrom) }
     property Cloned: Boolean read FCloned;
     { Call on the engine thread before an entry (Run, RunArtifact, Start, StartArtifact, Call or RunPending). The returned
-      handle targets that one entry. }
+      handle targets that one entry. A request of it also stops a use of Values that runs script, and a set-up step that
+      loads modules, before that entry. }
     function CaptureAbortHandle: IGocciaAbortHandle;
+    { for an engine whose entries, uses of Values and set-up steps run inside another engine's: AOuter is the signal of
+      that entry (Goccia.VM RunAbortSignal, nil for none), and a request that stops it stops these too, beside their own
+      handles. Call it between entries }
+    procedure FollowStop(const AOuter: IRunAbortSignal);
+    { for such an engine too: what the outer engine gives it of its own time, instructions and memory, for all that it
+      runs together, its set-up steps included. AEndsBy is a tick of GetTickMilliseconds (0: no end), AAllowance a
+      budget (nil: none) and AHeapShare the engine's part in the outer engine's memory limit (nil: none), which the
+      caller frees after it.
+      The properties below can lower these limits and not raise them. Call it once, before the first set-up step: an
+      engine that has them already refuses others with an EGocciaValueError }
+    procedure LimitWithin(AEndsBy: QWord; const AAllowance: IGocciaInstructionBudget; AHeapShare: THeapShare);
+    { For a host whose use of Values, or set-up step that loads modules, was what it captured AHandle for: a later request
+      of it stops nothing. Without effect while an entry or such a use is under way, and when AHandle is not the one captured last. }
+    procedure DropAbortHandle(const AHandle: IGocciaAbortHandle);
     function Run(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     { Run for a bytecode file (a .gbc entry, Goccia.Artifact): its recorded goal unless SourceKind names one (a
       conflicting one is an error), its profile checked against the settings before anything of it runs, a
@@ -483,6 +575,9 @@ type
       the wait. A deterministic engine does not wait for its timers: its virtual clock moves by TimeoutMs, at most to
       the next timer }
     function RunPending(TimeoutMs: Int64): TGocciaRunResult;
+    { what is left now, as the last entry's result said it then (HasPending, NextDueMs, Waiting): the uses of handles in
+      between, which have no such result, may have added to it. Between two entries only }
+    procedure ReadPending(out AHasPending: Boolean; out ANextDueMs: Int64; out AWaiting: Boolean);
     { ends RunPending's wait from any thread: the wait under way, or the next one when none is. Get it on the engine's
       thread; it may be kept and used after the engine is freed }
     function WakeHandle: IGocciaWakeHandle;
@@ -526,9 +621,22 @@ type
     function ModuleSourcePath(const Path: UnicodeString): UnicodeString;
     { the engine's heap now; call it on the engine's thread }
     function Memory: TGocciaMemoryStats;
+    { Counts ABytes more that the host holds because of the script, such as a line it keeps from OnConsole, against the
+      engine's memory limit, for as long as the engine lives. Past the limit it raises EHeapExternalMemoryLimit. Let that
+      leave OnConsole or a host function: the script gets the RangeError of an allocation that is refused. Call it on
+      the engine's thread, before the memory is taken. }
+    procedure ChargeHostMemory(ABytes: Int64);
     { a deterministic run's stream for a child engine (a sandbox's nested run), forked from realm 0's as a realm's
       is; nil when the run is not deterministic. Call it on the engine's thread. }
     function ForkRandom: IGocciaHostRandom;
+    { how far the script's clocks are ahead of the host's, in nanoseconds: what its timers waited (VirtualTimers) }
+    function ClockAhead: Int64;
+    { for an engine that runs inside a call of another's script, as a sandbox's nested run does: its script's clocks
+      start so far ahead, as the other's are then. Before the first run or PrepareHost }
+    procedure StartClockAhead(Nanoseconds: Int64);
+    { and for that other engine, once the call is over: the time its nested engine's timers waited passed for its
+      script's clocks and timers too }
+    procedure PassTime(Nanoseconds: Int64);
     { a decision of the host's own (a node_modules grant) to AuditSink, at the script's call site, during a run on
       the engine's thread: False when the sink raised, the run then ending (gaHostAbort) }
     function Audit(Kind: TGocciaCapabilityKind; Allow: Boolean; const Subject, Reason: string): Boolean;
@@ -558,6 +666,21 @@ type
       the engine's work runs next (RunPending, or the event loop of a Run). False, with nothing kept, when no import
       waits any more or the module was answered already. }
     function SupplyModule(const Specifier: UnicodeString; const Answer: TGocciaModuleProviderAnswer): Boolean;
+    { ---- with values of the engine: each raises EGocciaValueError, and gvsRefused says why the engine cannot ---- }
+    { The module ASpecifier, whose exports are the own enumerable properties that the object AExports has when it is
+      first imported. The name follows DefineNativeModule's rules }
+    procedure DefineModule(const ASpecifier: UnicodeString; const AExports: TGocciaHandle);
+    { Sets ModuleFallback to the function ALoader, called with the specifier and the importer. It answers with the
+      module's source text, a bytecode file's bytes, undefined when there is no such module, or a promise of one of
+      them, which the imports wait for. An unset handle takes it away }
+    procedure SetModuleLoader(const ALoader: TGocciaHandle);
+    { The function AHandler answers the script's fetch() in place of the network and of FetchTransport
+      (Goccia.FetchHandler, docs/embedding.md): set it before the first run. An unset handle takes it away }
+    procedure SetFetchFunction(const AHandler: TGocciaHandle);
+    { Whether Capabilities let a fetch handler that opens connections itself send AMethod to AURL, before it looks the
+      name up (AAddress ''), and to the address AAddress that the name resolved to (Goccia.FetchDevice.Protocol
+      FetchDeviceDestinationAllowed). Without an address, True is about the name alone }
+    function NetAllows(const AURL, AMethod, AAddress: string): Boolean;
     { Asks for every module that comes later again, instead: the waiting imports try again, once the script gives way,
       and ask their providers and ModuleFallback, which answer with what has come. Call it on the engine's thread, such
       as from a work source's Pump. Between two runs, they go on in the next, as a part of it. }
@@ -583,6 +706,13 @@ type
     { setTimeout and the other timer globals, and goccia:timers (True by default); without them the timer queue
       still serves the host's own users (AbortSignal.timeout) }
     property ExposeTimers: Boolean read FExposeTimers write FExposeTimers;
+    { a run lives in the time of its timers, for a script whose waiting is to look like waiting (ADR 0426, GocciaRunner's
+      --virtual-timers): Date, Temporal.Now and performance.now() go on by what a timer waited, although no real time
+      passed, and an interval that nothing clears keeps the run going, up to the timer limit. False by default: the
+      clocks do not follow the timers, and a run ends once only intervals are left. What a sandbox's nested run with it
+      waited passes for its caller's clocks and timers, also without it on the caller. Needs ExposeTimers for the
+      script's own timers. Set it before a run }
+    property VirtualTimers: Boolean read FVirtualTimers write FVirtualTimers;
     { GocciaScriptLoaderBare's engine, the core without a runtime: the global object of Goccia.HostAPI's bare host
       (print, Goccia, no console or web APIs) and no module content provider, so an import of a file it may read
       (ProjectRoot, Capabilities) fails with ERR_MODULE_LOADING_UNSUPPORTED }
@@ -615,8 +745,12 @@ type
       the engine's thread }
     property OnModuleWarning: TGocciaModuleWarningEvent read FOnModuleWarning write SetOnModuleWarning;
     { GocciaScript's deterministic profile (--deterministic): the epoch and monotonic clocks at 0, the time zone
-      UTC, Math.random a seeded stream; set before the first run or PrepareHost }
+      UTC, the default locale en-US, Math.random a seeded stream; set before the first run or PrepareHost }
     property Deterministic: Boolean read FDeterministic write FDeterministic;
+    { the seed of a deterministic engine's Math.random (--deterministic=<seed>): 0, the default, to
+      TGocciaHostEnvironment.MaximumDeterministicSeed; any other raises EArgumentOutOfRangeException. Set before the
+      first run or PrepareHost. An engine template serves every seed: it is no part of its settings }
+    property DeterministicSeed: Int64 read FDeterministicSeed write SetDeterministicSeed;
     { a deterministic engine's Math.random stream for realm 0 (a parent's ForkRandom), instead of the profile's
       seed }
     property RandomRoot: IGocciaHostRandom read FRandomRoot write FRandomRoot;
@@ -625,9 +759,14 @@ type
       host-environment.md); its time zone is read once, then. Not with Deterministic }
     property HostEnvironment: UnicodeString read FHostEnvironment write FHostEnvironment;
     { the capability decisions of the run (GocciaScript's capability audit, docs/capability-audit.md): the Function
-      constructor's, a ShadowRealm's, an eval's, and what the host reports through Audit, each at the script's call
-      site. A sink that raises ends the run past every handler (gaHostAbort). Set before Run }
+      constructor's, a ShadowRealm's, and what the host reports through Audit, each at the script's call
+      site. A sink that raises ends the run past every handler (gaHostAbort); an EGocciaHostStop comes out of Run.
+      Set before Run }
     property AuditSink: TGocciaCapabilityAuditSink read FAuditSink write FAuditSink;
+    { told of each promise rejected with no handler that has none once the ready promise callbacks have run and no
+      unhandledrejection listener of the script's has cancelled its event. The rejection is the host's from then on, so
+      FailOnUnhandledRejection does not see it. An exception it raises ends the run as one of a host's function does }
+    property OnUnhandledRejection: TGocciaRejectionEvent read FOnUnhandledRejection write SetOnUnhandledRejection;
     { the engine's own audit sink could not take an event, which ended the operation with HostAbort (Aborted =
       gaHostAbort) before anything else ended it: reset when Run (and RunArtifact) starts, set by Run, which keeps it
       only for a run it returns as gaHostAbort, and by the test and benchmark suites (RunTests, RunBenchmarks) that run
@@ -660,8 +799,8 @@ type
       phase import of a source text module gives one }
     property JSModuleSources: Boolean read FJSModuleSources write FJSModuleSources;
     { the read capability's module-graph exemption (ADR 0122): a literal import inside this directory (canonical) needs
-      no read grant. '' until the host sets it: no exemption, so only a read grant lets a script import a file (ADR
-      0348). DiscoverProjectRoot finds the directory the command-line programs set. A sandbox's files are its own, and
+      no read grant. '' until the host sets it: only a read grant, or a package the resolver's NodeModulesGrant lets it
+      find, lets a script import a file then (ADR 0348). DiscoverProjectRoot finds the directory the command-line programs set. A sandbox's files are its own, and
       judged by neither }
     property ProjectRoot: string read FProjectRoot write SetProjectRoot;
     { what the host loads for a config between these (its manifests and globals modules) is read under the run's
@@ -683,7 +822,7 @@ type
     property FailOnUnhandledRejection: Boolean read FFailOnUnhandledRejection write FFailOnUnhandledRejection;
     { 0 for none }
     property TimeoutMs: Int64 read FTimeoutMs write FTimeoutMs;
-    { the limit that stopped the last set-up step (gaNone: none): InjectModuleGlobals, InjectDataGlobals,
+    { the limit or stop request that ended the last set-up step (gaNone: none): InjectModuleGlobals, InjectDataGlobals,
       InjectInlineGlobal, DefineModuleManifestVirtualModules, DefineManifestVirtualModules, DefineConfigVirtualModules
       or DefineInlineVirtualModule, which the host reports as it reports a run's; SetupAbortFile is the file the step
       read or evaluated then (a config's manifest rather than the config), '' for a --global value or a --module
@@ -742,16 +881,17 @@ function RecommendedProfile: TLangProfile;
 function DefaultHostSettings: TGocciaHostSettings;
 function SameHostSettings(const A, B: TGocciaHostSettings): Boolean;
 { the project of an entry as the command-line programs name it (ProjectRoot): the nearest goccia config's directory
-  above it, else its own directory, canonical }
+  above it, else its own directory, canonical. A directory with an embedded NUL or an unpaired surrogate in its path
+  holds no file (ADR 0372): its ancestors' configs count, and with none the answer is '' (no project) }
 function DiscoverProjectRoot(const EntryFileName: string): string;
 
 implementation
 
 uses
-  Math, Goccia.FileUtils, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
-  Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
-  Goccia.HeapSnapshot, Goccia.Thrown, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
-  Goccia.ThreadState;
+  Math, Goccia.Typed, Goccia.FileUtils, Goccia.ConsoleStreams, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
+  Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.FetchDevice.Protocol, Goccia.FetchHandler, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
+  Goccia.HeapSnapshot, Goccia.Thrown, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.Error.Messages, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
+  Goccia.NativeLimits, Goccia.NumberBits, Goccia.ThreadState;
 
 var
   { the Math.random seeds InstallHost made in this process (FreshRandomSeed's count), shared by every engine thread }
@@ -833,8 +973,9 @@ begin
   R.ErrorSuggestion := D.Suggestion;
 end;
 
-{ the report forms of the value at the top of the root stack; False with an exception pending when a conversion threw }
-function ResultText(Form: TGocciaResultForm; var Text: UnicodeString): Boolean;
+{ the report forms of the value at the top of the root stack; False with an exception pending when a conversion threw.
+  Memory: the engine's limit, which a copy for another engine has in characters }
+function ResultText(Form: TGocciaResultForm; Memory: Int64; var Text: UnicodeString): Boolean;
 var V, S: TValue;
 begin
   V := RootAt(TempTop - 1);
@@ -846,7 +987,7 @@ begin
     Exit;
   end;
   { a sandbox child's value, for the calling engine to decode }
-  if Form = grfSandbox then Exit(EncodeSandboxValue(V, Text));
+  if Form = grfSandbox then Exit(EncodeSandboxValue(V, Memory, Text));
   { the REPL's display of an input's value }
   if Form in [grfREPL, grfREPLColor] then Exit(ReplFormat(V, Form = grfREPLColor, Text));
   { JSON }
@@ -1112,7 +1253,7 @@ begin
   if IsNumber(R) then
   begin
     D := NumOf(R);
-    if IsNan(D) or IsInfinite(D) or (Frac(D) <> 0) or (Abs(D) > 9007199254740991.0) then
+    if IsNan(D) or IsInfinite(D) or not IsWhole(D) or (Abs(D) > 9007199254740991.0) then
       Exit(ThrowError('RangeError', 'Host environment export "' + Name +
         '" must return a safe integer Number or Int64-range BigInt'));
     Ns := Trunc(D);
@@ -1130,6 +1271,254 @@ begin
     Result := HostReady(Err) and Goccia.HostAPI.DefineNativeModule(Specifier, Factory, Err);
   finally
     FState.EndUse(Use);
+  end;
+end;
+
+{ ---- what a host sets up with values of the engine ---- }
+
+constructor TObjectModule.Create(AEngine: TGocciaEngine; AIndex: Integer);
+begin
+  inherited Create;
+  FEngine := AEngine;
+  FIndex := AIndex;
+end;
+
+function TObjectModule.MakeExports(var AList: TValue): Boolean;
+var Entries, Names, Pair: TValue; I, N: Integer;
+begin
+  Result := EnumerableOwn(ObjOf(FEngine.FModuleObjects)^.Elements^.Data[FIndex], ENUMERATE_ENTRIES, Entries);
+  if not Result then Exit;
+  PushRoot(Entries);
+  N := ArrayLen(ObjOf(Entries));
+  Names := MkPtr(NewArray(0, N * 2));
+  for I := 0 to N - 1 do
+  begin
+    Pair := ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I];
+    ArrayPush(ObjOf(Names), ObjOf(Pair)^.Elements^.Data[0]);
+    ArrayPush(ObjOf(Names), ObjOf(Pair)^.Elements^.Data[1]);
+  end;
+  AList := Names;
+  PopRoots(1);
+end;
+
+procedure TGocciaEngine.RootHostValues;
+begin
+  if FHostValuesRooted then Exit;
+  FModuleLoader := VUndefined;
+  FModuleObjects := VUndefined;
+  AddRoot(@FModuleLoader);
+  AddRoot(@FModuleObjects);
+  FHostValuesRooted := True;
+end;
+
+function TGocciaEngine.BeginHostValue(out AUse: TEngineUse; const AHandle: TGocciaHandle): TValue;
+begin
+  { the engine's host is there once its handles are }
+  GetValues;
+  BeginUse(AUse);
+  try
+    RootHostValues;
+    if AHandle.IsSet then Result := FTable.ToRaw(AHandle) else Result := VUndefined;
+  except
+    FState.EndUse(AUse);
+    raise;
+  end;
+end;
+
+procedure TGocciaEngine.DefineModule(const ASpecifier: UnicodeString; const AExports: TGocciaHandle);
+var Use: TEngineUse; V: TValue; N: Integer; Err: UnicodeString;
+begin
+  V := BeginHostValue(Use, AExports);
+  try
+    if not IsObject(V) then raise ValueError(gvsRefused, 'A module''s exports are the properties of an object');
+    if not IsObject(FModuleObjects) then
+    begin
+      PushRoot(V);
+      FModuleObjects := MkPtr(NewArray(0, 4));
+      V := RootAt(TempTop - 1);
+      PopRoots(1);
+    end;
+    N := Length(FObjectModules);
+    SetLength(FObjectModules, N + 1);
+    FObjectModules[N] := TObjectModule.Create(Self, N);
+    ArrayPush(ObjOf(FModuleObjects), V);
+    Err := '';
+    if Goccia.HostAPI.DefineNativeModule(ASpecifier, FObjectModules[N].MakeExports, Err) then Exit;
+    ArraySetLength(ObjOf(FModuleObjects), N);
+    FreeAndNil(FObjectModules[N]);
+    SetLength(FObjectModules, N);
+    raise ValueError(gvsRefused, Err);
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+{ V as a loader's answer, a promise not among them; False with a TypeError pending }
+function ReadModuleAnswer(V: TValue; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+var P: PByte; N: Int64;
+begin
+  Result := True;
+  AAnswer := Default(TGocciaModuleProviderAnswer);
+  if V = VUndefined then AAnswer.Kind := mpaUnknown
+  else if IsString(V) then
+  begin
+    AAnswer.Kind := mpaSource;
+    AAnswer.Source := StrToUnicode(StrOf(V));
+  end
+  else if IsObject(V) and (ReadBytesOf(V, P, N) = brRead) then
+  begin
+    AAnswer.Kind := mpaBytecode;
+    SetLength(AAnswer.Bytecode, N);
+    if N > 0 then Move(P^, AAnswer.Bytecode[0], N);
+  end
+  else
+    Result := ThrowTypeError('A module loader answers with source text, bytes, undefined or a promise of one of them');
+end;
+
+{ the thrown value in the root AThrown as the reason that a module cannot be had }
+procedure FailModuleAnswer(AThrown: Integer; var AAnswer: TGocciaModuleProviderAnswer);
+var Thrown: TThrownError;
+begin
+  AAnswer := Default(TGocciaModuleProviderAnswer);
+  AAnswer.Kind := mpaFailed;
+  Thrown := Default(TThrownError);
+  AAnswer.ErrorMessage := ThrownText(RootAt(AThrown));
+  Goccia.Thrown.DescribeThrown(RootAt(AThrown), Thrown);
+  if Thrown.IsError then
+  begin
+    AAnswer.ErrorName := Thrown.Name;
+    AAnswer.ErrorMessage := Thrown.Text;
+  end;
+end;
+
+{ what the loader's promise for the module SelfData came to }
+function ModuleArrived(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
+var Answer: TGocciaModuleProviderAnswer; Name: UnicodeString;
+begin
+  ARes := VUndefined;
+  Name := StrToUnicode(StrOf(SelfData));
+  if not ReadModuleAnswer(AArgs[1], Answer) then
+  begin
+    if AbortKind <> 0 then Exit(False);
+    PushRoot(Pending);
+    Pending := VUndefined;
+    FailModuleAnswer(TempTop - 1, Answer);
+    PopRoots(1);
+  end;
+  Goccia.HostAPI.SupplyModule(Name, Answer);
+  Result := True;
+end;
+
+function ModuleRefused(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
+var Answer: TGocciaModuleProviderAnswer; Name: UnicodeString;
+begin
+  ARes := VUndefined;
+  Name := StrToUnicode(StrOf(SelfData));
+  PushRoot(AArgs[1]);
+  FailModuleAnswer(TempTop - 1, Answer);
+  PopRoots(1);
+  Goccia.HostAPI.SupplyModule(Name, Answer);
+  Result := True;
+end;
+
+function TGocciaEngine.LoadThroughFunction(const ASpecifier, AImporter: UnicodeString;
+  var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+var Args: array[0..1] of TValue; V: TValue; Base: Integer;
+begin
+  Base := TempTop;
+  try
+    PushRoot(StrFromUnicode(ASpecifier));
+    Args[1] := StrFromUnicode(AImporter);
+    Args[0] := RootAt(Base);
+    if not CallValue(FModuleLoader, VUndefined, @Args[0], 2, V) then Exit(False);
+    if not IsPromiseValue(V) then Exit(ReadModuleAnswer(V, AAnswer));
+    PushRoot(V);
+    case PromiseStatus(RootAt(Base + 1), V) of
+      1: Exit(ReadModuleAnswer(V, AAnswer));
+      2:
+        begin
+          MarkRejectionHandled(RootAt(Base + 1));
+          PromiseStatus(RootAt(Base + 1), V);
+          Pending := V;
+          Exit(False);
+        end;
+    end;
+    PushRoot(NewDataNative(ModuleArrived, 1, RootAt(Base)));
+    PushRoot(NewDataNative(ModuleRefused, 1, RootAt(Base)));
+    PushRoot(NewPendingPromise);
+    PromiseThenNative(RootAt(Base + 1), RootAt(Base + 2), RootAt(Base + 3), RootAt(Base + 4));
+    AAnswer.Kind := mpaLater;
+    Result := True;
+  finally
+    PopRoots(TempTop - Base);
+  end;
+end;
+
+procedure TGocciaEngine.SetModuleLoader(const ALoader: TGocciaHandle);
+var Use: TEngineUse; V: TValue;
+begin
+  V := BeginHostValue(Use, ALoader);
+  try
+    if (V <> VUndefined) and not IsCallable(V) then raise ValueError(gvsRefused, 'A module loader is a function');
+    FModuleLoader := V;
+    if V = VUndefined then ModuleFallback := nil else ModuleFallback := LoadThroughFunction;
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+procedure TGocciaEngine.SetFetchFunction(const AHandler: TGocciaHandle);
+var Use: TEngineUse; V: TValue;
+begin
+  V := BeginHostValue(Use, AHandler);
+  try
+    if (V <> VUndefined) and not IsCallable(V) then raise ValueError(gvsRefused, 'A fetch handler is a function');
+    SetHostFetchFunction(V);
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+function TGocciaEngine.NetAllows(const AURL, AMethod, AAddress: string): Boolean;
+var Use: TEngineUse;
+begin
+  GetValues;
+  BeginUse(Use);
+  try
+    try
+      Result := FetchDeviceDestinationAllowed(FCapabilities, AURL, AMethod, AAddress);
+    except
+      { a limit of the call that this one is inside of }
+      on ENativeWorkStopped do raise FTable.ScriptError;
+    end;
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+{ the host's part of the end of a microtask checkpoint (Goccia.HostAPI Checkpoint) }
+function TGocciaEngine.TellRejection(AReason: TValue): Boolean;
+var Code: THostCode;
+begin
+  Result := False;
+  PushRoot(AReason);
+  { its handles, which keep the event's reason }
+  GetValues;
+  FTable.BeginHostCode(Code);
+  try
+    try
+      FOnUnhandledRejection(FTable.FromRaw(RootAt(TempTop - 1)));
+      Result := True;
+    except
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then raise;
+        CarryHostException;
+      end;
+    end;
+  finally
+    FTable.EndHostCode(Code);
+    PopRoots(1);
   end;
 end;
 
@@ -1156,7 +1545,7 @@ begin
   if FDeterministic then
     Exit(ThrowTypeError('A host environment module cannot be combined with the deterministic profile'));
   Result := False;
-  if not EvaluateModuleNamespace(UnicodeString(ExpandFileName(UTF8Encode(FHostEnvironment))), NS) then Exit;
+  if not EvaluateModuleNamespace(ExpandHostFileName(FHostEnvironment), NS) then Exit;
   PushRoot(NS);
   try
     for I := 0 to 3 do
@@ -1220,6 +1609,13 @@ end;
 
 procedure TGocciaEngine.ReportSharedCount(var R: TGocciaRunResult);
 begin
+  if FAllowance <> nil then
+  begin
+    { what the engine and those inside it used, its set-up steps included }
+    R.HasInstructionCount := True;
+    R.InstructionCount := LimitCountOf(FAllowance);
+    Exit;
+  end;
   if FInstructionBudget = nil then Exit;
   R.HasInstructionCount := True;
   R.InstructionCount := FInstructionBudget.Count;
@@ -1363,6 +1759,23 @@ begin
   end;
 end;
 
+procedure TGocciaEngine.ChargeHostMemory(ABytes: Int64);
+var Use: TEngineUse; Refused: EHeapExternalMemoryLimit;
+begin
+  if ABytes <= 0 then Exit;
+  Refused := nil;
+  BeginUse(Use);
+  try
+    { between entries the ceiling may be an earlier MaxMemory's, or none yet }
+    if FState.Entries = 0 then ApplyMemoryLimit;
+    { made here, where the refusal is this engine's: another one may be current again after EndUse }
+    if not HeapKeepForHost(ABytes) then Refused := EHeapExternalMemoryLimit.CreateRefused(SErrorMemoryLimitExceeded);
+  finally
+    FState.EndUse(Use);
+  end;
+  if Refused <> nil then raise Refused;
+end;
+
 function TGocciaEngine.Memory: TGocciaMemoryStats;
 var Use: TEngineUse;
 begin
@@ -1371,7 +1784,7 @@ begin
     Result.LiveBytes := HeapUsedBytes;
     Result.PeakLiveBytes := HeapPeakBytes;
     Result.AllocatedBytes := HeapAllocatedBytes;
-    if FMaxMemory > 0 then Result.LimitBytes := FMaxMemory else Result.LimitBytes := DefaultHeapCeiling;
+    Result.LimitBytes := HeapLimitWithin(MemoryInForce);
     Result.Collections := GCMinorCount + GCMajorCount - FSetUpCollections;
   finally
     FState.EndUse(Use);
@@ -1392,7 +1805,7 @@ begin
     { a static import's declaration while its module links, else the running script's call site; the entry's file
       reads as the host named it }
     Found := AuditSiteOverride(Src, Line, Col) or ImportSiteNow(Src, Line, Col) or CallSiteNow(Src, Line, Col);
-    if Found and (Src = ExpandFileName(FRunFile)) then Src := FRunFile;
+    if Found and (Src = ExpandHostFileName(FRunFile)) then Src := FRunFile;
     if Found then
     begin
       Event.Source.FilePath := Src;
@@ -1409,6 +1822,11 @@ begin
         if IsEngineFault(E) then raise;
         { the first cause that ended the run stays its cause: a late audit while a stop's work is discarded does not
           turn the stop into an audit failure }
+        if (E is EGocciaHostStop) and (LimitAbortKind = 0) then
+        begin
+          CarryHostException;
+          Exit(False);
+        end;
         if LimitAbortKind = 0 then FAuditDeliveryFailed := True;
         Exit(HostAbort('capability audit delivery failed: ' + E.Message));
       end;
@@ -1510,6 +1928,24 @@ begin
   end;
 end;
 
+procedure TGocciaEngine.ApplyRejectionSink;
+begin
+  if Assigned(FOnUnhandledRejection) then SetRejectionSink(TellRejection) else SetRejectionSink(nil);
+end;
+
+{ also for a run under way, whose own callback may take itself away }
+procedure TGocciaEngine.SetOnUnhandledRejection(const AEvent: TGocciaRejectionEvent);
+var Use: TEngineUse;
+begin
+  BeginUse(Use);
+  try
+    FOnUnhandledRejection := AEvent;
+    ApplyRejectionSink;
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
 procedure TGocciaEngine.SetNativeStackReserve(Value: PtrUInt);
 var Use: TEngineUse;
 begin
@@ -1537,7 +1973,10 @@ begin
   AuditHook := nil;
   HostRandom := nil;
   HostClock := nil;
+  ClockAheadNs := 0;
+  ClocksFollowTimers := False;
   TimeZoneOverride := '';
+  LocaleOverride := '';
   { a clock the script mocked (fake timers, a set system time) is not the thread's next engine's }
   SetClockOverride(NaN, NaN);
   LimitsDisarm;
@@ -1563,7 +2002,7 @@ begin
 end;
 
 destructor TGocciaEngine.Destroy;
-var Use: TEngineUse; State: TEngineState;
+var Use: TEngineUse; State: TEngineState; I: Integer;
 begin
   {$IFDEF GOCCIA_FAULT_INJECTION}
   InjectFaultAt('engine-free');
@@ -1586,6 +2025,7 @@ begin
     finally
       FValues := nil;
       FTable := nil;
+      for I := 0 to High(FObjectModules) do FObjectModules[I].Free;
       { the reserve is this engine's: what else the thread runs, such as a parser, has the stack to itself again }
       if FNativeStackReserve <> 0 then Goccia.VM.SetNativeStackReserve(0);
       if FSandbox <> nil then InstallSandbox(nil);
@@ -1608,6 +2048,22 @@ begin
     raise ValueError(gvsRefused, 'The engine cannot be made current inside a call of another engine');
 end;
 
+procedure TGocciaEngine.Within(const AAction: TGocciaEngineAction);
+var Use: TEngineUse;
+begin
+  BeginUse(Use);
+  try
+    AAction;
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+function TGocciaEngine.Running: Boolean;
+begin
+  Result := FState.Entries > 0;
+end;
+
 procedure TGocciaEngine.SetSandboxContext(Value: TGocciaSandboxContext);
 var Use: TEngineUse;
 begin
@@ -1627,7 +2083,7 @@ end;
 function EntryKeyOf(const FileName: string): UnicodeString;
 begin
   if SandboxActive then Result := UnicodeString(FileName)
-  else Result := UnicodeString(ExpandFileName(FileName));
+  else Result := UnicodeString(ExpandHostFileName(FileName));
 end;
 
 function DiscoverProjectRoot(const EntryFileName: string): string;
@@ -1635,19 +2091,29 @@ const
   NAMES: array[0..2] of string = ('goccia.json', 'goccia.json5', 'goccia.toml');
 var EntryDirectory, Directory, Parent: string; I: Integer;
 begin
-  EntryDirectory := ExcludeTrailingPathDelimiter(ExtractFilePath(ExpandFileName(EntryFileName)));
+  EntryDirectory := ExcludeTrailingHostPathDelimiter(ExtractFilePath(ExpandHostFileName(EntryFileName)));
   if EntryDirectory = '' then EntryDirectory := HostCurrentDirectory;
   Directory := EntryDirectory;
   while Directory <> '' do
   begin
     for I := Low(NAMES) to High(NAMES) do
-      if FileExists(IncludeTrailingPathDelimiter(Directory) + NAMES[I]) then
+      if HostFileExists(IncludeTrailingPathDelimiter(Directory) + NAMES[I]) then
         Exit(CanonicalCapabilityPath(Directory));
     Parent := ExtractFileDir(Directory);
     if (Parent = '') or (Parent = Directory) then Break;
     Directory := Parent;
   end;
-  Result := CanonicalCapabilityPath(EntryDirectory);
+  { CanonicalCapabilityPath answers a NUL with the directory named before it, which the entry does not name }
+  if HostPathIsMalformed(EntryDirectory) then Result := ''
+  else Result := CanonicalCapabilityPath(EntryDirectory);
+end;
+
+procedure TGocciaEngine.SetDeterministicSeed(const Value: Int64);
+begin
+  if (Value < 0) or (Value > TGocciaHostEnvironment.MaximumDeterministicSeed) then
+    raise EArgumentOutOfRangeException.CreateFmt('DeterministicSeed is %d, not a whole number from 0 to %d',
+      [Value, TGocciaHostEnvironment.MaximumDeterministicSeed]);
+  FDeterministicSeed := Value;
 end;
 
 function TGocciaEngine.ForkRandom: IGocciaHostRandom;
@@ -1658,6 +2124,35 @@ begin
     if Length(FRandoms) = 0 then Exit(nil);
     Inc(FRandomForks);
     Result := FRandoms[0].Fork(FRandomForks);
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+function TGocciaEngine.ClockAhead: Int64;
+var Use: TEngineUse;
+begin
+  BeginUse(Use);
+  try
+    Result := ClockAheadNs;
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+procedure TGocciaEngine.StartClockAhead(Nanoseconds: Int64);
+begin
+  FClockStart := Nanoseconds;
+end;
+
+procedure TGocciaEngine.PassTime(Nanoseconds: Int64);
+var Use: TEngineUse;
+begin
+  if Nanoseconds <= 0 then Exit;
+  BeginUse(Use);
+  try
+    ClockAheadNs := AheadOf(Nanoseconds);
+    TimersPassed(Nanoseconds / 1000000);
   finally
     FState.EndUse(Use);
   end;
@@ -1692,13 +2187,15 @@ end;
   the inspect depth and the stack path root; the clocks too unless they are in place (a clone's image has them) }
 procedure TGocciaEngine.ApplyEngineSettings(Clocks: Boolean);
 begin
+  ClockAheadNs := FClockStart;
+  if FClockStart <> 0 then TimeOriginInit;
   if FDeterministic then
   begin
     { before the host's globals: performance.timeOrigin is the clock when they install }
     if Clocks then UseDeterministicClocks;
     SetLength(FRandoms, 1);
     if FRandomRoot <> nil then FRandoms[0] := FRandomRoot
-    else FRandoms[0] := TGocciaSeededHostRandom.Create(TGocciaHostEnvironment.DeterministicSeed);
+    else FRandoms[0] := TGocciaSeededHostRandom.Create(UInt64(FDeterministicSeed));
     FRandomForks := 0;
     HostRandom := NextRandom;
   end
@@ -1740,10 +2237,15 @@ begin
   if not SameHostSettings(HostSettings, FTemplate.Settings) then
   begin
     { a setting the template fixes changed after NewEngine: the engine is built with the engine's own instead. A
-      deterministic template's clocks go with its engine (EngineInit) and its time zone here, as its host's teardown
-      takes them (HostEngineDone); the engine's own settings set them again when they ask for them. The rest of that
-      teardown would take what the caller has set up since NewEngine (its modules, providers and hooks), so it stays }
-    if FTemplate.Settings.Deterministic then TimeZoneOverride := '';
+      deterministic template's clocks go with its engine (EngineInit) and its time zone and locale here, as its host's
+      teardown takes them (HostEngineDone); the engine's own settings set them again when they ask for them. The rest
+      of that teardown would take what the caller has set up since NewEngine (its modules, providers and hooks), so it
+      stays }
+    if FTemplate.Settings.Deterministic then
+    begin
+      TimeZoneOverride := '';
+      LocaleOverride := '';
+    end;
     EngineDone;
     EngineInit;
     if FNativeStackReserve <> 0 then NativeStackReserve := FNativeStackReserve;
@@ -1907,8 +2409,7 @@ begin
     Result := False;
     BeginSetUp(S, False, False);
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      Result := Goccia.HostAPI.InjectDataGlobals(Text, Ext, Path, Err);
+      Result := (not S.Limited or ArmLimits(False)) and Goccia.HostAPI.InjectDataGlobals(Text, Ext, Path, Err);
       S.Entry.Returned := True;
     finally
       EndSetUp(S, Path, Result, Err);
@@ -1928,8 +2429,7 @@ begin
     Result := False;
     BeginSetUp(S, False, False);
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      Result := Goccia.HostAPI.InjectInlineGlobal(Name, ValueText, Err);
+      Result := (not S.Limited or ArmLimits(False)) and Goccia.HostAPI.InjectInlineGlobal(Name, ValueText, Err);
       S.Entry.Returned := True;
     finally
       EndSetUp(S, '', Result, Err);
@@ -1961,8 +2461,9 @@ begin
     Result := False;
     BeginSetUp(S, True, False);
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      if Held then
+      if S.Limited and not ArmLimits(False) then
+        Result := False
+      else if Held then
         Result := Goccia.HostAPI.DefineConfigVirtualModulesFromBytes(ConfigPath, Bytes, Err)
       else
         Result := Goccia.HostAPI.DefineConfigVirtualModules(ConfigPath, Err);
@@ -1985,8 +2486,7 @@ begin
     Result := False;
     BeginSetUp(S, False, False);
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      Result := Goccia.HostAPI.DefineManifestVirtualModules(ManifestPath, Err);
+      Result := (not S.Limited or ArmLimits(False)) and Goccia.HostAPI.DefineManifestVirtualModules(ManifestPath, Err);
       S.Entry.Returned := True;
     finally
       EndSetUp(S, ManifestPath, Result, Err);
@@ -2006,8 +2506,7 @@ begin
     Result := False;
     BeginSetUp(S, False, False);
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      Result := Goccia.HostAPI.DefineInlineVirtualModule(Definition, Base, Err);
+      Result := (not S.Limited or ArmLimits(False)) and Goccia.HostAPI.DefineInlineVirtualModule(Definition, Base, Err);
       S.Entry.Returned := True;
     finally
       EndSetUp(S, '', Result, Err);
@@ -2098,6 +2597,10 @@ begin
   end;
   { what its code calls enters nothing beside it }
   OpenScope(S.Entry);
+  { a captured handle stops a load of modules, which can wait for a request, and stays for the entry it was captured for,
+    as with a use of Values }
+  if Loads then BindStop(S.Stop, FNextRunAbort)
+  else if S.Limited then BindStop(S.Stop, nil);
   { the suites' discard keeps the marks their entry took }
   if not S.Limited then Exit;
   TakeMarks;
@@ -2160,7 +2663,7 @@ begin
       Spent := TakeAbortedSetUpFile;
       if Spent = '' then Spent := Path;
       { by its full path, as a module's error names it (a report shows it relative under --hide-paths) }
-      if Spent <> '' then FSetupAbortFile := UnicodeString(ExpandFileName(UTF8Encode(Spent)));
+      if Spent <> '' then FSetupAbortFile := UnicodeString(ExpandHostFileName(Spent));
     end;
   end;
   { the work a step that a limit stopped left goes with it, as does that of a host exception or of a globals module
@@ -2179,7 +2682,10 @@ begin
       begin
         AuditHook := S.AuditHook;
         DisarmLimits;
-      end;
+        { a request that came after the last look is still the outer entry's, and stops what comes next }
+        UnbindStop(S.Stop);
+      end
+      else if UnbindStop(S.Stop) then StopSuites;
       CloseScope(S.Entry);
     end;
   end;
@@ -2206,8 +2712,7 @@ begin
     BeginSetUp(S, True, True);
     { armed inside: a system without room for another thread refuses the deadline its timer }
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      Result := Goccia.HostAPI.InjectModuleGlobals(Path, Err);
+      Result := (not S.Limited or ArmLimits(False)) and Goccia.HostAPI.InjectModuleGlobals(Path, Err);
       S.Entry.Returned := True;
     finally
       EndSetUp(S, Path, Result, Err);
@@ -2227,8 +2732,7 @@ begin
     Result := False;
     BeginSetUp(S, True, False);
     try
-      if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-      Result := Goccia.HostAPI.DefineModuleManifestVirtualModules(Path, Err);
+      Result := (not S.Limited or ArmLimits(False)) and Goccia.HostAPI.DefineModuleManifestVirtualModules(Path, Err);
       S.Entry.Returned := True;
     finally
       EndSetUp(S, Path, Result, Err);
@@ -2413,11 +2917,128 @@ begin
   Result := FNextRunAbort;
 end;
 
+procedure TGocciaEngine.FollowStop(const AOuter: IRunAbortSignal);
+begin
+  FOuterStop := AOuter;
+end;
+
+procedure TGocciaEngine.LimitWithin(AEndsBy: QWord; const AAllowance: IGocciaInstructionBudget; AHeapShare: THeapShare);
+var Use: TEngineUse;
+begin
+  if (FEndsBy > 0) or (FAllowance <> nil) or (FHeapShare <> nil) then
+    raise ValueError(gvsRefused, 'The engine has the limits of the engine that it runs inside');
+  FEndsBy := AEndsBy;
+  FAllowance := AAllowance;
+  FHeapShare := AHeapShare;
+  if FHeapShare = nil then Exit;
+  BeginUse(Use);
+  try
+    SetHeapShare(FHeapShare);
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+{ the engine's own budget or limit, and never without the allowance: an engine that has both is charged to both }
+function TGocciaEngine.BudgetInForce: IGocciaInstructionBudget;
+var Left, OwnLeft: Int64;
+begin
+  Result := FInstructionBudget;
+  if FAllowance = nil then Exit;
+  if (Result <> nil) and InstructionBudgetCharges(FAllowance, Result) then Exit(FAllowance);
+  { the least that is left of a cap: a budget's limit of 0 is none, and so is a Left below 0 }
+  Left := InstructionBudgetLeft(FAllowance);
+  if Result <> nil then
+  begin
+    OwnLeft := InstructionBudgetLeft(Result);
+    if (Left < 0) or ((OwnLeft >= 0) and (OwnLeft < Left)) then Left := OwnLeft;
+    if Left < 0 then Left := 0 else Left := Max(1, Left);
+    Exit(NewInstructionBudgetWithin(Left, [FAllowance, Result]));
+  end;
+  if (FMaxInstructions <= 0) or ((Left >= 0) and (FMaxInstructions >= Left)) then Exit(FAllowance);
+  Result := NewInstructionBudgetWithin(FMaxInstructions, [FAllowance]);
+end;
+
+{ False when the end that the engine has (LimitWithin) has passed, or when the outer engine left it less memory than its
+  set-up takes: the abort is recorded, and nothing of the step may run, a function of the host's included, which looks at
+  no limit before it is called }
+function TGocciaEngine.ArmLimits(AMeasures: Boolean): Boolean;
+var Timeout, Left: Int64;
+begin
+  Timeout := FTimeoutMs;
+  if FEndsBy > 0 then
+  begin
+    { past the end, the least that is a limit }
+    Left := Max(1, Int64(FEndsBy) - Int64(GetTickMilliseconds));
+    if (Timeout <= 0) or (Timeout > Left) then Timeout := Left;
+  end;
+  LimitsArm(Timeout, FMaxInstructions, AMeasures, BudgetInForce);
+  if FEndsBy > 0 then
+  begin
+    LimitEndsBy(FEndsBy);
+    if CompileStopDue(True) then Exit(False);
+  end;
+  Result := SetUpFitsShare;
+end;
+
+function TGocciaEngine.SetUpFitsShare: Boolean;
+begin
+  if (FHeapShare = nil) or FFitsShare then Exit(True);
+  ApplyMemoryLimit;
+  Result := HeapWithinCeiling;
+  FFitsShare := Result;
+  if not Result then EndOnMemoryRefusal;
+end;
+
+procedure TGocciaEngine.BindStop(var L: TStopLink; const AHandle: IRunAbortSignal);
+begin
+  L := Default(TStopLink);
+  L.Signal := AHandle;
+  if FOuterStop <> nil then
+  begin
+    L.Signal := NewRunAbortSignal;
+    L.Outer := FOuterStop;
+    L.Handle := AHandle;
+  end;
+  if L.Signal = nil then Exit;
+  BeginRunAbort(L.Signal);
+  if L.Handle <> nil then L.HandleInner := L.Handle.PassTo(L.Signal);
+  if L.Outer <> nil then L.OuterInner := L.Outer.PassTo(L.Signal);
+end;
+
+{ whether a request came }
+function TGocciaEngine.UnbindStop(var L: TStopLink): Boolean;
+begin
+  if L.Signal = nil then Exit(False);
+  if L.Outer <> nil then L.Outer.PassTo(L.OuterInner);
+  if L.Handle <> nil then L.Handle.PassTo(L.HandleInner);
+  L := Default(TStopLink);
+  Result := EndRunAbort;
+end;
+
+function TGocciaEngine.UsesJit: Boolean;
+var Use: TEngineUse;
+begin
+  BeginUse(Use);
+  try
+    Result := JitRunsHere;
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+procedure TGocciaEngine.DropAbortHandle(const AHandle: IGocciaAbortHandle);
+begin
+  NeedThread;
+  if not Busy and (AHandle = IGocciaAbortHandle(FNextRunAbort)) then FNextRunAbort := nil;
+end;
+
 { a run the host cancelled through its abort handle, reported the same whenever the request was observed }
 procedure ReportHostCancellation(var R: TGocciaRunResult);
 begin
   R.Ok := False;
   R.Aborted := gaHostAbort;
+  R.SandboxLimit := False;
   R.ErrorIsError := True;
   R.ErrorName := 'Error';
   R.ErrorText := SHostRunCancelled;
@@ -2481,10 +3102,10 @@ end;
 function AbortError(const R: TGocciaRunResult): EGocciaValueError;
 begin
   case R.Aborted of
-    gaTimeout: Result := LimitError(gvsTimeout, R.ErrorName, R.ErrorText);
-    gaInstructionLimit: Result := LimitError(gvsInstructionLimit, R.ErrorName, R.ErrorText);
-    gaMemoryLimit: Result := LimitError(gvsMemoryLimit, R.ErrorName, R.ErrorText);
-    gaHostAbort: Result := LimitError(gvsStopped, R.ErrorName, R.ErrorText);
+    gaTimeout: Result := LimitError(gvsTimeout, R.ErrorName, R.ErrorText, False);
+    gaInstructionLimit: Result := LimitError(gvsInstructionLimit, R.ErrorName, R.ErrorText, False);
+    gaMemoryLimit: Result := LimitError(gvsMemoryLimit, R.ErrorName, R.ErrorText, False);
+    gaHostAbort: Result := LimitError(gvsStopped, R.ErrorName, R.ErrorText, R.SandboxLimit);
   else
     Result := ValueError(gvsRefused, R.ErrorMessage);
   end;
@@ -2538,18 +3159,15 @@ begin
   begin
     ApplyMemoryLimit;
     if not FSuiteLimits then LimitsArm(0, 0);
+    if not SetUpFitsShare then Exit(LimitError(gvsMemoryLimit, AbortErrorName, AbortErrorMessage, False));
     Exit;
   end;
   { a captured abort handle binds after the set-up and is looked at before anything runs, as an entry's is (RunEntered);
     it stays for the entry it was captured for }
   Err := '';
   if not PrepareHost(Err) then Exit(ValueError(gvsRefused, Err));
-  if FNextRunAbort <> nil then
-  begin
-    BeginRunAbort(FNextRunAbort);
-    FValuesAbort := FNextRunAbort;
-    if RunAbortRequested then Exit(CancelledError);
-  end;
+  BindStop(FValuesStop, FNextRunAbort);
+  if RunAbortRequested then Exit(CancelledError);
   if FSuiteLimits then
   begin
     ApplyEntrySettings;
@@ -2557,11 +3175,21 @@ begin
   end;
   if not BeginStep(R, not FTestMode and not FBenchMode) then Exit(AbortError(R));
   try
-    LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
+    if ArmLimits(FMeasureInstructions) then Exit;
+    Result := FTable.ScriptError;
   except
     LeaveStep;
     raise;
   end;
+  { its time was over before the use began }
+  LeaveStep;
+end;
+
+{ a stop request that came between a test or benchmark file and its suites ends them too }
+procedure TGocciaEngine.StopSuites;
+begin
+  HostAbort(SHostRunCancelled);
+  Pending := VUndefined;
 end;
 
 { the end of a use's limits and of its abort handle; ALate: the handle has a request. One that comes between a test or
@@ -2572,16 +3200,8 @@ begin
   try
     if not FSuiteLimits then DisarmLimits;
   finally
-    if FValuesAbort <> nil then
-    begin
-      FValuesAbort := nil;
-      ALate := EndRunAbort;
-      if ALate and FSuiteLimits then
-      begin
-        HostAbort(SHostRunCancelled);
-        Pending := VUndefined;
-      end;
-    end;
+    ALate := UnbindStop(FValuesStop);
+    if ALate and FSuiteLimits then StopSuites;
   end;
 end;
 
@@ -2875,12 +3495,13 @@ begin
 end;
 
 function TGocciaEngine.RunEntered(const E: TEntry): TGocciaRunResult;
-var Signal: IRunAbortSignal; Requested, Started: Boolean; Err: UnicodeString;
+var Signal: IRunAbortSignal; Stop: TStopLink; Requested, Started: Boolean; Err: UnicodeString;
 begin
   { a run that never starts (a request before it, a host that cannot be set up) has had no audit failure either }
   FAuditDeliveryFailed := False;
+  ForgetHostException;
   Signal := FNextRunAbort;
-  if Signal = nil then
+  if (Signal = nil) and (FOuterStop = nil) then
   begin
     Result := RunEntryKind(E);
     { an audit that failed while a script error's work was discarded did not end the run }
@@ -2898,7 +3519,7 @@ begin
     Exit;
   end;
   Started := False;
-  BeginRunAbort(Signal);
+  BindStop(Stop, Signal);
   try
     if not RunAbortRequested then
     begin
@@ -2912,7 +3533,7 @@ begin
       ReportSharedCount(Result);
     end;
   finally
-    Requested := EndRunAbort;
+    Requested := UnbindStop(Stop);
   end;
   if Requested and (Result.Aborted = gaNone) then
   begin
@@ -2945,9 +3566,9 @@ begin
     EnvRules := SetHostLoadRules(lrHostEnvironment);
     try
       { the provider module's code runs under the run's limits, as the entry's does, its frame bound included }
-      LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
+      Compiled := ArmLimits(False);
       SetMaxFrames(FMaxFrames);
-      Compiled := LoadHostEnvironment;
+      if Compiled then Compiled := LoadHostEnvironment;
     finally
       SetHostLoadRules(EnvRules);
       { a refusal still waiting when the provider's code is done: disarming would drop it (EndSetUp) }
@@ -2958,6 +3579,7 @@ begin
       begin
         EnvAbortName := AbortErrorName;
         EnvAbortMessage := AbortErrorMessage;
+        R.SandboxLimit := AbortedAtCeiling;
       end;
       { each step runs whatever the one before it did (the discard calls the embedder's own Discard, which may
         raise) }
@@ -2989,7 +3611,7 @@ begin
     R.ErrorName := EnvAbortName;
     R.ErrorText := EnvAbortMessage;
     { the provider spent it, not the entry: a report names its file (Goccia.CLI.FileEngine SetupAbortOf) }
-    R.ErrorFile := UnicodeString(ExpandFileName(UTF8Encode(FHostEnvironment)));
+    R.ErrorFile := UnicodeString(ExpandHostFileName(FHostEnvironment));
   end
   else
   begin
@@ -3055,7 +3677,7 @@ begin
   { what the callbacks that run here throw is RunPending's to return }
   if Steps then JobErrorsToHost := True;
   try
-    LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
+    Compiled := ArmLimits(FMeasureInstructions);
     StartRunTimers;
     { the completion value, rooted through the event loop; the value a failed run threw, kept there for the
       discard }
@@ -3064,12 +3686,12 @@ begin
     Start := GetNanoseconds;
     { an opcode or compile profile compiles the entry as it would be compiled to keep its value, whatever the
       report's form, so the code it counts does not depend on --output or --print }
-    if FArtifactEntry then
+    if Compiled and FArtifactEntry then
     begin
       ScriptImportSource := '';
       Compiled := LoadEntryArtifact(FileName, T, EntryKey, Result);
     end
-    else
+    else if Compiled then
       Compiled := RunHoistedMocks(FileName) and HostCompileEntry(Source, UnicodeString(FileName), Kind, T,
         Result.IsModule, Err, (FResultForm <> grfNone) or FProfileOpcodes or (TGocciaCompileProfiler.Instance <> nil),
         ProvidedEntryName(EntryKey, UnicodeString(FileName)));
@@ -3186,6 +3808,9 @@ begin
       { nothing allocates between the run's return and the push }
       PopRoots(1);
       PushRoot(Completion);
+      { the Script's top level has run, or never will, and nothing enters it again: its compiled code goes (ADR 0430).
+        A Script that waits on its imports has not run yet; RunWaiting releases its code after its run }
+      if not Waits then ReleaseScriptCode(T);
       if Steps then Result.Ok := RunReadyCallbacks(Result.Ok)
       else Result.Ok := Result.Ok and RunToEnd(FailedKey, FailedFile);
     end;
@@ -3216,7 +3841,7 @@ begin
     if Result.Ok and not Waits and (FResultForm = grfValue) then Result.HasResult := True
     else if Result.Ok and not Waits and (FResultForm <> grfNone) then
     begin
-      Result.Ok := ResultText(FResultForm, Result.ResultText);
+      Result.Ok := ResultText(FResultForm, MemoryInForce, Result.ResultText);
       Result.HasResult := Result.Ok;
       if Steps then Result.Ok := RunReadyCallbacks(Result.Ok);
     end;
@@ -3276,15 +3901,15 @@ var V: TValue;
 begin
   if not BeginStep(Result) then Exit;
   try
-    LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
-    Result.Ok := CallValue(RootAt(E.Base + 1), RootAt(E.Base + 2), @TempRoots[E.Base + 3], E.ArgCount, V);
+    Result.Ok := ArmLimits(FMeasureInstructions) and
+      CallValue(RootAt(E.Base + 1), RootAt(E.Base + 2), @TempRoots[E.Base + 3], E.ArgCount, V);
     if Result.Ok then TempRoots[E.Base] := V;
     Result.Ok := RunReadyCallbacks(Result.Ok);
     if Result.Ok and (E.Handles or (FResultForm = grfValue)) then Result.HasResult := True
     else if Result.Ok and (FResultForm <> grfNone) then
     begin
       PushRoot(RootAt(E.Base));
-      Result.Ok := ResultText(FResultForm, Result.ResultText);
+      Result.Ok := ResultText(FResultForm, MemoryInForce, Result.ResultText);
       Result.HasResult := Result.Ok;
       PopRoots(1);
       { the conversion runs script, whose promise callbacks are this call's }
@@ -3311,9 +3936,9 @@ begin
   if AnyWaiting(True) then Wait := 0 else Wait := E.TimeoutMs;
   try
     NeedWakeSignal;
-    LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
     { the errors held for this call come first, one at a time, then those of the turn }
-    Result.Ok := not TakeHeldError and WaitForPendingWork(Wait, FWakeSignal, FDeterministic);
+    Result.Ok := ArmLimits(FMeasureInstructions) and not TakeHeldError and
+      WaitForPendingWork(Wait, FWakeSignal, FDeterministic);
     FStepStart := GetNanoseconds;
     Result.Ok := Result.Ok and RunTurn and RunWaiting(Key, FileName) and not TakeHeldError;
     PushRoot(VUndefined);
@@ -3385,10 +4010,15 @@ begin
   end;
 end;
 
+{ MaxMemory, or the default }
+function TGocciaEngine.MemoryInForce: Int64;
+begin
+  if FMaxMemory > 0 then Result := FMaxMemory else Result := DefaultHeapCeiling;
+end;
+
 procedure TGocciaEngine.ApplyMemoryLimit;
 begin
-  if FMaxMemory > 0 then HeapCeiling := FMaxMemory else HeapCeiling := DefaultHeapCeiling;
-  NurseryFitCeiling;
+  HeapLimitTo(MemoryInForce);
 end;
 
 { the async context between entries, and the host's callbacks as they are now }
@@ -3396,6 +4026,7 @@ procedure TGocciaEngine.ApplyHostHooks;
 begin
   KeepAsyncContext;
   SetConsoleSink(FOnConsole);
+  ApplyRejectionSink;
   if Assigned(FAuditSink) then AuditHook := AuditFromScript else AuditHook := nil;
 end;
 
@@ -3409,6 +4040,7 @@ begin
   { coverage: the run's code compiled with a line for every source line, and run through the coverage hook }
   CompileCoverage := FCoverage;
   CoverageOn := FCoverage;
+  ClocksFollowTimers := FVirtualTimers;
 end;
 
 { what an abort drops starts here: at this entry, or at the first of the steps whose work is still left }
@@ -3452,6 +4084,7 @@ begin
   FStepsLeft := False;
   if FWaitingRooted then FWaitingPromises := VUndefined;
   if AbortKind <> 0 then FTimersStopped := True;
+  if FTable <> nil then FTable.DropPromises;
   DropFailedWork(Thrown, FailText, HasThrown);
 end;
 
@@ -3552,7 +4185,11 @@ begin
     RemoveWaiting(I);
     Result := True;
     if Waited.Template <> nil then
-      Result := FinishScriptImports(RootAt(TempTop - 1), Waited.Imports) and RunScriptRes(Waited.Template, V)
+    begin
+      Result := FinishScriptImports(RootAt(TempTop - 1), Waited.Imports) and RunScriptRes(Waited.Template, V);
+      { the Script's one run is over, as in Run: its compiled code goes (ADR 0430) }
+      ReleaseScriptCode(Waited.Template);
+    end
     else if PromiseStatus(RootAt(TempTop - 1), V) = 2 then
     begin
       Pending := V;
@@ -3560,7 +4197,7 @@ begin
     end;
     PopRoots(1);
     if (Waited.Template <> nil) and (AbortKind = 0) then
-      if FStepping then Result := RunReadyCallbacks(Result) else Result := Result and RunEventLoop;
+      if FStepping then Result := RunReadyCallbacks(Result) else Result := Result and RunEventLoopIn(FVirtualTimers);
     if not Result then
     begin
       Key := Waited.Key;
@@ -3573,11 +4210,19 @@ begin
   Result := True;
 end;
 
-{ a run's event loop, then the entries of earlier steps that it let go on, which it runs to their end too }
+{ a run's event loop, then the entries of earlier steps that it let go on, which it runs to their end too. A test
+  file whose own code awaits a run of its tests (runTests()) while nothing is left and a unit of that run waits: the
+  loop goes on as the runner's own pass runs it (RunTestSuites), so the unit fails alone and the file goes on, as it
+  would in that pass (ADR 0392, ADR 0393). Under VirtualTimers the intervals keep the run going }
 function TGocciaEngine.RunToEnd(var Key: UnicodeString; var FileName: string): Boolean;
 begin
-  Result := RunEventLoop;
-  while Result and AnyWaiting(True) do Result := RunWaiting(Key, FileName) and RunEventLoop;
+  Result := RunEventLoopIn(FVirtualTimers);
+  while Result and AnyWaiting(True) do Result := RunWaiting(Key, FileName) and RunEventLoopIn(FVirtualTimers);
+  while Result and EntryEvaluationPending and UnitWaits do
+  begin
+    Result := RunEventLoopIn(True);
+    while Result and AnyWaiting(True) do Result := RunWaiting(Key, FileName) and RunEventLoop;
+  end;
 end;
 
 { the first error held for the host, pending: what a callback of an earlier step threw, then, when they fail a run, a
@@ -3614,16 +4259,36 @@ begin
   R.HasPending := Work.Any;
   Due := Work.OutsideMs;
   if (Due < 0) or ((Work.TimerMs >= 0) and (Work.TimerMs < Due)) then Due := Work.TimerMs;
-  if Due >= 0 then R.NextDueMs := Ceil64(Due);
+  if Due >= 0 then R.NextDueMs := Trunc(DCeil(Due));
   FStepsLeft := R.HasPending or R.Waiting;
+end;
+
+procedure TGocciaEngine.ReadPending(out AHasPending: Boolean; out ANextDueMs: Int64; out AWaiting: Boolean);
+var R: TGocciaRunResult; S: TEntryScope;
+begin
+  NeedUsable;
+  if Busy then raise ValueError(gvsRefused, EntryRefused('ReadPending'));
+  R := Default(TGocciaRunResult);
+  OpenScope(S);
+  try
+    ReportPending(R);
+    S.Returned := True;
+  finally
+    CloseScope(S);
+  end;
+  AHasPending := R.HasPending;
+  ANextDueMs := R.NextDueMs;
+  AWaiting := R.Waiting;
 end;
 
 { the limit or stop request that ended the entry, while it is still in force: its error, and the instructions counted
   whatever ended the entry }
 procedure TGocciaEngine.ReportEntryAbort(var R: TGocciaRunResult);
 begin
-  R.HasInstructionCount := ReadInstructionCount(R.InstructionCount);
+  if FAllowance <> nil then ReportSharedCount(R)
+  else R.HasInstructionCount := ReadInstructionCount(R.InstructionCount);
   R.Aborted := AbortOf(AbortKind);
+  R.SandboxLimit := AbortedAtCeiling;
   if AbortKind = 0 then Exit;
   R.ErrorName := AbortErrorName;
   R.ErrorText := AbortErrorMessage;
@@ -3830,8 +4495,7 @@ begin
       Detail := 'the destination engine could not be set up: ' + Err;
       Exit(ghvFailed);
     end;
-    if FMaxMemory > 0 then HeapCeiling := FMaxMemory else HeapCeiling := DefaultHeapCeiling;
-    NurseryFitCeiling;
+    ApplyMemoryLimit;
     SetActiveProfile(FProfile);
     SetStackPathRoot(FDiagnosticPathRoot);
     SetJSModuleSources(FJSModuleSources);
@@ -3979,8 +4643,7 @@ finalization
   { the test mode says how many engines were clones, so a suite run under it shows it ran on them }
   if BareImageMode = 1 then
   begin
-    WriteLn(StdErr, Format('GOCCIA_CLONE: %d engine(s) cloned', [EngineClonesMade]));
-    Flush(StdErr);
+    WriteConsoleLine(True, UnicodeString(Format('GOCCIA_CLONE: %d engine(s) cloned', [EngineClonesMade])));
     BareImage.Free;
   end;
   DoneCriticalSection(BareImageLock);

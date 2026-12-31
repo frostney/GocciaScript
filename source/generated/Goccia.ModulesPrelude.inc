@@ -20,6 +20,7 @@ const
     '  const StringPrototypeSlice = uncurryThis(String.prototype.slice), StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);'#10 +
     '  const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith), StringPrototypeIncludes = uncurryThis(String.prototype.includes);'#10 +
     '  const StringPrototypeSplit = uncurryThis(String.prototype.split), StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);'#10 +
+    '  const StringPrototypeIsWellFormed = uncurryThis(String.prototype.isWellFormed);'#10 +
     '  const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), ArrayPrototypePop = uncurryThis(Array.prototype.pop);'#10 +
     '  // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script''s last match set them (#2649)'#10 +
     '  const RegExpPrototypeExec = n.regexpExec;'#10 +
@@ -152,7 +153,8 @@ const
     '  // tagged with shared.EXPORT_LIST.'#10 +
     '  const formats = Object.create(null);'#10 +
     '  shared.dataFormats = formats;'#10 +
-    '  // import.meta of a module (its record''s id) at path: url (a file: URL) and resolve(specifier), as GocciaScript has them'#10 +
+    '  // import.meta of a module (its record''s id) at path: url (a file: URL, or a virtual module''s address) and'#10 +
+    '  // resolve(specifier), as GocciaScript has them'#10 +
     '  shared.initImportMeta = (meta, path, module) => {'#10 +
     '    meta.url = n.fileURL(path);'#10 +
     '    meta.resolve = { resolve(...args) { return n.metaResolve(path, args.length, args.length > 0 ? args[0] : undefined, module); } }.resolve;'#10 +
@@ -262,17 +264,24 @@ const
     '  const virtualKeys = Object.create(null);'#10 +
     '  const isRelative = (a) => StringPrototypeStartsWith(a, ''./'') || StringPrototypeStartsWith(a, ''../'');'#10 +
     '  const joinPath = (dir, rel) => {'#10 +
+    '    // a segment with a NUL or an unpaired surrogate names no file, and folding a ''..'' after it would name the file'#10 +
+    '    // after it: each ''..'' that follows such a segment is kept, so the address shadows no file (ADR 0372)'#10 +
+    '    const malformed = StringPrototypeIncludes(rel, ''\0'') || !StringPrototypeIsWellFormed(rel);'#10 +
     '    // a Windows directory (C:\dir, \\server\share): joined as the host''s resolver spells the paths it resolves,'#10 +
     '    // so that an import of the file meets this key'#10 +
-    '    if (StringPrototypeIncludes(dir, ''\\'') || RegExpPrototypeExec(/^[A-Za-z]:/, dir) !== null) {'#10 +
+    '    if (!malformed && (StringPrototypeIncludes(dir, ''\\'') || RegExpPrototypeExec(/^[A-Za-z]:/, dir) !== null)) {'#10 +
     '      const expanded = n.expandPath(dir, rel);'#10 +
     '      if (expanded !== '''') return expanded;'#10 +
     '    }'#10 +
     '    const parts = StringPrototypeSplit(dir, ''/''), segs = StringPrototypeSplit(rel, ''/'');'#10 +
+    '    let afterMalformed = false;'#10 +
     '    for (let i = 0; i < segs.length; i++) {'#10 +
     '      const seg = segs[i];'#10 +
-    '      if (seg === ''..'') ArrayPrototypePop(parts);'#10 +
-    '      else if (seg !== ''.'' && seg !== '''') append(parts, seg);'#10 +
+    '      if (seg === ''..'' && !afterMalformed) ArrayPrototypePop(parts);'#10 +
+    '      else if (seg !== ''.'' && seg !== '''') {'#10 +
+    '        append(parts, seg);'#10 +
+    '        if (StringPrototypeIncludes(seg, ''\0'') || !StringPrototypeIsWellFormed(seg)) afterMalformed = true;'#10 +
+    '      }'#10 +
     '    }'#10 +
     '    return ArrayPrototypeJoin(parts, ''/'') || ''/'';'#10 +
     '  };'#10 +

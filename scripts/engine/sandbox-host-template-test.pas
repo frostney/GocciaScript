@@ -1,8 +1,7 @@
 program SandboxHostTemplateTest;
 
 { TGocciaSandboxHost with engine templates (OnEngineTemplate, ADR 0274): a root run and its nested runScript runs, two
-  deep, each on a run thread of its own, start as clones of one template and print what the same runs print on built
-  engines, in the default and the deterministic profile. Every engine of a template run must be a clone, and no
+  deep, all on this thread, start as clones of one template and print what the same runs print on built engines, in the default and the deterministic profile. Every engine of a template run must be a clone, and no
   clone's arena may be held once the host is done. Prints "Sandbox host templates: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -14,7 +13,7 @@ uses
   SysUtils,
 
   Goccia.Clone,
-  Goccia.CLI.SandboxHost,
+  Goccia.Sandbox.Host,
   Goccia.Embed,
   Goccia.Sandbox,
   Goccia.Sandbox.Context,
@@ -223,6 +222,43 @@ begin
   RunThreadvarCleanups;
 end;
 
+{ one deterministic template serves every seed: its engines stay clones, and each draws its own seed's numbers }
+procedure CheckSeeds(ATemplate: TGocciaEngineTemplate);
+const
+  SEEDS: array[0..3] of Int64 = (42, 0, 9007199254740991, 42);
+  FIRST_DRAWS: array[0..3] of UnicodeString =
+    ('0.7415648787718233', '0.8833108082136426', '0.1434526250083874', '0.7415648787718233');
+var
+  E: TGocciaEngine;
+  R: TGocciaRunResult;
+  K: Integer;
+  Err: UnicodeString;
+  Refused: Boolean;
+begin
+  for K := 0 to High(SEEDS) do
+  begin
+    E := ATemplate.NewEngine;
+    try
+      Refused := False;
+      try
+        if Odd(K) then E.DeterministicSeed := -1 else E.DeterministicSeed := 9007199254740992;
+      except
+        on EArgumentOutOfRangeException do Refused := True;
+      end;
+      if not Refused then Fail('a seed out of range was taken');
+      E.DeterministicSeed := SEEDS[K];
+      if not E.PrepareHost(Err) then Fail('PrepareHost: ' + string(Err));
+      if ATemplate.Available and not E.Cloned then Fail('a seed made a template''s engine a built one');
+      E.ResultForm := grfString;
+      R := E.Run('/seed.js', 'String(Math.random());');
+      if not R.Ok or (R.ResultText <> FIRST_DRAWS[K]) then
+        Fail(Format('seed %d drew %s%s, want %s', [SEEDS[K], string(R.ResultText), R.ErrorMessage, string(FIRST_DRAWS[K])]));
+    finally
+      E.Free;
+    end;
+  end;
+end;
+
 var
   Settings: TGocciaHostSettings;
   Template: TGocciaEngineTemplate;
@@ -239,7 +275,7 @@ begin
     if (Pos('grandchild', Want) = 0) or (Pos('child', Want) = 0) or (Pos('main', Want) = 0) then
       Fail('the built run printed no line of every level: ' + Want);
     if Det and (Pos('rand grandchild', Want) = 0) then Fail('the deterministic run printed no random values: ' + Want);
-    { the settings a sandbox run's engine gets (Goccia.CLI.SandboxHost): timers hidden, the host's profile, a sandbox }
+    { the settings a sandbox run's engine gets (Goccia.Sandbox.Host): timers hidden, the host's profile, a sandbox }
     Settings := DefaultHostSettings;
     Settings.ExposeTimers := False;
     Settings.Deterministic := Det;
@@ -282,6 +318,16 @@ begin
       Template.Free;
     end;
   end;
+  Settings := DefaultHostSettings;
+  Settings.Deterministic := True;
+  Template := TGocciaEngineTemplate.Create(Settings);
+  try
+    CheckSeeds(Template);
+  finally
+    Template.Free;
+  end;
+  { the thread holds on to its last clone's arena until its next engine, or its end }
+  RunThreadvarCleanups;
   if EngineCloneArenasHeld <> 0 then Fail(Format('%d arena(s) still held', [EngineCloneArenasHeld]));
   if Failures > 0 then
   begin

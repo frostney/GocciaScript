@@ -41,7 +41,10 @@ implementation
 uses
   Goccia.BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy, Goccia.Compiler, Goccia.ProcessEncoding;
 
+{ read only: Windows counts every page of a writable constant as each process's own, written or not }
+{$PUSH}{$J-}
 {$I Goccia.PreludeSnapshot.inc}
+{$POP}
 
 const
   { 'GocciaS3': version 3 stores each upvalue's name after its descriptor; an include of another version is not read
@@ -305,8 +308,7 @@ begin
   if Lazy and not T^.IsClassCtor and (GetSnapshotEager = 0) then
   begin
     New(St);
-    St^.Failed := False;
-    St^.Src := nil;
+    St^ := Default(TLazyStub);
     St^.SnapPos := R.P;
     T^.Lazy := St;
     T^.FastCall := False;

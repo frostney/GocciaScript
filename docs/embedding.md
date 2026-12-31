@@ -1,8 +1,8 @@
-<!-- doc-length-limit: 970 -->
+<!-- doc-length-limit: 1050 -->
 # Embedding the Engine
 
 <!-- search: run scripts from your own application, host program -->
-*For Pascal developers who want to embed the GocciaScript engine in their own applications.*
+*For Pascal developers who want to embed the GocciaScript engine in their own applications. For other languages, there is [a shared library](installation.md#the-shared-library) with a C header.*
 
 ## Executive Summary
 
@@ -28,16 +28,16 @@ units = ["source"]
 
 # lwpt.toml has to be among the files: it names the engine's unit directories and its own dependencies.
 [dependencies]
-gocciascript = { source = "frostney/GocciaScript", version = "^0.23.0", include = ["lwpt.toml", "source/**", "scripts/hooks/prelude-snapshot.pas"], exclude = ["**/*.Test.pas"] }
+gocciascript = { source = "frostney/GocciaScript", version = "^0.24.1", include = ["lwpt.toml", "source/**", "scripts/hooks/prelude-snapshot.pas"], exclude = ["**/*.Test.pas"] }
 
 [compiler]
 default = "fpc"
 
-# The engine uses lwpt's cli and httpclient packages with Unicode strings, and does not compile without these defines.
+# The engine uses lwpt's httpclient package with Unicode strings, and does not compile without this define.
 [compiler.profiles.fpc]
 driver = "fpc"
 version = "3.3.1"
-args = ["-dCLI_UNICODE_STRINGS", "-dHTTPCLIENT_UNICODE_STRINGS"]
+args = ["-dHTTPCLIENT_UNICODE_STRINGS"]
 
 # The program without a snapshot, which the prebuild script below runs once to record one.
 [build.hello-recorder]
@@ -55,11 +55,13 @@ flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibui
 prebuild = { snapshot = { command = "instantfpc", args = [".lwpt/modules/gocciascript/scripts/hooks/prelude-snapshot.pas", "build/recorders/hello", "build/snapshots/hello"] } }
 ```
 
-The engine is not written for the range, overflow and assertion checks of a development build, so the flags turn them off in both modes. The snapshot is optional: without `hello-recorder`, `depends`, `prebuild` and the `-Fi` flag, the program works and [compiles its preludes](#prelude-snapshot) each time it creates an engine.
+The engine is not written for the range, stack and assertion checks of a development build, so the flags turn them off in both modes. The snapshot is optional: without `hello-recorder`, `depends`, `prebuild` and the `-Fi` flag, the program works and [compiles its preludes](#prelude-snapshot) each time it creates an engine.
 
-A program compiled without lwpt needs the same defines and flags, and these paths:
+`Goccia.Embed` and `Goccia.Sandbox.Host` do not use lwpt's `cli` package, so a program that does can keep that package's default strings. The units that do use it need `-dCLI_UNICODE_STRINGS` too, for the whole build: `Goccia.Application`, the `Goccia.CLI.*` units of `source/shared` and most units of `source/app`.
 
-- units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers such as `TGocciaSandboxHost`), and from the `source` directories of lwpt's `semver`, `cli` and `httpclient` packages;
+A program compiled without lwpt needs the same defines and flags, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS` ([defines](webassembly.md#what-the-host-lacks)), and these paths:
+
+- units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers), and from the `source` directories of the `semver` and `httpclient` packages of lwpt 1.1.0 or later (and of `cli` for the units above that use it);
 - includes from the same directories. `source/generated` holds each JS prelude of `source/engine/prelude` as a Pascal constant, an empty `Goccia.PreludeSnapshot.inc` and a version include with the last release's version, so a checkout compiles without a step before it (this repository's build writes a snapshot and a version include of its own, which FPC finds first);
 - the compiled resources of `source/generated` (`*.res`) in the unit output directory.
 
@@ -170,16 +172,40 @@ Copying a `TGocciaHandle` copies the name, not the hold. Taking and releasing on
 <!-- search: create an object or array, convert a JavaScript value to a Pascal string, read a property, set a property, iterate keys, bytes, Uint8Array, typeof -->
 | To | Use |
 |----|-----|
-| Make a value | `Undefined`, `Null`, `NewBoolean`, `NewNumber`, `NewString`, `NewBigInt`, `NewObject`, `NewArray`, `NewBytes` (a `Uint8Array` with a copy), `NewError`, `ParseJSON`, [`NewFunction`](#injecting-a-native-function) |
-| Ask what it is | `TypeOf`, `IsArray`, `IsError`, `IsBytes`, `IsInstanceOf`, `StrictEquals` |
+| Make a value | `Undefined`, `Null`, `NewBoolean`, `NewNumber`, `NewString`, `NewBigInt`, `NewObject`, `NewArray`, `NewBytes` (a `Uint8Array` with a copy), `NewError`, `ParseJSON`, [`NewFunction`](#injecting-a-native-function), [`NewPromise`](#promises-and-pointers) |
+| Ask what it is | `TypeOf`, `IsArray`, `IsError`, `IsBytes`, `IsPromise`, `IsInstanceOf`, `StrictEquals` |
 | Convert it | `ToBoolean`, `ToNumber`, `ToText`, `ToBigInt64`, `ToBigIntText`, `ToBytes` (a copy), `ToJSON` |
 | Use an object | `GetProperty`, `SetProperty`, `HasProperty` and `DeleteProperty` by name or by a key's handle (a Symbol), `GetElement` and `SetElement` by index, `Keys`, `LengthOf` |
 | Call | `Call`, `Construct` |
+| Settle a promise, or see what became of one | [`SettlePromise`, `PromiseResult`](#promises-and-pointers) |
+| Tie a pointer of yours to an object | [`Attach`, `Attached`](#promises-and-pointers) |
 | Reach the script's globals | `GlobalObject`; `DefineGlobal(Name, Handle)` adds [a constant](#injecting-custom-globals) |
 
 The conversions are the language's own. `ToNumber` of `" 12 "` is 12, `ToText` of a Symbol is a `TypeError`, and an object is asked through its `Symbol.toPrimitive`, `valueOf` and `toString`. Check with `TypeOf` first when a value has to be of one type. So reading a property can run a getter, and converting an object can run any code. Outside a run, each such use runs under the engine's [limits](#execution-limits), and the promise callbacks it leaves ready run before it returns, as in [`Engine.Call`](running-in-steps.md). A stop request from [`CaptureAbortHandle`](#aborting-a-run-from-another-thread) ends it too, and stays in force for the entry the handle was captured for. In a host's function a use is a part of the run that called the function. Between a test or benchmark file and its suites, it spends their limits and leaves its promise callbacks to them.
 
 `Engine.Call(F, This, Args)` is the other way to call a function. It returns a `TGocciaRunResult`, with the function's result in `Value` or what it threw in `Thrown`, and also says what [work is left](running-in-steps.md#what-is-left).
+
+### Promises and Pointers
+
+<!-- search: resolve a promise from Pascal, asynchronous function, attach data to an object, wrap a native object -->
+A host that answers later gives the script a promise. `NewPromise(Settler)` returns it, and `SettlePromise(Settler, Value, Reject)` settles it on the engine's thread. While a handle holds the settler, the promise counts as [pending work](running-in-steps.md#what-is-left) of an engine that runs in steps. When another thread has the answer, it wakes the engine with `WakeHandle`. `Run` does not wait for the promise: it ends when nothing else is left, and a top-level `await` of the promise then fails with `await: Promise did not settle`. A host that uses `Run` settles its promises in a work source instead ([`SetHostWork`](raw-values.md#asynchronous-host-work)). A limit or a stop request drops the promise with the rest of the engine's work: it stays pending, and settling it does nothing. In a host's function, `Retain` the settler, or it goes with the call's scope:
+
+```pascal
+procedure ReadLater(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
+  const AArgs: array of TGocciaHandle; var AResult: TGocciaHandle);
+var
+  Reader: TReader;
+begin
+  Reader := TReader(AData);
+  AResult := AValues.NewPromise(Reader.Settler);
+  AValues.Retain(Reader.Settler);
+  Reader.Start(AValues.ToText(AArgs[0]));  // its thread calls WakeHandle.Wake when it is done
+end;
+```
+
+`PromiseResult(Promise, State)` gives what a promise was fulfilled or rejected with. The host has a rejection then, so it is no longer an unhandled one.
+
+`Attach(Object, Tag, Pointer, CleanUp)` ties a pointer to an object, and `Attached(Object, Tag)` gives it back, or `nil` for an object that has none. The tag is an address of yours, such as a variable's. It says what the pointer is, so a script that passes the wrong object is found out. The clean-up runs once: when another pointer takes the place, or after the object is gone, under the same rules as [a function's](#injecting-a-native-function).
 
 ### When a Use Fails
 
@@ -189,7 +215,7 @@ A use that fails raises `EGocciaValueError`. Its `Status` says why:
 | `Status` | Meaning |
 |----------|---------|
 | `gvsThrown` | The script threw. `Thrown` is a handle on the value, which the exception holds: `Retain` it to keep it |
-| `gvsTimeout`, `gvsInstructionLimit`, `gvsMemoryLimit`, `gvsStopped` | A limit was spent, or the host asked for a stop |
+| `gvsTimeout`, `gvsInstructionLimit`, `gvsMemoryLimit`, `gvsStopped` | A limit was spent, or the host asked for a stop. `gvsStopped` with `SandboxLimit` True is a limit of the [sandbox](sandbox-host.md#an-engine-of-the-hosts-own)'s, and no stop |
 | `gvsReleased` | The handle or scope was released before |
 | `gvsOtherEngine` | It belongs to another engine |
 | `gvsWrongThread`, `gvsEngineEnded` | The call came from another thread than the engine's, or after the engine was freed |
@@ -211,14 +237,14 @@ Code that works on the engine's own values uses [raw values](raw-values.md) and 
 
 | Group | Members |
 |-------|---------|
-| Life cycle | `Create`, `Destroy`, `PrepareHost`, `Run`, `RunArtifact`, `CompileArtifact`, `CaptureAbortHandle`; [in steps](running-in-steps.md) `Start`, `StartArtifact`, `Call`, `RunPending`, `WakeHandle` |
+| Life cycle | `Create`, `Destroy`, `PrepareHost`, `Run`, `RunArtifact`, `CompileArtifact`, `CaptureAbortHandle`, `DropAbortHandle`, `UsesJit`; [in steps](running-in-steps.md) `Start`, `StartArtifact`, `Call`, `RunPending`, `ReadPending`, `WakeHandle` |
 | Language | `Profile` (`TLangProfile`, from `RecommendedProfile`), `SourceKind`, `JSModuleSources` |
-| Host surface | `Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `BenchMode`, `HeapSnapshots`, `Deterministic`, `RandomRoot`, `HostEnvironment`, `Sandbox`, [`SetHostWork`](raw-values.md#asynchronous-host-work) |
+| Host surface | `Bare`, `ExposeTimers`, `VirtualTimers`, `ConfigJson`, `TestMode`, `BenchMode`, `HeapSnapshots`, `Deterministic`, [`DeterministicSeed`](host-environment.md#seeds), `RandomRoot`, `HostEnvironment`, `Sandbox`, [`SetHostWork`](raw-values.md#asynchronous-host-work) |
 | Values | [`Values`](#values); [`MakeCurrent`](several-engines.md#code-that-uses-the-engines-units) for [raw values](raw-values.md) |
-| Results and output | `ResultForm`, `OnConsole`, `OnWarning`, `OnModuleWarning`, `FailOnUnhandledRejection`, `Memory` |
-| Modules | `Resolver`, `ModuleContentCheck`, [`ModuleCacheLookup`, `ModuleCacheStore`](#module-compile-cache), `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModuleProvider`](#provided-modules), [`ModuleFallback`, `SupplyModule`, `ResumeImports`, `ImportsWaiting`, `PreloadModule`](late-modules.md), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineConfigVirtualModulesFromBytes`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
+| Results and output | `ResultForm`, `OnConsole`, `OnWarning`, `OnModuleWarning`, `OnUnhandledRejection`, `FailOnUnhandledRejection`, `Memory` |
+| Modules | `Resolver`, `ModuleContentCheck`, [`ModuleCacheLookup`, `ModuleCacheStore`](#module-compile-cache), `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModule`](#a-module-from-an-object), [`DefineModuleProvider`](#provided-modules), [`SetModuleLoader`](late-modules.md#a-function-that-loads-modules), [`ModuleFallback`, `SupplyModule`, `ResumeImports`, `ImportsWaiting`, `PreloadModule`](late-modules.md), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineConfigVirtualModulesFromBytes`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
 | Globals | `InjectInlineGlobal`, `InjectDataGlobals`, `InjectModuleGlobals` |
-| Capabilities | `Capabilities`, `ProjectRoot`, `AuditSink`, `Audit`, `FetchMaxResponseBytes` |
+| Capabilities | `Capabilities`, `ProjectRoot`, `AuditSink`, `Audit`, `FetchMaxResponseBytes`, [`FetchTransport`](#fetch-transport), [`SetFetchFunction`, `NetAllows`](#a-function-that-answers) |
 | Limits | `TimeoutMs`, `MaxInstructions`, `MeasureInstructions`, `InstructionBudget`, `MaxMemory`, `MaxFrames`, `NativeStackReserve` |
 | Test and benchmark hosts | `RunTests`, `EndTests`, `LateError`, `LateRejection`, `RunBenchmarks`, `HeapSnapshotObserved`, `HeapSnapshotVerify` |
 | Profiling and coverage | `ProfileOpcodes`, `ProfileFunctions`, `Coverage` |
@@ -230,7 +256,7 @@ The remaining members (`BeginGuestLoads`, `GuestScope`, `GuestReadAllowed`, `End
 <!-- search: create, free, options, settings -->
 `TGocciaEngine.Create` takes no arguments. It builds the thread's heap, VM, intrinsics and realm (`Goccia.Engine` `EngineInit`) and sets the defaults: the recommended language profile, `ConfigJson` `'{}'`, `ExposeTimers` on, `Capabilities` `TGocciaCapabilities.None`, and every other setting off, empty or zero. So a script imports no module file until the host [names a folder or grants `read`](#capabilities-and-audit). `Destroy` frees the thread's engine; every use of [a handle](#values) of its is an error afterwards.
 
-The host's globals and modules are installed once, by `PrepareHost(Err)` or by the first `Run`, `RunArtifact`, injection call or use of `Values`; `CompileArtifact` needs no host. Settings that shape the host (`Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `Deterministic`, `Capabilities`, `Profile.ShadowRealm`) must be set before that. Settings of a run (`Profile`, `SourceKind`, `ResultForm`, the callbacks and the limits) are read by each `Run`, so a long-lived engine may change them between runs. The import settings, such as `Resolver`, are in force [from when they are set](#module-resolution).
+The host's globals and modules are installed once, by `PrepareHost(Err)` or by the first `Run`, `RunArtifact`, injection call or use of `Values`; `CompileArtifact` needs no host. Settings that shape the host (`Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `Deterministic`, `DeterministicSeed`, `Capabilities`, `Profile.ShadowRealm`) must be set before that. Settings of a run (`Profile`, `SourceKind`, `ResultForm`, the callbacks and the limits) are read by each `Run`, so a long-lived engine may change them between runs. The import settings, such as `Resolver`, are in force [from when they are set](#module-resolution).
 
 ### Running a Script or a Module
 
@@ -247,7 +273,7 @@ A `.cjs` entry is a Script whatever `SourceKind` says, and an import or export d
 
 `TGocciaRunResult.IsModule` reports the goal the run settled on. After the entry, `Run` runs the jobs the script queued, then its timers in due order on the virtual timer clock, each followed by its jobs (`Goccia.HostAPI` `RunEventLoop`; [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md)), and waits for its `fetch` requests. Timers that keep starting timers end the run with an error at [the timer limit](errors.md#the-timer-limit), which each run has anew. An entry Module that is still waiting once nothing is left to settle it fails with `TypeError: await: Promise did not settle`, or, when one of its static imports waits for [a module that comes later](late-modules.md#a-run), with an error that names that module.
 
-An engine runs one entry at a time. `Run`, `RunArtifact`, `RunTests`, `RunBenchmarks` or one of [the steps' entries](running-in-steps.md) called while the engine runs an entry, for example from a [native function](#injecting-a-native-function), a [native module](#native-modules) factory or a [module provider](#provided-modules), runs nothing and changes nothing: it fails with the message `Run cannot be called while the engine runs an entry`, naming the method called, in `ErrorMessage` or `Err`. The outer entry goes on. To run other code from a callback, run it on another engine, on this thread ([Several Engines on One Thread](several-engines.md)) or on one of its own ([Threading](#threading)), as a nested sandbox run (`runScript`) does.
+An engine runs one entry at a time. `Run`, `RunArtifact`, `RunTests`, `RunBenchmarks` or one of [the steps' entries](running-in-steps.md) called while the engine runs an entry, for example from a [native function](#injecting-a-native-function), a [native module](#native-modules) factory or a [module provider](#provided-modules), runs nothing and changes nothing: it fails with the message `Run cannot be called while the engine runs an entry`, naming the method called, in `ErrorMessage` or `Err`. The outer entry goes on. To run other code from a callback, run it on another engine, on this thread ([Several Engines on One Thread](several-engines.md)), as a nested sandbox run (`runScript`) does, or on one of its own ([Threading](#threading)).
 
 ### Long-Lived Engine
 
@@ -263,6 +289,15 @@ Show(Engine.Run('session', 'x + limits.max'));               // 52
 
 (`Show` prints `ResultText`; `retries` and `limits` are injected in [Injecting Custom Globals](#injecting-custom-globals).) A Module's declarations stay in that module.
 
+### Running a Module Again
+
+<!-- search: run edited source again, hot reload, notebook, same file name -->
+A Module can run again under the same file name, with the same source or an edited one. Each run compiles and evaluates what it is given, whatever the name's extension is:
+
+- What it imports stays loaded and is not evaluated again. For its files, see [Module reload](engine/README.md#module-reload). A module that the engine's set-up imported before any run, such as a globals module's import of the program, has run already. The first run given its unchanged text, whatever its line ends are, does not evaluate it a second time and has no result value; the next one does.
+- A later `import` of its own address gets the latest run's module, not the file's text. The resolver still has to find that file. A module that imported an earlier one keeps that one, such as a module in a cycle with the entry. A run whose source does not parse leaves the module of the run before it in place. Any other failed run replaces it: a module that threw gives its error, one with an import that failed to load or link is loaded and linked again, and one that a limit or a stop request ended [loads from the file](#module-evaluations-an-abort-cut-short). One that ran to its end is a module like any other, even when the run failed after that, such as at the text of its result.
+- Functions, timers and promises that an earlier run left go on as they were, unless a later `Run` fails or a limit stops one: that [discards the pending work](#execution-limits) of all of them. What its module exported can be collected from the first run after it has ended, unless something imported the module: then it stays until the engine is destroyed. The compiled code of each run stays that long too ([ADR 0139](adr/0139-a-reload-links-into-the-cached-module-record.md)).
+
 ### Reading Return Values
 
 <!-- search: return an object or an array from JavaScript, result of a script as JSON or text, completion value -->
@@ -275,7 +310,7 @@ Show(Engine.Run('session', 'x + limits.max'));               // 52
 | `grfString` | `ResultText`: `ToString(value)`, as `--print` shows it; a Symbol, which has no string form, fails the run with a `TypeError` |
 | `grfJSON` | `ResultText`: `JSON.stringify(value)` by the built-in `JSON.stringify` taken when the host was installed; `undefined` reads `null`, and a function or Symbol, which JSON leaves out, its quoted `String(value)` form |
 | `grfREPL`, `grfREPLColor` | `ResultText`: the REPL's display of the value, without or with ANSI colors |
-| `grfSandbox` | `ResultText`: an encoding another engine decodes (`Goccia.Sandbox` `EncodeSandboxValue`), for a nested sandbox run |
+| `grfSandbox` | `ResultText`: a copy that another engine or a host reads (`Goccia.ValueCopy`), for a nested sandbox run |
 
 The value is taken after the event loop, and converted under the run's limits; a conversion that throws fails the run. Values stay on the engine's thread: text and copied bytes are what another thread can have.
 
@@ -315,14 +350,14 @@ Each `TGocciaEngine` owns its heap, atoms, shapes, stacks, intrinsics and job qu
 - **Hosts of untrusted scripts** create an engine per script, so each starts from a clean realm.
 - **REPLs and sessions** keep one engine, so a change one input makes to the realm is seen by the next.
 
-A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the engine. An engine sets up Temporal and Intl on their first use, not when it is made: a script that uses neither never pays for them ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md)), and one that only compares strings, or formats numbers or a `Date`, by locale pays for Intl alone ([ADR 0326](adr/0326-intl-s-set-up-does-not-set-temporal-up.md)). Their keys, order, attributes, identity, errors and instruction counts are what they were when the engine set them up. The host's `goccia:json5`, `goccia:jsonl`, `goccia:csv`, `goccia:tsv`, `goccia:yaml`, `goccia:toml`, `goccia:semver` and `node:async_hooks` modules and its data file formats wait for their first import likewise, and what they define is unchanged; their calls count a few instructions more or fewer than before, with deferred set-up and without ([ADR 0267](adr/0267-host-modules-are-set-up-on-their-first-import.md)). So do the web platform's URL, URLSearchParams, TextEncoder, TextDecoder, DOMException, Event, CustomEvent, ErrorEvent, PromiseRejectionEvent, AbortController, AbortSignal, Blob, File, Headers, Response and `fetch`, which wait for their first use ([ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)). A host that takes one of them before any script runs holds it rather than reading it, so that taking it builds nothing ([Holding a built-in before a script runs](raw-values.md#holding-a-built-in-before-a-script-runs)). The build is charged as the engine's set-up is: no instructions, its time added to the deadline, and the memory limit and an abort request held until it ends. The memory figures change, for an embedder and for a script that reads `Goccia.gc` ([Memory Limit](#memory-limit)). `SetLazySetup(False)` (`Goccia.LazySetup`), before the engine is made, or `GOCCIA_LAZY_SETUP=0` in the process environment sets the engine up eagerly as before, its memory figures aside; a realm made later (`ShadowRealm`, `$262.createRealm`) always sets up Temporal and Intl eagerly (it has no host modules).
+A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the engine. A host that needs several global objects beside each other, such as a page and its frames, makes [further realms](raw-values.md#further-realms). An engine sets up Temporal and Intl on their first use, not when it is made: a script that uses neither never pays for them ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md)), and one that only compares strings, or formats numbers or a `Date`, by locale pays for Intl alone ([ADR 0326](adr/0326-intl-s-set-up-does-not-set-temporal-up.md)). Their keys, order, attributes, identity, errors and instruction counts are what they were when the engine set them up. The host's `goccia:json5`, `goccia:jsonl`, `goccia:csv`, `goccia:tsv`, `goccia:yaml`, `goccia:toml`, `goccia:semver` and `node:async_hooks` modules and its data file formats wait for their first import likewise, and what they define is unchanged; their calls count a few instructions more or fewer than before, with deferred set-up and without ([ADR 0267](adr/0267-host-modules-are-set-up-on-their-first-import.md)). So do the web platform's URL, URLSearchParams, TextEncoder, TextDecoder, DOMException, Event, CustomEvent, ErrorEvent, PromiseRejectionEvent, AbortController, AbortSignal, Blob, File, Headers, Response and `fetch`, which wait for their first use ([ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)). A host that takes one of them before any script runs holds it rather than reading it, so that taking it builds nothing ([Holding a built-in before a script runs](raw-values.md#holding-a-built-in-before-a-script-runs)). The build is charged as the engine's set-up is: no instructions, its time added to the deadline, and the memory limit and an abort request held until it ends. The memory figures change, for an embedder and for a script that reads `Goccia.gc` ([Memory Limit](#memory-limit)). `SetLazySetup(False)` (`Goccia.LazySetup`), before the engine is made, or `GOCCIA_LAZY_SETUP=0` in the process environment sets the engine up eagerly as before, its memory figures aside; a realm made later (`ShadowRealm`, `$262.createRealm`) always sets up Temporal and Intl eagerly (it has no host modules).
 
 ### Threading
 
 <!-- search: several threads, run scripts in parallel, concurrent, multithreaded, thread-safe, thread safety -->
-An engine belongs to the thread that made it, and a thread can have [several](several-engines.md); values never cross threads, and from another thread a host may only [release a handle](#handles-on-other-threads), stop an entry or wake the engine. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine, and `TGocciaSandboxHost` runs each nested `runScript` on a new thread, passing the child's value back as text.
+An engine belongs to the thread that made it, and a thread can have [several](several-engines.md); values never cross threads, and from another thread a host may only [release a handle](#handles-on-other-threads), stop an entry or wake the engine. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine; on macOS `GocciaRunner` runs a single script on the main thread ([ADR 0420](adr/0420-on-macos-a-run-s-only-script-runs-on-the-main-thread.md)).
 
-- The JIT compiles on one thread at a time: the thread that loaded `Goccia.VM`, until another thread calls `JitTakeThread` (`Goccia.VM`). The CLI hosts hand it to the first file thread that claims it. A host whose runs each get a thread of their own claims it for a run's thread with `JitClaimThread` (before the thread makes its engine; `False` when another thread holds the claim) and hands it back with `JitReleaseThread` once that engine is freed; it must not run script code on the previous holder meanwhile. Code on other threads runs in the interpreter and does not enter the JIT, from the thread's next engine or run on, so it runs as fast as with `GOCCIA_JIT=0`; `JitInterpretThread(True)` asks for that on the holder too. `TGocciaSandboxHost` runs a sandbox run on a thread of its own; with `CompileRootRuns` the root run's thread claims the JIT, while a nested `runScript` run's thread never does. `GocciaRunner --sandbox` leaves it off, so its runs are interpreted.
+- Every thread compiles its own hot code, and engines on different threads run compiled code at the same time ([ADR 0399](adr/0399-every-thread-compiles-its-own-code.md)). Compiled code belongs to the thread that compiled it, and the thread's last engine frees what the compiler keeps. `JitInterpretThread(True)` (`Goccia.VM`), called before the thread makes its engine, keeps the thread in the interpreter, which then runs as fast as with `GOCCIA_JIT=0`. `TGocciaSandboxHost` keeps its runs there too, nested ones included, unless [`CompileRuns`](sandbox-host.md#compiled-code) is set. `GocciaRunner --sandbox` leaves it off, so its runs are interpreted.
 - The baseline JIT compiles a function after 20 entries (calls and loop back edges) by default. Each engine counts afresh. Installing intrinsics and preparing the host do not count. A host can set the process-wide threshold with `JitSetCompileThreshold` (`Goccia.VM`) before any engine runs code. `GOCCIA_JIT_HOT` in the environment wins over it.
 - The VM checks the native stack (`Goccia.Core` `NativeStackLow`) and throws `RangeError: Maximum call stack size exceeded` before it runs out, on any stack of 128 KiB or more. The check keeps 512 KiB free, or a quarter of a stack of 1 MiB or less (all but 768 KiB of one between that and 1.25 MiB). A smaller stack than 128 KiB is not supported: a script can still end the process there. The CLI hosts give a file thread a 64 MiB stack (`FILE_THREAD_STACK`), so native recursion reaches deeper there than on the main thread at the usual `ulimit -s` of 8 MiB.
 - `-dPRODUCTION` compiles `Goccia.NativeStackBounds` without Free Pascal's stack checking, and the VM may then use a thread's whole stack. Code compiled with stack checking raises `EStackOverflow` past the stack the Free Pascal runtime recorded for the thread: at most `ulimit -s` on Linux, and the executable's stack reserve on Windows, whatever the thread's size. Without `-dPRODUCTION` the VM's check therefore stops at that size too. A host that compiles its own units with stack checking has to keep its threads' stacks within that size: where the VM has gone deeper, a callback of the host raises `EStackOverflow`.
@@ -339,8 +374,8 @@ Template := TGocciaEngineTemplate.Create(Settings);
 Engine := Template.NewEngine;   // a clone, or built when not Template.Available (Template.Reason says why)
 ```
 
-- **Settings.** `TGocciaHostSettings` fixes the profile, `ConfigJson`, `ExposeTimers`, `TestMode`, `Bare`, `Deterministic` and `Sandbox`; change one on an engine from the template and its `PrepareHost` builds it instead. Limits, callbacks, capabilities and the resolver are set after `NewEngine`, as on a built engine, and each clone gets a fresh `Math.random` seed (or the deterministic stream).
-- **Sandbox hosts.** `TGocciaSandboxHost.OnEngineTemplate` gives the root run and each nested `runScript` run an engine from a template made with `ExposeTimers := False` and `Sandbox := True`.
+- **Settings.** `TGocciaHostSettings` fixes the profile, `ConfigJson`, `ExposeTimers`, `TestMode`, `Bare`, `Deterministic` and `Sandbox`; change one on an engine from the template and its `PrepareHost` builds it instead. Limits, callbacks, capabilities and the resolver are set after `NewEngine`, as on a built engine, and each clone gets a fresh `Math.random` seed (or, with `Deterministic`, the stream of its own `DeterministicSeed`, set after `NewEngine`).
+- **Sandbox hosts.** `TGocciaSandboxHost.OnEngineTemplate` gives the root run and each nested `runScript` run an engine from a template made with `Sandbox := True` and `ExposeTimers := False`, or `True` for runs with [`VirtualTimers`](virtual-timers.md).
 - **Memory.** A template holds its image. On Linux the process also keeps the memory of up to eight ended engines, about 2 MB each with the host installed, so the next engines of the same template start in it without new pages ([ADR 0328](adr/0328-a-clones-arena-is-kept-for-the-next-clone.md)). Freeing the template gives its share back.
 - **Threads and platforms.** Engines from a template can be made on any thread, several on one thread too, while the template lives. Templates work on 64-bit Linux and macOS; elsewhere `Available` is `False` and `NewEngine` builds. `GOCCIA_CLONE=1` makes every `TGocciaEngine.Create` a clone of a bare engine's image, to test a host on clones.
 
@@ -395,6 +430,7 @@ Settings choose the rest:
 |---------|--------|
 | `Bare` | Only the core language with `print`, `Goccia`, `DOMException`, `atob`, `btoa` and `PermissionDenied`: no console, timers, web APIs or default host modules. Hosts can register [native modules](#native-modules) and [supply others](late-modules.md). With no module content provider, an import of a file [the script may read](#capabilities-and-audit) fails with `ERR_MODULE_LOADING_UNSUPPORTED` (`GocciaScriptLoaderBare`) |
 | `ExposeTimers := False` | No timer globals and no `goccia:timers`; the timer queue still serves the host's own users, such as `AbortSignal.timeout` |
+| `VirtualTimers` | [The time of a script is that of its timers](virtual-timers.md), as under GocciaRunner's `--virtual-timers`: `Date`, `Temporal.Now` and `performance.now()` go on by what the timers wait in `Run`, and in the steps of a deterministic engine, and an interval keeps the run going until it is cleared or meets [the timer limit](errors.md#the-timer-limit). Off by default: the clocks do not follow the timers, and a run ends once only intervals are left. Keep `ExposeTimers` on, and set it before a run |
 | `ConfigJson` | The host config as a JSON object of strings (`goccia.json`'s keys), read by the preludes |
 | `TestMode` | The test framework's host: an uncaught error does not end the process; `InstallTestingAPI` (`Goccia.HostAPI`) then installs `describe`, `test`, `expect` and `goccia:test`, and `RunTests` runs the suites |
 | `ConfigJson` with `"vitest-compat": "true"` | Enables imports from `vitest` outside `TestMode`, with no testing globals. `goccia:test.runTests()` stays synchronous and tests are available by import. Requires the standard host with timers enabled; module mocks (`vi.mock`, `vi.unmock` and their helpers) throw, as nothing hoists them ([the `vitest` shim](testing-api.md#the-vitest-compatibility-shim)) |
@@ -404,43 +440,21 @@ Settings choose the rest:
 ### Sandbox filesystem
 
 <!-- search: virtual files in memory, restrict file access -->
-`TGocciaSandboxHost` (`Goccia.CLI.SandboxHost`) runs a program over an in-memory filesystem, as `GocciaRunner`'s sandbox mode does: each run gets a thread and an engine of its own, imports and data files come from the virtual filesystem, and scripts see the import-only `"fs"`, `"goccia"` and `goccia:search` [sandbox modules](built-ins.md#sandbox-modules). (`TGocciaEngine.Sandbox` gives such a filesystem to an engine that the embedder makes itself, before its host is prepared.) The embedder fills `Host.Context.Fs` (a `TSandboxVirtualFileSystem`) before the run.
+`TGocciaSandboxHost` (`Goccia.Sandbox.Host`) runs programs over files that it holds in memory, without a unit of the command line: imports, data files and the script's `"fs"` see those files and none of the machine's. [Running Programs over Files in Memory](sandbox-host.md) has the whole of it, from quotas and read-only paths to nested runs and the list of what a run changed.
 
 ```pascal
 Host := TGocciaSandboxHost.Create(DEFAULT_SANDBOX_BYTE_QUOTA, DEFAULT_SANDBOX_NODE_QUOTA);
 try
   Host.TimeoutMilliseconds := 5000;
-  Host.Context.Fs.MakeDirectory('/data', True);
-  Host.Context.Fs.WriteAllText('/data/input.json', '{"items": [1, 2, 3]}');
-  Host.Context.Fs.MakeDirectory('/out');
-  Host.Context.Fs.AddReadOnlyPath('/data');
-  Host.Context.Fs.WriteAllText('/main.js',
-    'import fs from "fs";' + LineEnding +
-    'const input = JSON.parse(fs.readFileSync("/data/input.json", "utf8"));' + LineEnding +
-    'fs.writeFileSync("/out/sum.txt", String(input.items.reduce((a, b) => a + b, 0)));');
-  Host.CaptureBaseline;
+  Host.Context.Fs.WriteAllText('/main.js', 'import fs from "fs"; fs.writeFileSync("/sum.txt", String(1 + 2 + 3));');
   RunResult := Host.Run('/main.js');
-  // RunResult.Ok, RunResult.FailureKind, RunResult.Output (the console's lines)
-  WriteLn(Host.Context.Fs.ReadAllText('/out/sum.txt'));  // 6
-  WriteLn(Host.DiffText(sdfUnified));                    // unified diff against the baseline
+  WriteLn(Host.Context.Fs.ReadAllText('/sum.txt'));  // 6
 finally
   Host.Free;
 end;
 ```
 
-`AddReadOnlyPath` makes a path and everything under it read-only, whether or not it exists yet: an `fs` call that would change something there fails with an `Error` whose `code` is `"EROFS"` ([Sandbox filesystem errors](errors.md#sandbox-filesystem-errors), [ADR 0144](adr/0144-read-only-paths-are-enforced-by-the-virtual-filesystem.md)). Mark paths after filling them, because the marks refuse the embedder's writes too. `RootCapabilities` is the root run's capability set (`TGocciaCapabilities.None` by default); a nested `runScript` inherits its parent's set and at most the time its parent has left. `OnConfigureEngine` sets up each run's `TGocciaEngine` (profile, settings, audit) before it runs, on that run's own thread. [Sandbox run outcomes](#sandbox-run-outcomes) lists how `Run` reports the ways a run ends.
-
-The third constructor argument is an optional `TSandboxFsClock` that stamps every file of the host's filesystem and of every isolated nested run; `nil` reads the wall clock, and the host does not own it. `TGocciaSandboxFsHostClock.Create(TGocciaHostEnvironment.DeterministicClock)` stamps every file with the epoch, in step with an engine that uses the [deterministic profile](host-environment.md#deterministic-profile); `GocciaRunner --deterministic` does this in sandbox mode.
-
-### Sandbox run outcomes
-
-`Run` returns a `TGocciaSandboxRunResult` whose `FailureKind` tells a script error, a resource ceiling, a timeout and a host error apart (`SandboxFailureKindName`). A host error (`sfkHostError`) is a run the host could not carry out, such as one whose `OnConfigureEngine` raised an exception, or a run the embedder stopped. `Run` raises an exception only for an audit the sink could not take.
-
-- **The embedder's abort.** An abort handle that `OnConfigureEngine` captures ([Aborting a Run from Another Thread](#aborting-a-run-from-another-thread)) stops that run, which `Run` returns as `sfkHostError` with the abort's message, so the embedder that requested it decides what it was.
-- **The embedder's ceiling.** A native the embedder installs can end the run at a ceiling of its own, such as its native memory budget, with `SandboxCeiling(Msg)` (`Goccia.Sandbox`), as the sandbox's own natives end it at the nesting depth: past every handler, reported as `sfkResourceLimit` with `Msg`.
-- **A failed audit.** An audit sink that cannot take an event makes `Run` raise `EGocciaCapabilityAuditDeliveryError` instead of returning a result, whether the sink is the run's own or a `runScript` or shell child's. The sandbox tells the two apart: `TGocciaEngine.AuditDeliveryFailed` covers only that engine's own sink, and `TakeSandboxAuditFailure` a child's.
-
-The first cause that ends a run stays its cause. A ceiling after a failed audit changes nothing. Neither does an audit or a ceiling while the work of a run that already ended is discarded, whether the run was stopped, even by a request that came after its last check, or failed with a script error.
+`Host.Attach(Engine)` gives the files to an engine that the host makes and keeps itself.
 
 ## Console Output Capture
 
@@ -463,6 +477,8 @@ Engine.OnConsole := Host.Console;
 ```
 
 `GocciaRunner` captures the console this way for its JSON output (`Goccia.CLI.FileEngine` `TGocciaConsoleCapture`), and `TGocciaSandboxHost` collects each run's lines in its result's `Output`.
+
+A line costs the engine nothing once `OnConsole` returns. A host that keeps the lines counts them against [`MaxMemory`](#memory-limit), as both of these do, or a script that prints without end fills the process: call `Engine.ChargeHostMemory(Bytes)` in the handler before you store the line. Past the limit it raises `EHeapExternalMemoryLimit` (`Goccia.Core`); let that leave the handler, and `console.log` throws the script the catchable `RangeError` of any refused allocation. It then counts toward [the eight that end the run](garbage-collector.md#the-row-of-refusals), whatever the handler did in between. A charge that the handler deals with itself does not count. A value that the engine refuses to make there, such as `Values.NewBytes` past the limit, counts as any refused allocation does, even when the handler drops that error. The bytes count for as long as the engine lives. A [host function](#injecting-a-native-function) that keeps what a script hands it does the same. To throw an error of its own instead, it first passes the exception's `Refusal` to `CountHostRefusal` (`Goccia.VM`), and throws nothing when that is `True`: the run ends. It does not let the exception out as well, which would count it twice.
 
 ## Parse Warnings
 
@@ -500,8 +516,8 @@ if not Engine.PrepareHost(Err) or
 | Call | Injects |
 |------|---------|
 | `InjectInlineGlobal(Name, ValueText, Err)` | One global: `ValueText` read as JSON, or as that string when it is not JSON (`--global name=value`) |
-| `InjectDataGlobals(Text, Ext, Path, Err)` | Each own enumerable property of the object `Text` parses to, by the parser for `Ext` (`.json`, `.json5`, `.jsonc`, `.toml`, `.yaml`, `.yml`) |
-| `InjectModuleGlobals(Path, Err)` | Each named export of the JavaScript or TypeScript module at `Path`, evaluated in this engine |
+| `InjectDataGlobals(Text, Ext, Path, Err)` | Each own enumerable property of the object `Text` parses to, by the parser for `Ext` (`.json`, `.json5`, `.jsonc`, `.toml`, `.yaml`, `.yml`; `--globals=settings.json`) |
+| `InjectModuleGlobals(Path, Err)` | Each named export of the JavaScript or TypeScript module at `Path`, evaluated in this engine (`--globals=units.js`), which waits for [the requests it awaits](virtual-modules.md#requests-at-the-top-level) |
 
 `InjectInlineGlobal('Math', '1', Err)` fails with `Cannot override built-in global "Math" via globals injection.`
 
@@ -602,7 +618,7 @@ Resolver.AddAlias('@/', 'src/');
 Engine.Resolver := Resolver;
 ```
 
-The resolver finds files; `Engine.ProjectRoot := Root;` lets literal imports read them ([Capabilities and Audit](#capabilities-and-audit)). Aliases follow WHATWG import map matching: a key without a trailing `/` matches exactly, a key with one is a prefix, and the longest matching prefix wins. Relative alias targets resolve against the resolver's base directory. `LoadImportMap(Path)` reads an import map, and `DiscoverProjectConfig(StartDirectory)` finds a `goccia.json`. The CLI hosts configure their resolver with `ConfigureModuleResolver` (`Goccia.Modules.Configuration`); see [Module Resolution](module-resolution.md) and [Configuration File](build-system.md#configuration-file-gocciajson).
+The resolver finds files; `Engine.ProjectRoot := Root;` lets literal imports read them ([Capabilities and Audit](#capabilities-and-audit)). Aliases follow WHATWG import map matching: a key without a trailing `/` matches exactly, a key with one is a prefix, and the longest matching prefix wins. Relative alias targets resolve against the resolver's base directory, or against the directory that `AddAlias` takes as its third argument. `LoadImportMap(Path)` reads an import map, and `DiscoverProjectConfig(StartDirectory)` finds a `goccia.json`. The CLI hosts configure their resolver with `ConfigureModuleResolver` (`Goccia.Modules.Configuration`); see [Module Resolution](module-resolution.md) and [Configuration File](build-system.md#configuration-file-gocciajson).
 
 The import settings (`Resolver`, [`ModuleFallback`](late-modules.md#a-callback-for-every-name), `ModuleContentCheck`, `ModuleCacheLookup`, `ModuleCacheStore`, `ProviderGraph`, `Capabilities` and `ProjectRoot`) are in force from when they are set, on the engine's thread, until they change or the engine is freed. A `Capabilities` set after the host is prepared reaches module reads only: `fetch` and `FFI` keep the set the host was prepared with, so set it before. An `import()` loads its module when its job runs, which can be between two runs, such as while a globals module waits. So keep an object you assigned alive, or assign `nil` before you free it. The modules a host loads to set the engine up between runs (`InjectModuleGlobals`, a module manifest) reach none of these settings: they resolve relative and absolute paths only, and no check, cache or audit sink hears of them. Three things still apply: a bytecode file's own checks, the read capability for what a config names, and the engine's settings for an `import()` in code made from a string (`eval`, `Function`). A file such a load brought in stays loaded: a script that imports it is judged by the read capability, but its bytes do not go through `ModuleContentCheck` again ([ADR 0346](adr/0346-a-module-load-follows-the-rules-of-whoever-asks-for-it.md)).
 
@@ -628,6 +644,11 @@ except
 end;
 Values.CloseScope(Scope);
 ```
+
+### A module from an object
+
+<!-- search: export values as a module, import host functions -->
+`Engine.DefineModule(Specifier, Exports)` makes a module of an object's own enumerable properties, read when the module is first imported. With [`NewFunction`](#injecting-a-native-function) this gives scripts host functions to import, without a [raw native](raw-values.md). The name follows the rules of a native module. A refusal raises `EGocciaValueError` with `gvsRefused`.
 
 ### Provided modules
 
@@ -707,12 +728,12 @@ Engine.AuditSink := Log.Record_;
 
 | Capability | Granted | Not granted (`TGocciaCapabilities.None`, the default) |
 |------------|---------|---------|
-| `read` | An import may read files the grant covers | A literal import may read files inside `ProjectRoot`, when the host set it. A computed import (`import(variable)`) and anything outside throw `PermissionDenied` |
+| `read` | An import may read files the grant covers | A literal import may read files inside `ProjectRoot`, when the host set it, and inside a package that `NodeModulesGrant` lets a literal bare specifier find ([The module-graph exemption](permissions.md#the-module-graph-exemption)). A computed import (`import(variable)`) and anything outside throw `PermissionDenied` |
 | `net` | `fetch` checks each destination, before the lookup and against the address it resolved to | Every network request is refused; a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally |
 | `ffi` | The `FFI` global is installed; `FFI.open` judges each library path | No `FFI` |
 | `import` | Answered by the resolver's callbacks ([above](#bare-specifiers-and-node_modules)) | The same |
 
-`ProjectRoot` is empty until the host sets it; until then no folder is exempt. A host that runs scripts with files of their own adds `Engine.ProjectRoot := DiscoverProjectRoot(FileName);`, or names the folder itself ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)). `DiscoverProjectRoot` is the folder the command-line programs use: that of the nearest `goccia.json`, `goccia.json5` or `goccia.toml` above the entry, else the entry's own. A refusal's `ErrorSuggestion` names the file and what to set; with a `ProjectRoot` set it gives the grant as the command line spells it, where `--allow-read=<dir>` is `Allow(gcRead, '<dir>')` here. Modules the host supplies (native, provided and virtual ones), the loads it makes to set the engine up between runs and a sandbox's files need neither; what a config names is judged ([Module Resolution](#module-resolution)). A provider package's files need a check in `ProviderGraph`, or a `read` grant for the folder they are installed in. `FetchMaxResponseBytes` caps a response body (0: 8 MiB).
+`ProjectRoot` is empty until the host sets it; until then only such a package is exempt. A host that runs scripts with files of their own adds `Engine.ProjectRoot := DiscoverProjectRoot(FileName);`, or names the folder itself ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)). `DiscoverProjectRoot` is the folder the command-line programs use: that of the nearest `goccia.json`, `goccia.json5` or `goccia.toml` above the entry, else the entry's own (`''`, no project, when that path has an embedded NUL or an unpaired surrogate). A refusal's `ErrorSuggestion` names the file and what to set; with a `ProjectRoot` set it gives the grant as the command line spells it, where `--allow-read=<dir>` is `Allow(gcRead, '<dir>')` here. Modules the host supplies (native, provided and virtual ones), the loads it makes to set the engine up between runs and a sandbox's files need neither; what a config names is judged ([Module Resolution](#module-resolution)). A provider package's files need a check in `ProviderGraph`, or a `read` grant for the folder they are installed in. `FetchMaxResponseBytes` caps a response body (0: 8 MiB).
 
 `AuditSink` (a `TGocciaCapabilityAuditSink`, `Goccia.CapabilityAudit`) receives every decision made for a script, during a run or between two, at the script's call site: the `Function` constructor's, a `ShadowRealm`'s, an `FFI.open`'s, a `fetch`'s and the read policy's ([Capability Audit](capability-audit.md)). `TGocciaCapabilityAuditEvent.ToJSON` gives the audit log's line:
 
@@ -720,7 +741,7 @@ Engine.AuditSink := Log.Record_;
 {"schemaVersion":1,"kind":"net.fetch","decision":"deny","subject":"example.com","reason":"the net capability does not allow this host","source":{"file":"/app/caps.js","line":3,"column":13}}
 ```
 
-`Audit(Kind, Allow, Subject, Reason)` reports a decision of the host's own the same way. A sink that raises ends the run past every handler, with `Aborted = gaHostAbort`.
+`Audit(Kind, Allow, Subject, Reason)` reports a decision of the host's own the same way. A sink that raises ends the run past every handler, with `Aborted = gaHostAbort`. An `EGocciaHostStop` it raises comes out of `Run` instead, as [one of a host's function](#error-handling) does.
 
 ## Error Handling
 
@@ -732,6 +753,7 @@ Engine.AuditSink := Log.Record_;
 | `Ok` | The run completed |
 | `Compiled` | The entry compiled; False for a syntax error |
 | `Aborted` | `gaNone`, or the limit or host abort that ended the run ([Execution Limits](#execution-limits)) |
+| `SandboxLimit` | With `gaHostAbort`: a limit of `runScript`'s or the sandbox shell's ended the run, not the host ([Outcomes](sandbox-host.md#outcomes)) |
 | `HasInstructionCount`, `InstructionCount` | Whether the entry's execution was counted and the number of units charged in that entry and its event loop; with a shared [instruction budget](#sharing-an-instruction-budget), the whole job's count so far |
 | `ErrorMessage` | The uncaught value as text (`TypeError: bad input`), or the limit's message |
 | `ErrorIsError` | The thrown value had a string `name` or `message`, or was an error the runtime made with a recorded name and message (a `DOMException`: [Reports, workers and the audit log](engine/README.md#reports-workers-and-the-audit-log)), or the source did not compile |
@@ -739,7 +761,7 @@ Engine.AuditSink := Log.Record_;
 | `ErrorFile`, `ErrorLine`, `ErrorColumn` | Where it was made: the first frame of its stack, or where the source was rejected (`ErrorLine` 0 when unknown); for a limit the host environment module spent, that module's file |
 | `ErrorStack` | The stack it was made with |
 | `ErrorSuggestion` | The parser's or the host's suggestion |
-| `ErrorResolvedPath` | For a static import that failed to load, the path its resolution tried |
+| `ErrorResolvedPath` | For a static import that failed to load, the path its resolution tried, or the address for a relative import in a virtual module |
 
 ```pascal
 if not R.Ok then
@@ -756,11 +778,11 @@ if not R.Ok then
 
 `FailureText` (`Goccia.CLI.FileEngine`) formats a failed run as `GocciaRunner` prints it, with a code frame.
 
-**Unhandled rejections.** A promise left rejected with no handler (ES2026 §27.2.1.9 HostPromiseRejectionTracker) fails the run only when `FailOnUnhandledRejection` is set; its reason is then the uncaught error. It is off by default, so an embedder that wants the CLI behaviour ([ADR 0124](adr/0124-unhandled-rejections-fail-the-run.md)) sets it, as `GocciaRunner`, `GocciaREPL` and `TGocciaSandboxHost` do. Where the host's global events are installed, such a promise fires `unhandledrejection` at the global object first, and one whose event a listener canceled does not fail the run ([ADR 0282](adr/0282-global-object-fires-promise-rejection-events.md)). What a run left rejected is cleared with it, so the next run on the engine is not blamed; a run that fails also takes its other pending work with it ([Execution Limits](#execution-limits)).
+**Unhandled rejections.** A promise left rejected with no handler (ES2026 §27.2.1.9 HostPromiseRejectionTracker) fails the run only when `FailOnUnhandledRejection` is set; its reason is then the uncaught error. It is off by default, so an embedder that wants the CLI behaviour ([ADR 0124](adr/0124-unhandled-rejections-fail-the-run.md)) sets it, as `GocciaRunner`, `GocciaREPL` and `TGocciaSandboxHost` do. `OnUnhandledRejection` is told of each such promise instead, and none of them fails the run then. Where the host's global events are installed, such a promise fires `unhandledrejection` at the global object first, and one whose event a listener canceled does not fail the run ([ADR 0282](adr/0282-global-object-fires-promise-rejection-events.md)). What a run left rejected is cleared with it, so the next run on the engine is not blamed; a run that fails also takes its other pending work with it ([Execution Limits](#execution-limits)).
 
 **Timer callbacks.** A timer callback that throws, whether a script's `setTimeout` or the host's own `AbortSignal.timeout`, fails the run with its exception, as a throwing queued callback does: `Run` returns it as the run's uncaught error, located where it was thrown, with no completion value, and the work still pending goes with the run, so no later timer fires. Only a test runner keeps it for the test, hook or file that scheduled the timer, until the file's report is done ([Errors — Timer callbacks](errors.md#timer-callbacks)).
 
-**Host exceptions.** Pascal exceptions can still reach the host from host-level failures, such as a constructor that cannot build the engine (see [Building an Embedding](#building-an-embedding)). One that `OnConsole` or [a host's function](#injecting-a-native-function) raises ends the script as a stop request does, without running its `catch` and `finally` blocks, and `Run` then raises it. A host's function that called script which ended this way can catch it and go on. The engine stays usable, and a module whose evaluation the exception ended [loads again](#module-evaluations-an-abort-cut-short). A [raw native](raw-values.md#a-native-function) must not raise.
+**Host exceptions.** Pascal exceptions can still reach the host from host-level failures, such as a constructor that cannot build the engine (see [Building an Embedding](#building-an-embedding)). One that `OnConsole`, `OnUnhandledRejection` or [a host's function](#injecting-a-native-function) raises, and an `EGocciaHostStop` of the `AuditSink`'s, ends the script as a stop request does, without running its `catch` and `finally` blocks, and `Run` then raises it. `OnConsole` and a host's function can also throw to the script, which can catch that: with an `EGocciaValueError` for an error of the script's, such as `ThrowError` of [the engine's values](#values) raises, and with the `EHeapExternalMemoryLimit` of [`ChargeHostMemory`](#console-output-capture), which becomes a `RangeError`. A host's function that called script which ended this way can catch it and go on. The engine stays usable, and a module whose evaluation the exception ended [loads again](#module-evaluations-an-abort-cut-short). A [raw native](raw-values.md#a-native-function) must not raise.
 
 ## Execution Limits
 
@@ -831,12 +853,12 @@ cancelled before it started made nothing, so it leaves what earlier runs queued 
 
 The handle targets one entry. A late request cannot affect the next run, even if the same engine is reused.
 Use a fresh handle for every run. Capturing again before the run replaces the earlier handle, whose requests then do
-nothing. A request that lands while the run finishes still reports `gaHostAbort`, unless the run already ended at
+nothing. A use of `Values` that runs script is stopped by the handle too, as is a set-up step that evaluates modules (a globals module, a manifest or a config's modules). Both leave it to the entry it was captured for. When they were all the host captured it for, call `Engine.DropAbortHandle(Handle)` after them, so that a late request does not stop the next entry. A request that lands while the run finishes still reports `gaHostAbort`, unless the run already ended at
 one of its limits, which it then reports. A cancelled run has no completion value. The handle holds nothing of the engine once its run ended, so the requesting thread and the engine's
 thread may each release their reference whenever they are done with it.
 A run with an armed handle keeps the JIT: compiled code polls the handle at its back edges and after each native call ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). The handle has expired by the time `RunTests` or
-`RunBenchmarks` runs. A nested sandbox run another thread executes does not see the request; the caller observes it
-when that run returns. `TGocciaSandboxHost` returns a cancelled run as a result ([Sandbox run outcomes](#sandbox-run-outcomes)).
+`RunBenchmarks` runs. A request reaches the nested sandbox run that executes inside the
+entry too, and ends both. `TGocciaSandboxHost` returns a cancelled run as a result ([Outcomes](sandbox-host.md#outcomes)).
 The compile of the entry, of a module it imports and of a `goccia:ast` parse looks at the request as it looks at the
 deadline ([Timeout](#timeout)), and a request that arrives before the deadline is reported as `gaHostAbort`. Custom
 blocking native functions can reach the abort only when they return or encounter an engine checkpoint. [ADR 0198](adr/0198-an-abort-handle-belongs-to-the-next-run.md) records the design.
@@ -882,15 +904,24 @@ Without a transport, `fetch` (`Goccia.Fetch`) performs each network request on a
 
 A host that answers requests itself, to record what a run received and replay it without the network, to route requests through its own client, or to give a test fixed answers, sets `TGocciaEngine.FetchTransport` (`IGocciaFetchTransport`, `Goccia.FetchTransport`) before the host is prepared ([ADR 0146](adr/0146-embedder-fetch-transport.md)). It belongs to the engine, as the capability set does: a sandbox `runScript` child gets none unless its host gives it one, and the next engine on a pooled thread gets only its own.
 
-- **What still happens first.** `fetch` makes every check it makes for the network: the URL parsed (one `new URL()` refuses is a `TypeError` once `net` allows its host, [ADR 0374](adr/0374-fetch-parses-its-url-with-the-url-standard-before-its-other-checks.md)), the host checked against `net` by name and audited, the method `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, or `DELETE` (with no body on `GET` or `HEAD`), an aborted signal rejecting at once, and the cap of 16 requests in flight, past which a request waits its turn ([ADR 0193](adr/0193-fetch-requests-past-the-worker-cap-wait-their-turn.md)). A request the built-in client would refuse before it connects fails as the client fails it and never reaches the transport: an unsupported scheme, a host of the normalized URL that `net` does not allow (`PermissionDenied`, not audited, as the worker's own check of it is not), the client's refusals of a host before it resolves it, or a control character in the request target or a header (`TypeError`).
+- **What still happens first.** `fetch` makes every check it makes for the network: the URL parsed (one `new URL()` refuses is a `TypeError`, whatever `net` allows, [ADR 0434](adr/0434-one-parser-reads-every-fetch-url.md)), the host checked against `net` by name and audited, the method `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, or `DELETE` (with no body on `GET` or `HEAD`), an aborted signal rejecting at once, and the cap of 16 requests in flight, past which a request waits its turn ([ADR 0193](adr/0193-fetch-requests-past-the-worker-cap-wait-their-turn.md)). A request the built-in client would refuse before it connects fails as the client fails it and never reaches the transport: an unsupported scheme, a host that `net` does not allow (`PermissionDenied`, not audited, as the worker's own check of it is not), or a control character in the request target or a header (`TypeError`).
 - **The request.** `Fetch` is called on the engine's thread, when the request would start a worker: inside the `fetch()` call, or for a request that waited when an earlier one leaves. `TGocciaFetchTransportRequest` carries the method, the normalized URL, the headers, the body bytes (empty for `GET`, `HEAD`, or a request without a body), the redirect mode, the milliseconds left before the run's deadline or the signal's timeout (0: neither), the resolved response ceiling and the capability set. `Fetch` must not run script or call into the engine.
 - **The answer.** `IGocciaFetchResponder.Respond` gives the final response and `Fail` a network error (`TypeError`), or with a denied scope a refusal by the capability (`PermissionDenied`). Either may be called inside `Fetch` or later from any thread; the first answer wins, and a later one returns `False`. The promise settles at the engine's next completion pump on its own thread, after the script's microtasks, never inside the `fetch()` call, and the run waits for an unanswered request as for a network one, until its deadline or the request's signal ends the wait. A signal whose deadline passed is observed before an answer is delivered, so an answer that came too late rejects with the signal's reason. An answer the script never receives (the run ended before it was delivered) leaves the responder cancelled; the engine drops its copy of an answer once it is delivered or dropped.
-- **The response rules.** A status from 200 to 599, status text that is a reason phrase, header names that are tokens, header values without NUL, CR, LF or a character past U+00FF, a final URL that is an absolute http(s) URL, and a body within the ceiling; anything else rejects with `TypeError`. The script reads the body as the transport gives it: a transport that asks for a [compressed response](built-ins-fetch.md#compressed-responses) decodes it, as `FetchOverNetwork` does, and may leave `Content-Encoding` in the headers. Header values lose their surrounding tabs and spaces, a `HEAD` response's and a 204, 205 or 304 response's body is dropped, and `Response.url` is the final URL normalized as the built-in client's is, or the request's URL.
+- **The response rules.** A status from 200 to 599, status text that is a reason phrase, header names that are tokens, header values without NUL, CR, LF or a character past U+00FF, a final URL that is an absolute http(s) URL `new URL()` accepts, without a username or password, and a body within the ceiling; anything else rejects with `TypeError`. The script reads the body as the transport gives it: a transport that asks for a [compressed response](built-ins-fetch.md#compressed-responses) decodes it, as `FetchOverNetwork` does, and may leave `Content-Encoding` in the headers. Header values lose their surrounding tabs and spaces, a `HEAD` response's and a 204, 205 or 304 response's body is dropped, and `Response.url` is the final URL normalized as the built-in client's is, or the request's URL.
 - **Leaving.** A request holds its slot until it leaves the pending set: settled, aborted by its signal, or discarded when the run fails or the engine ends. An abort or a discard cancels the responder (`IsCancelled`), even when an answer was taken but not yet settled, and an answer given after that is refused. A transport that raises from `Fetch` cancels its request, which rejects with `TypeError` (`fetch failed: <message>`).
 - **Forwarding.** `FetchOverNetwork` (`Goccia.Fetch`) performs a request as a worker does, with the hop and address checks, the ceiling, the timeout and the redirect mode, and answers a responder; it blocks, so a recording transport calls it from a thread of its own and wraps the responder to record what it answers. The hops it allows are not audited, the destination it refuses is (as any transport's refusal is), and an abort does not stop it: the request runs to its own deadline, and its answer is refused once the responder is cancelled, unless the caller passes a `TNetworkCancellation` and cancels it. Each hop opens a connection of its own, asks the server to close it and closes it when it ends; a host that passes a `THTTPConnectionPool` (`HTTPClient.Connections`) lets its requests share them, also across engines ([ADR 0315](adr/0315-requests-share-idle-connections-within-an-engine.md)), and several at once when a server speaks HTTP/2 ([ADR 0316](adr/0316-requests-to-one-origin-share-an-http-2-connection.md)); engines that share them must trust each other, because a request's time shows which servers another one used, and a server that signs in a connection rather than a request (NTLM, Negotiate) takes a later request on it for the same user. To show what the request did, it takes an optional event (`THTTPExchangeEvent`, `HTTPClient.Types`) that it calls once for every hop, a failed or refused one included, before it answers the responder; the last hop carries the error of a request that failed ([ADR 0313](adr/0313-the-http-client-reports-each-hop-it-makes-to-its-caller.md)). `THTTPExchange` carries the hop's URL and method, the header fields as they were sent, those that arrived (their names in lower case), the address connected to, whether the connection was reused, the response's protocol, the sizes of the headers and the bodies before decoding, when the hop started, and how long the lookup, the connection, the TLS handshake, the send, the wait for the first byte and the receive each took, from which a host can write a HAR entry (its `connect` includes the handshake). The event runs on the calling thread, one that raises fails the request, and the record carries credentials and cookies as they were sent. A script sees none of it.
 - **What the transport owns.** A transport that performs I/O itself checks every redirect hop and resolved address against `Capabilities`, bounds the request by `TimeoutMilliseconds`, and stops when `IsCancelled` turns true; the worker's guarantees ([Fetch](built-ins-fetch.md#runtime-behavior-and-limits)) are the worker's.
 
-A transport's request records the `net.fetch` name check and the `net.dispatch` that `fetch` makes before the hand-over. The hops a transport allows are not audited; a destination it refuses (`Fail` with a denied scope) is, as a `net.fetch` deny of the scope's host when the answer settles, with the message as its reason ([Capability Audit](capability-audit.md)). `scripts/engine/fetch-transport-test.sh` exercises the contract.
+### A function that answers
+
+<!-- search: answer fetch with a JavaScript function, host function for fetch -->
+`Engine.SetFetchFunction(Handler)` has a function value answer `fetch` in place of the network and of the transport ([ADR 0411](adr/0411-a-function-of-the-host-s-answers-fetch-on-the-engine-s-thread.md)). Set it before the first run. It is called when the engine's pending work runs, never inside `fetch()`, with an object that has `method`, `url`, `headers` (an array of `[name, value]`), `body` (a `Uint8Array` or `null`), `redirect`, `timeoutMs`, `maxResponseBytes` and `signal`. It returns an object with `status`, `statusText`, `headers`, `body` and `url`, or a promise of one. What it leaves out is 200, empty, or the request's URL. A promise that the host settles needs an engine that [runs in steps](running-in-steps.md), since [`Run` does not wait for it](#promises-and-pointers). What it throws rejects the `fetch` with a `TypeError` that has it as text, such as `fetch failed: RangeError: no luck`.
+
+Everything above about the checks before a request and the rules for a response holds here too. In two ways the function is trusted less than a transport. When `url` in its answer is not the request's, `net` has to allow it. The engine does not know which method a redirect led to, so for a request that is neither `GET` nor `HEAD` it has to allow both the request's method and `GET` there. And a name that only the scope `private` allows is refused before the call, because the engine does not see the address. A script can change the prototypes the answer inherits from, and so read one that the engine then refuses. A function that opens connections therefore checks each redirect and each address itself, before it builds its answer. `Engine.NetAllows(URL, Method, Address)` makes the checks of the engine's own client for it: with `''` as the address before it looks a name up, and with each address before it connects to that very one. True without an address is about the name alone. The URL is read as the URL Standard has it, and the function's client has to read it that way too.
+
+### What is audited
+
+A request to a transport or to a function that answers records the `net.fetch` name check and the `net.dispatch` that `fetch` makes before the hand-over. The hops a transport allows are not audited; a destination it refuses (`Fail` with a denied scope), and one that the engine refuses in a function's answer, is, as a `net.fetch` deny of the scope's host when the answer settles, with the message as its reason ([Capability Audit](capability-audit.md)). `scripts/engine/fetch-transport-test.sh` exercises the contract.
 
 On a host without sockets, the applications install one transport of their own, `TGocciaFetchDeviceTransport` (`Goccia.CLI.FetchDevice`), which hands each request to the host through the file `/.goccia/fetch` when the host offers it. An embedder building for WebAssembly can install it too ([WebAssembly — Fetch through the host](webassembly.md#fetch-through-the-host)).
 
@@ -916,7 +947,7 @@ Every application in `source/app` embeds the engine through `TGocciaEngine`, exc
 |---------|------|---------------|
 | `GocciaRunner` | `source/app/GocciaRunner.dpr` | Each entry file on a thread with its own engine: settings, capabilities, audit, globals, virtual modules, `ResultForm` for `--print` and JSON, `RunArtifact` for `.gbc` entries; sandbox mode through `TGocciaSandboxHost` |
 | `GocciaScriptLoaderBare` | `source/app/GocciaScriptLoaderBare.dpr` | The smallest host: `Bare`, a profile from compatibility flags, the limits, `OnWarning` |
-| `GocciaREPL` | `source/app/GocciaREPL.dpr` | One engine for the session on its own thread, each input a Script run, `ResultForm := grfREPL` |
+| `GocciaREPL` | `source/app/GocciaREPL.dpr` | One engine for the session on its own thread (on macOS the main thread), each input a Script run, `ResultForm := grfREPL` |
 | `GocciaTestRunner` | `source/app/GocciaTestRunner.dpr` | `TestMode`, `InstallTestingAPI`, `RunTests`, heap snapshot checks |
 | `GocciaBenchmarkRunner` | `source/app/GocciaBenchmarkRunner.dpr` | `BenchMode`, `InstallBenchmarkAPI`, `RunBenchmarks` |
 | `GocciaBundler` | `source/app/GocciaBundler.dpr` | `CompileArtifact` on a thread per file, nothing run |
@@ -926,7 +957,7 @@ Every application in `source/app` embeds the engine through `TGocciaEngine`, exc
 
 ## Application Base Class
 
-`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without a CLI dependency: `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`).
+`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without the command-line layer of `source/app` (it takes `TCLIUsageError` and its exit code from lwpt's `cli` package, so it needs [`-dCLI_UNICODE_STRINGS`](#building-an-embedding)): `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`).
 
 ```pascal
 type

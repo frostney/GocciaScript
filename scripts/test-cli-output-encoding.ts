@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { BARE, BENCHRUNNER, BUNDLER, REPL, RUNNER, TEST262RUNNER, TESTRUNNER } from "./test-cli/binaries";
-import { ASCII_LOCALE, LATIN1_LOCALE } from "./test-cli/host-paths";
+import { ASCII_LOCALE, LATIN1_LOCALE, LATIN9_LOCALE } from "./test-cli/host-paths";
 import { describeUnreportedRunsSince, runsReported, spawnSync } from "./test-cli/spawn";
 
 /**
@@ -149,7 +149,8 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
           `errorMessage ${JSON.stringify(testEntry?.errorMessage)} ` +
           `queued ${queued.stdout.toString("hex")} listed ${JSON.stringify(listed)}`;
       }
-      const childLine = `Error: ${expected}${EOL}`;
+      // a nested run's texts end their lines in a line feed on every system
+      const childLine = `Error: ${expected}\n`;
       const ok =
         text.exitCode === 1 && output.includes(Buffer.from(`E${expected}: ${expected}${EOL}`)) &&
         json.exitCode === 1 && error.type === `E${expected}` && error.message === expected &&
@@ -226,6 +227,97 @@ export function verifySandboxFileEncoding(runner = RUNNER): void {
   }
   if (failures) failed(failures, "sandbox file encoding");
   console.log("Sandbox file encoding checks passed.");
+}
+
+/** Console text keeps an unpaired surrogate's place in every locale: it is written as U+FFFD is there, `EF BF BD` under
+ * UTF-8 and `?` under a single-byte code page, which used to drop it and join its neighbours (#3652). Each case below
+ * writes the same text to stdout or stderr, once per route: the console methods, print, --print, an uncaught error's
+ * report, the REPL's echo, and the test runner's and the benchmark runner's lines. Its bytes under a UTF-8 locale are
+ * compared with the text, and those under C, ISO-8859-1 and ISO-8859-15 with what each code page has for the UTF-8
+ * run's characters. On Windows, where there is no locale variable and console text is UTF-8, the UTF-8 run is the only
+ * one. */
+export function verifyConsoleLocaleEncoding(): void {
+  const text = String.raw`a\uD800b\uDC00|\u00E9|\u20AC|\u{1F600}|\uFFFD|\uDC00\uD800`;
+  const shown = "a\uFFFDb\uFFFD|\u00E9|\u20AC|\u{1F600}|\uFFFD|\uFFFD\uFFFD";
+  const latin9 = new Map([["\u20AC", 0xa4]]);
+  // the byte each code page writes for a character of `shown`: its own, or `?`
+  const locales: [string, (character: string) => number][] = process.platform === "win32" ? [] : [
+    [ASCII_LOCALE.LC_ALL, (c) => (c <= "\x7f" ? c.charCodeAt(0) : 0x3f)],
+    [LATIN1_LOCALE.LC_ALL, (c) => (c <= "\xff" ? c.charCodeAt(0) : 0x3f)],
+    [LATIN9_LOCALE.LC_ALL, (c) => latin9.get(c) ?? (c <= "\xff" ? c.charCodeAt(0) : 0x3f)],
+  ];
+  // every console method that prints, console.log also with a format, and console.timeEnd also for a timer that has
+  // ended, which prints a warning; only the text is compared, not the time timeLog and timeEnd add
+  const calls = [
+    "console.log(t)", 'console.log("%s", t)', "console.info(t)", "console.debug(t)", "console.warn(t)",
+    "console.error(t)", "console.trace(t)", "console.assert(false, t)", "console.dir(t)", "console.table(t)",
+    "console.count(t)", "console.group(t)", "console.groupCollapsed(t)", "console.time(t); console.timeLog(t)",
+    "console.timeEnd(t)", "console.timeEnd(t)",
+  ];
+  const tmp = mkdtemp("goccia-console-locale-");
+  let failures = 0;
+  try {
+    const script = join(tmp, "console.js");
+    writeFileSync(script, `const t = "${text}";\n${calls.map((call) => `${call};`).join("\n")}\n`);
+    const printed = join(tmp, "print.js");
+    writeFileSync(printed, `"${text}";\n`);
+    const thrown = join(tmp, "throw.js");
+    writeFileSync(thrown, `throw new Error("${text}");\n`);
+    const tested = join(tmp, "name.test.js");
+    writeFileSync(tested, `test("${text}", () => { console.log("${text}"); expect(1).toBe(2); });\n`);
+    const print = join(tmp, "bare.js");
+    writeFileSync(print, `print("${text}");\n`);
+    const benchmarked = join(tmp, "names.js");
+    writeFileSync(benchmarked, 'import { bench, group } from "goccia:microbench";\n' +
+      `group("${text}", () => { bench("${text}", () => 1 + 1); });\n`);
+    // command, stdin, exit code, the least number of times the text is shown
+    const routes: [string, string[], string, number, number][] = [
+      ["GocciaRunner's console", [RUNNER, script], "", 0, calls.length],
+      ["GocciaRunner --sandbox's console", [RUNNER, "--sandbox", script], "", 0, calls.length],
+      ["GocciaScriptLoaderBare's print", [BARE, print], "", 0, 1],
+      ["GocciaTest262Runner --eval-host's print", [TEST262RUNNER, "--eval-host"], `print("${text}");\n`, 0, 1],
+      ["GocciaRunner --print", [RUNNER, "--print", printed], "", 0, 1],
+      ["GocciaScriptLoaderBare --print", [BARE, "--print", printed], "", 0, 1],
+      ["an uncaught error's report", [RUNNER, thrown], "", 1, 1],
+      ["GocciaREPL's echo", [REPL], `"${text}";\n`, 0, 1],
+      ["GocciaREPL's console", [REPL], `console.log("${text}");\n`, 0, 1],
+      ["GocciaTestRunner's lines", [TESTRUNNER, "-P", "--no-progress", tested], "", 1, 3],
+      ["GocciaBenchmarkRunner's lines", [BENCHRUNNER, "--profile-deterministic", benchmarked], "", 0, 4],
+    ];
+    const count = (bytes: Buffer, part: Buffer) => {
+      let found = 0;
+      for (let at = bytes.indexOf(part); at >= 0; at = bytes.indexOf(part, at + part.length)) found++;
+      return found;
+    };
+    for (const [name, command, input, exitCode, least] of routes) {
+      const run = (locale: string) => spawnSync(command, {
+        env: { ...process.env, LC_ALL: locale }, stdin: Buffer.from(input), stdout: "pipe", stderr: "pipe", timeout: 60_000,
+      });
+      const shownBy = (locale: string, line: Buffer) => {
+        const result = run(locale);
+        const times = count(result.stdout, line) + count(result.stderr, line);
+        if (result.exitCode !== exitCode)
+          fail(`${name} under LC_ALL=${locale}: expected exit ${exitCode}, got ${result.exitCode}`);
+        return result.exitCode === exitCode ? times : -1;
+      };
+      const times = shownBy("C.UTF-8", Buffer.from(shown));
+      if (times < least) {
+        fail(`${name} under LC_ALL=C.UTF-8: expected ${JSON.stringify(shown)} at least ${least} times, got ${times}`);
+        failures++;
+        continue;
+      }
+      for (const [locale, byteOf] of locales) {
+        const line = Buffer.from([...shown].map(byteOf));
+        const got = shownBy(locale, line);
+        if (got !== times) {
+          fail(`${name} under LC_ALL=${locale}: expected ${line.toString("hex")} ${times} times, got ${got}`);
+          failures++;
+        }
+      }
+    }
+  } finally { clean(tmp); }
+  if (failures) failed(failures, "console locale encoding");
+  console.log("Console locale encoding checks passed.");
 }
 
 /** Source on stdin is UTF-8 whatever the locale (#2211): each binary that reads a program from stdin gets the same
@@ -571,6 +663,7 @@ if (import.meta.main) {
   verifySandboxFileEncoding(process.argv[2] ?? RUNNER);
   if (!process.argv[2]) {
     verifyReporterEncoding();
+    verifyConsoleLocaleEncoding();
     verifySourceInputEncoding();
     verifyReportEncoding();
   }

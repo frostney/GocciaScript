@@ -204,8 +204,10 @@ reverse — shows up as `vitest file verdict differs`.
 
 `f-lifecycle.test.js` covers hook and describe accounting: the skip cascade under
 a failed `beforeAll` (including into nested suites and from an `async` hook that
-rejects), a failed `afterAll` leaving already-passed tests alone, and
-`beforeEach`/`afterEach` failures failing the test they wrap.
+rejects), a failed `afterAll` leaving already-passed tests alone,
+`beforeEach`/`afterEach` failures failing the test they wrap, the order in which
+several `afterEach`, `afterAll` and `onTestFinished` hooks run and what runs
+after one that throws, and a hook registered while the tests run being ignored.
 
 Counts cannot tell a skipped test from one whose body ran and passed, so each
 case records what actually executed into a module-level marker array, and a
@@ -301,4 +303,5 @@ DIFFRUN_TIMEOUT=25 bun run scripts/test-cli-differential.ts scripts/differential
 
 The `cli` job in both workflows installs the pinned oracle and runs the lane with
 its defaults on every pull request that changes a file the job reads
-([which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)) and on pushes to `main`.
+([which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)) and on pushes to `main` that start `ci.yml`
+([which merges do](build-system.md#which-merges-start-ci-and-engine)).

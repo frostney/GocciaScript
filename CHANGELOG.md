@@ -2,6 +2,320 @@
 
 All notable changes to GocciaScript are documented in this file.
 
+## [0.24.1] - 2026-12-31
+
+### Highlights
+
+- **A class that extends another no longer crashes the engine when it gets too many arguments.** A list too long for what is left of the stack could crash the program, or overwrite other memory without an error. It happened with `Reflect.construct`, with `new` through `bind` or a `Proxy`, and with `super(...)` to a parent that itself extends a class. The script now gets a `RangeError: Maximum call stack size exceeded`, which it can catch. The fault is in every version from 0.18.0 to 0.24.0 (#4023).
+- Nothing else changes from 0.24.0. The other changes made since then come with 0.25.0.
+
+### 🐛 Fixed
+
+- fix(vm): throw a RangeError when a derived class is constructed with more arguments than the stack has room for (#4022) (#4023)
+
+## [0.24.0] - 2026-12-30
+
+### Highlights
+
+#### Hot loops on Linux compute the right values
+
+- On Linux x64, 0.22.0 and 0.23.0 can give a wrong value, or crash, in an ordinary program: a loop that runs often enough to be optimized could mix up its local variables or the types of its values. No option is needed for it to happen, so everyone who runs either version on Linux x64 should update. Other platforms do not have this optimizer (#3861, #3872, #3892).
+
+#### Programs over files in memory
+
+- Any Free Pascal program can run scripts over files that it holds in memory, with quotas, read-only paths and a list of what a run changed. `TGocciaSandboxHost` no longer needs the command-line units, and everything runs on the thread that calls it ([guide](https://www.gocciascript.dev/docs/sandbox-host)) (#3740).
+- `--timeout`, `--max-instructions` and `--max-memory` hold for a sandboxed script and all the scripts it starts together. Each script it started used to get limits of its own (#3835).
+
+#### More for hosts that embed the engine
+
+- In an engine that runs in steps, a host function can return a promise and settle it later. A host can tie a pointer to a script object. A function of the host's can answer `fetch` or load modules ([guide](https://www.gocciascript.dev/docs/embedding)) (#3811).
+- On Linux x64, engines on several threads all run compiled code at the same time. Only one thread did before (#3738).
+- A host that links compiled scripts into its program can have each function read on its first call, which saves memory for a large library (#3761).
+
+#### Faster dates, big numbers and formatting
+
+- Most `Date` operations are up to ten times as fast on Linux x64 and Intel Macs (#3739).
+- `format` and `formatToParts` of an `Intl.DateTimeFormat` that is used again are at least ten times as fast (#3903).
+- Large BigInts are read and printed much faster: one of 80,000 digits becomes text in about 40 ms instead of 1.6 s (#3813).
+
+#### Timers that take no real time
+
+- `GocciaRunner --virtual-timers` gives a script `setTimeout` and `setInterval`. A wait of three days is over at once, and the script's clocks go on by three days ([guide](https://www.gocciascript.dev/docs/virtual-timers)) (#3949).
+
+#### Unicode 18
+
+- Identifiers, `\p{…}`, upper and lower case, normalization, URLs and JSON5 know the characters of Unicode 18.0.0 (#3841).
+
+#### Tests closer to Vitest
+
+- `vi.mock` also applies to packages, CommonJS files, import-map names and aliases, and to imports with a type, such as JSON (#3845, #3870, #3960).
+- A `describe` function can be `async`. `expect(value, "message")`, `vi.isMockFunction` and `vi.defineHelper` are new, and `mock.instances` is filled (#3751).
+
+#### Fixed
+
+- `/` and `%` of BigInts gave wrong results for many divisors of more than 64 bits (#3783).
+- `y = y++` keeps the old value of a local variable (#3900), `++` and `--` accept an object that converts to a BigInt (#3893), and `super.x` in an arrow function calls a getter with the right `this` (#3897).
+- On Linux, a script that opens two libraries by path gets both, where the second was the first one again (#3978). On ARM Macs, C functions get small structs and variadic arguments right when they are passed on the stack (#3755).
+- On macOS, a script that `GocciaRunner` runs can open a window again (#3910).
+- With `--max-memory`, a loop in a function that replaces a large string or array in a local variable no longer needs memory for the old one too, unless it is a parameter or a closure uses it (#3759, #3909).
+- An answer to `fetch` arrives while the script waits with `Atomics.waitAsync` (#3964).
+- `import()` loads a module again after every save, also after two within one second (#3946).
+- Packages that `--allow-import=node_modules` finds above the project, as in a monorepo, load (#3832). `--add`, `--install` and `--update` also pin what a package imports with `import.defer()`, `import.source()`, a template or an empty type (#3775, #3821).
+
+#### Upgrade notes
+
+Code that worked in 0.23.0 can behave differently. Every bytecode file (`.gbc`) must be compiled again (#3761).
+
+**JavaScript**
+
+- **Regular expressions:** `/[\d-a-z]/` matches a digit, `-`, `a` or `z`, no longer the letters between (#3887). With `i` but without `u` or `v`, a Greek letter with iota subscript no longer matches its capital, as in `/\u1f80/i.test("\u1f88")` (#3963).
+- **`{ __proto__: __proto__ }`** sets the object's prototype, where it made an own property (#3792).
+- **Errors in code that never runs** are reported before anything runs, such as `if (false) g() = {y = 1};` in non-strict code. With `--warning-unsupported-features`, so are those in skipped statements, such as `var yield = 1;` in strict code (#3795).
+- **`i = i++`** on a local variable leaves it as it is, where it used to count up (#3900).
+- **Error positions:** a repeated name is reported where it repeats, and a bad enum value at the value, no longer at the start of the declaration or the last member (#3732).
+- **`--deterministic`** also sets the default locale to `en-US`, where it was the machine's (#3929).
+
+**TypeScript**
+
+- A key or a default inside a type has to be a whole expression, so `{ [a.]: string }` and `(p = a +) => void` are `SyntaxError`s (#3772).
+- With `--strict-types`, a function type is also checked when a key or a default in its parameters holds `<`, `>` or a shift (#3725, #3788).
+
+**Modules**
+
+- **Virtual modules:** `./x.js` in a virtual module such as `mem:/a.js` means the virtual module `mem:/x.js`, never a file (#3793). `import.meta.url` in one with a bare name, such as `addr`, is that name and no longer a `file:` URL, so `new URL("./data.txt", import.meta.url)` throws there (#3838).
+- **A script in `/`** or directly on a Windows drive has that directory as its project, so its imports may read any file below it. Before, the project was the current directory (#3862).
+- **Lockfiles:** `--install --frozen` can fail for a package whose lockfile misses files that are now found. Run `--install` once (#3775, #3821).
+- **Configuration:** a path in `globals`, `modules`, `alias` or a permission that holds half of a surrogate pair is an error, where it named another file or nothing. An import map given to `--install` has to exist (#3677).
+
+**Tests**
+
+- **`describe`** functions run after the rest of the file, no longer where they stand. Code after a `describe` cannot use what its function sets up (#3751).
+- **Cleanup:** `afterAll` hooks and `onTestFinished` callbacks run last to first. A hook that is registered inside a running test or hook is ignored (#3850).
+- **`test` or `describe`** called inside a running test throws, as in Vitest. Make the outer `test` a `describe` (#3751).
+- **`vi.spyOn`** on a method that is already a mock of `vi` returns that mock, not a second one, so earlier calls still count. Call `vi.restoreAllMocks()` in an `afterEach`, and `vi.clearAllMocks()` too if the method is a `vi.fn()` (#3928).
+- **`vi.mock`** calls that had no effect before now apply, such as those for packages. One for a package now fails the file unless its factory is a synchronous arrow function that returns an object literal directly, such as `() => ({ get: vi.fn() })`, with every export that the test and the code it tests import. A relative path in a mock's factory starts from the test file, no longer from the mocked module (#3845).
+
+**Sandbox and command line**
+
+- Scripts that a sandboxed script starts share its limits, so raise `--timeout`, `--max-instructions` or `--max-memory` if they need more together (#3835).
+- What a sandboxed script prints counts against `--max-memory`, and so does printed text that `--output=json` or `compact-json` collects. At the limit `console.log` throws a `RangeError`. With `--silent`, the JSON report leaves printed text out (#3898).
+- A new file name in the sandbox has at most 255 UTF-16 code units and a path 8,192; a longer one fails with `ENAMETOOLONG`. A write that a quota refuses leaves the file as it was, where it used to empty it. The shell's `>` still empties its file first (#3831).
+- `result` of `runScript` is a copy that keeps a date and a BigInt. Bytes come as a `Uint8Array`, an error with its name and message only, and a promise as the value it gives. A `Map`, a `Set` or a function is `undefined`. Most of these were plain objects before (#3922).
+
+**Pascal hosts and builds from source**
+
+- **Building:** a project that depends on GocciaScript needs lwpt's packages in version 1.1.0 (#3817). Releases are built with Free Pascal 3.3.1+23 (#3822). `-dCLI_UNICODE_STRINGS` is only needed with units that use lwpt's `cli` package (#3817).
+- **Sandbox:** `TGocciaSandboxHost` is in `Goccia.Sandbox.Host`, no longer in `Goccia.CLI.SandboxHost`, and `CompileRootRuns` is `CompileRuns`. Runs and callbacks are on the thread that calls `Run` and use its stack. Each run had 64 MB of its own (16 MB in a 32-bit program), so give that thread a large stack if scripts nest or recurse deeply. An exception from a callback while a nested run executes ends the whole run; one from `OnConfigureEngine` or `OnEngineTemplate` still ends only that nested run. `TGocciaSandboxDiffFormat` is in `Goccia.Sandbox.Context` (#3740).
+- **Nested runs:** the host's time, instruction and memory limits hold for a run and all it starts together, and `OnConfigureEngine` can lower them for a nested run, not raise them (#3835). A nested run starts with its caller's language profile, configuration, timers, permissions and audit sink ([guide](https://www.gocciascript.dev/docs/sandbox-host#nested-runs)) (#3740).
+- **Threads:** delete calls of `JitTakeThread`, `JitClaimThread` and `JitReleaseThread`. Each thread compiles its own code, and `JitInterpretThread(True)` keeps one in the interpreter (#3738).
+- **Bytecode:** the last parameter of `LoadArtifact` is a set of options. `[aloKeepSuspensionLiveness]` stands for the former `True` (#3761).
+- **Running a module again** under the same file name runs it again, where the second run did nothing (#3803).
+- **Floating point:** making an engine masks floating-point exceptions for its own thread only, no longer for threads started later. If those divide by zero, call `SetExceptionMask` in them (#3796).
+- **Kept output:** a host that keeps the lines from `OnConsole` should count them with `Engine.ChargeHostMemory`, or a script that prints without end can still fill the process (#3898).
+
+
+### ⚡ Performance
+
+- perf(engine): an empty block costs the parser and compiler a third fewer instructions (#3959)
+- perf(parser): report an error in a nest of unclosed for heads in linear time (#3735) (#3819)
+- perf(engine): a class's private names are checked and compiled in linear time (#3906)
+- perf(engine): a statement's fixed cost in the parser and compiler drops by a quarter (#3908)
+- perf(engine): Intl.DateTimeFormat keeps its ICU formatters open between calls (#3903)
+- perf(scripts): check-doc-duplication takes seconds, not minutes, and accepts a file to report on (#3877)
+- perf(engine): a BigInt's text, a nested array's join and formatToParts no longer take quadratic time (#3813)
+- perf(engine): a prototype's change visits only the stores that cached an add (#3744)
+- perf(engine): make Date operations up to ten times as fast on x86-64 Linux and macOS (#3739)
+
+### 🌐 Website
+
+- fix(website): a card on Home keeps its picture on hover until the clip plays (#3993)
+- feat(website): each setting on Home has a switch that changes what its script does (#3945)
+- feat(website): Home shows how to embed the engine, and what to build with it (#3918)
+- feat(website): Home installs first, from the latest release (#3860)
+
+### 🏗️ Internal
+
+- build(benchmarks): GocciaRunner's code layouts have a build entry, and the placement page says what was found for the interpreter (#3953)
+- test(ci): the nightly's choice of build is tested against a simulated GitHub (#3970)
+- test(regexp): keep the compile-cost checks from failing by chance on a busy machine (#3905) (#3912)
+- docs(npm): the package's page opens with running scripts in your program and extending them with your functions (#3973)
+- docs(ci): the engine workflow's comments give the current reason its tests stand in scripts (#3921)
+- test(engine): the reading that a deadline has to stop takes five times as long as the deadline (#3944)
+- test(engine): a script that prints ok and then crashes fails its engine test (#3939)
+- test(cli): the timeout checks of the test runner hold on a busy machine (#3881) (#3891)
+- ci: a merge that changes only the website or documentation starts no engine builds or tests (#3911)
+- docs: the five pages without an executive summary have one (#3923)
+- ci(docs): a page a pull request grows keeps 40 lines under its limit, so two open ones can both merge without turning main red (#3879)
+- ci: the nightly can publish a passing commit after main changes a workflow file (#3907)
+- test(cli): the memory check of 600,000 async calls no longer fails by chance (#3855)
+- chore(json5): bump suite pin to 6d21f2f8 (#2853)
+- ci: the engine test scripts run whole outside GitHub too (#3869)
+- build: compile with FPC 3.3.1+23, so that a script called back from C on Windows x64 leaves the caller's registers as they were (#3822)
+- chore(deps): build with lwpt 1.1.0, whose HTTP client refuses .invalid hosts in every build (#3817)
+- ci: a new engine test no longer changes a workflow file (#3829)
+- docs(adr): record that a host has no way to install eval (#3857)
+- ci: a download that breaks off is tried again instead of failing the job (#3809)
+- test: the nested-run timeout checks pass on a machine that stalls (#3756) (#3780)
+- docs(release): the 0.23.0 notes say on which platforms the programs are smaller (#3776)
+- test: check arguments.length once per case, so that the heap-snapshot step of CI takes half as long (#3750)
+- test: the module-load tests pass on a slow machine (#3466) (#3718)
+- test(engine): the deadline end test counts only the wait it is about (#3760)
+
+### 🐛 Fixed
+
+- fix(modules): a module saved twice within one second is loaded again by a later import() (#3946)
+- fix(ffi): on Linux, a script that opens two libraries by path gets both, not the first one twice (#3976) (#3978)
+- fix(testing): an import with a `type` attribute of a module mocked by `vi.mock` gets the mock (#3846) (#3960)
+- fix(regexp): `--` and `&&` over `\q{…}` strings no longer take quadratic time or run past the deadline (#3875) (#3975)
+- fix(regexp): with `i` alone, a Greek letter with iota subscript no longer matches its capital (#3882) (#3963)
+- fix(engine): a fetch that starts between two Atomics.waitAsync waits is answered while the script goes on waiting (#3964)
+- fix(engine): --deterministic prints numbers and dates the same under every machine locale (#3929)
+- fix(vitest): vi.restoreAllMocks puts the original method back after two spies on it (#3928)
+- fix(ci): the nightly finds a passing build even after more than 30 merges (#3967)
+- fix(cli): a syntax error with --source-map names its file, line and code on every system (#3931)
+- fix(benchmarks): the PR comparison's code layouts put hot code at every place in a cache line (#3937) (#3952)
+- fix(parser): a scan ahead reads `await` in a class field's initializer as the parse does (#3735) (#3874)
+- fix(parser): a scan ahead reads a slash as the parse does (#2700, #2747, #2783, #3608, #3786) (#3806)
+- fix(testing): a `vi.mock` of a CommonJS package or `.cjs` file is applied instead of refused (#3808) (#3870)
+- fix(regexp): a character class matches every member however many ranges it is written with, and `[\d-a-z]` has no range from `a` to `z` (#3834) (#3887)
+- fix(engine): `y = y++` keeps the old value of a local `y`, and `y` changes only when its assignment is due (#3890, #3896) (#3900)
+- fix(engine): text that a host keeps until a run ends counts against the memory limit (#3898)
+- fix(engine): `super.x` in an arrow function reads a getter with the method's `this` (#3883) (#3897)
+- fix(engine): a hot loop's locals keep their values when it leaves optimized code without a throw (#3892)
+- fix(modules): import.meta names a virtual module by its address, a bare name as it is and a file path as its URL (#3838)
+- fix(gc): replacing a local's value no longer needs memory for the old one too, unless a closure captures it (#3733) (#3909)
+- fix(engine): `++` and `--` accept an object that converts to a BigInt (#3884) (#3893)
+- fix(engine): a hot loop checks the type a value has now, not the type it had before (#3872)
+- fix(cli): on macOS a run's only script runs on the main thread, so it can open a window (#3910)
+- fix(scripts): run-cli-checks names the programs a check needs that are not built, before it starts any (#3876)
+- fix(engine): a host's floating-point settings no longer reach threads started later (#3796)
+- fix(sandbox): the host's time, instruction and memory limits hold for a script and its nested runs together (#3835)
+- fix(engine): a throw from optimized code gives the handler the value every local has then (#3861)
+- fix(modules): import.meta.resolve follows the import map as an import does, and granted packages above the project load (#3832)
+- fix(testing): `afterAll` hooks and `onTestFinished` callbacks run last to first, and a hook registered while tests run is ignored (#3850)
+- fix(engine): a WebAssembly run from C:\p finds its files as elsewhere (#3862)
+- fix(testing): vi.mock applies to packages, import-map names and aliases, and a factory imports from its test file (#3789, #3790) (#3845)
+- fix(sandbox): a file that is emptied or cut gives its memory back, and a write past a quota changes nothing (#3831)
+- fix(parser): a computed key that starts with `[name in` is an expression in a function type's parameters (#3721) (#3788)
+- fix(tools): package installs follow imports with an empty `type` or type arguments (#3799) (#3821)
+- fix(build): a program and its fault-injection variant build in one `lwpt build` (#3807)
+- fix(modules): a module entry runs again under its file name (#3803)
+- fix(testing): a test file named through a link or a Windows short name keeps its vi.mock (#3766) (#3804)
+- fix(engine): a collection frees what a script dropped in a temporary or a returned call's registers, so the next allocation is not refused (#3759)
+- fix(engine): on macOS, setting the machine's clock no longer moves a time limit (#3774) (#3779)
+- fix(modules): a relative import in a virtual module names the module at its address, never a file (#3793)
+- fix(parser): an expression that is read and never run keeps its early errors (#3795)
+- fix(engine): `{ __proto__: __proto__ }` sets the object's prototype (#3791) (#3792)
+- fix(tools): package installs follow import.defer(), import.source() and template specifiers (#3722) (#3775)
+- fix(console): an unpaired surrogate keeps its place in printed text under every locale (#3652) (#3782)
+- fix(ffi): on ARM macOS, pass small structs, unions and variadic arguments on the stack where C reads them (#3753) (#3755)
+- fix(ci): the nightly also publishes a main commit whose hand-started CI run passed (#3802)
+- fix(parser): a type reads its computed keys and defaults as TypeScript's parser does, so `[a.]` and `(p = a +) => void` are refused (#3598, #3719, #3720) (#3772)
+- fix(bigint): / and % give the right quotient and remainder for a divisor of more than 64 bits (#3778) (#3783)
+- fix(testing): an async describe keeps its suite, a test waiting out the timer limit fails alone, and expect takes a message (#3673, #3694, #1278, #1560) (#3751)
+- fix(engine): a path with an unpaired surrogate names no file, and goccia:ast returns its text whole (#2852, #2758, #2964) (#3677)
+- fix(ci): the pull request benchmark comparison builds both sides on one commit of main, so what main gained is no longer marked as the pull request's (#3765) (#3767)
+- fix(parser): an error points at the text that is wrong: a repeated name where it repeats, an enum member at its initializer, and U+2028 or U+2029 ends a line everywhere (#2769, #2932, #2949) (#3732)
+- fix(parser): the arrow probe's read of a return type goes on where an earlier read ended (#2884, #3074) (#3731)
+- fix(engine): a function type is enforced whatever its parameters hold, and a property named import is no import (#2733, #2716) (#3725)
+
+### 🚀 Added
+
+- feat(cli): GocciaRunner --virtual-timers gives a script setTimeout, and a wait of three days takes no real time (#3949)
+- feat(website): an Examples page with nine programs to copy, which CI runs (#3943)
+- feat(jit): run compiled code in a library opened with dlopen, and on several threads at once (#3738)
+- feat(npm): a program gives a script functions of its own and gets its last value (#3922)
+- feat(library): a C program answers fetch and modules, makes promises, and ties pointers to objects (#3811) — the C library is in the source only; no release archive holds it yet
+- feat(engine): move the Unicode tables to 18.0.0, so identifiers, `\p{…}`, case mapping, URL and JSON5 know its new characters (#2809) (#3841)
+- feat(embedding)!: run programs over files in memory from any host, nested runs included, on the caller's thread (#3740) — breaking for hosts of `TGocciaSandboxHost`: its unit is `Goccia.Sandbox.Host`, `CompileRootRuns` is `CompileRuns` and compiles nested runs too, callbacks arrive on the thread that called `Run`, with that thread's stack, an exception from a callback while a nested run executes ends the whole run, and `TGocciaSandboxDiffFormat` is in `Goccia.Sandbox.Context` (docs/sandbox-host.md)
+- feat(library): call GocciaScript from C and any language that can, through a versioned C interface with statuses, counted values and callbacks (#3729) — the C library is in the source only; no release archive holds it yet
+- feat(engine): a host can have its bytecode read function by function, on the first call (#3761)
+
+## [0.23.0] - 2026-12-28
+
+### Highlights
+
+#### GocciaScript as a dependency
+
+- A Free Pascal project can now depend on the engine's source by version, with [lwpt](https://github.com/frostney/lwpt) 1.0 or later. Its `lwpt.toml` names `gocciascript`, and `lwpt install` and `lwpt build` do the rest. The [embedding guide](https://www.gocciascript.dev/docs/embedding) has a complete `lwpt.toml` to copy (#3671).
+- lwpt also builds, tests and formats GocciaScript itself, in place of `build.pas` and `format.pas`. Its packages replace GocciaScript's own copies of the version, command-line, testing and HTTP client code (#3671).
+- On Linux and macOS the programs are a quarter to a third smaller, because unused code is left out: `GocciaRunner` for macOS arm64 is 16.3 MB, where it was 23.9 MB (#3671).
+
+#### Several engines on one thread
+
+- A Pascal host can make any number of engines on one thread, each apart from the others, and a host function of one may call another ([guide](https://www.gocciascript.dev/docs/several-engines)). A second engine used to overwrite the first without an error (#3706).
+- One engine can also have further realms, each with a global object and web globals of its own, such as `URL`, `console` and events, for documents that run beside each other. `CreateHostRealm` makes one ([guide](https://www.gocciascript.dev/docs/raw-values#further-realms)) (#3726).
+
+#### Fixed
+
+- `goccia:semver` gives node-semver's answers for ranges it got wrong. `> 1.2.3` matched only `1.2.3`, `^1.2.3-beta.2` missed `1.2.3-beta.3`, and `-2.3.4` meant any version. `inc` makes a prerelease without an identifier, where it returned `null`, and follows its last argument, `identifierBase`. `subset` and `ltr` no longer give wrong answers, such as `subset("*", ">=1")` being `true` (#3671).
+- `--` ends the options of `GocciaRunner`, `GocciaTestRunner`, `GocciaBenchmarkRunner` and `GocciaBundler`, so `GocciaRunner -- --app.js` runs the file `--app.js` (#3671).
+- TypeScript files can give an optional call type arguments, as in `f?.<string>(x)` (#3716).
+- In TypeScript files, more types are read: modifiers such as `{ public a: T }`, and in `.tsx` a generic function type as a value's type argument (#3716), members separated by `;` in an object type inside a default value or a computed key (#3698), and a division after `new C<X>` in a type alias, an interface or a `declare` declaration (#3685).
+- An import or export name written as the string `"*namespace*"`, `"*defernamespace*"` or `"*source*"` is an ordinary name. Modules and `Map`s whose names are chosen to collide no longer take quadratic time (#3705).
+- `--max-memory` holds where it could be passed by up to 36%: a loop that grows one array, many waiting promise jobs, and a promise with many reactions. Looking up keys that no object has no longer uses up memory for good (#3717).
+
+#### Upgrade notes
+
+Code that worked in 0.22.0 can behave differently. Bytecode files keep their format: the few that import the name `"*defernamespace*"` as a string must be compiled again. One that imports `"*namespace*"` still loads, but gets its fix only when it is compiled again (#3705).
+
+**`fetch` and network permissions** (#3671)
+
+- **Public addresses:** a `net` grant for every host, or for a host name, no longer reaches addresses for documentation, benchmarking or 6to4, such as `192.0.2.1`. Name the address or its range as well, or allow `private`, which also opens loopback and the local network.
+- **Scopes:** a host that ends in a number has to be a full IP address without leading zeros, so `--allow-net=010.0.0.1` and `--deny-net=8.8.8` are errors. An IPv6 address with a zone, such as `fe80::1%eth0`, is also an error.
+- **Redirects** that turn a request into a `GET` also drop `Content-Digest`, `Content-Disposition`, `Content-MD5`, `Content-Range`, `Digest`, `Last-Modified` and `Repr-Digest`.
+- **Messages** of some failed connections, and of bodies that are cut off or malformed, have new wording. They are still `TypeError`s.
+- **HTTPS on Linux:** a new connection takes about 10 ms longer, because each one reads the system's certificates. A request that reuses an open connection takes no longer. A replaced certificate file now takes effect without a restart.
+
+**JavaScript syntax**
+
+- No property access, call or template can follow `x++` or `x--` directly: `x++.y`, `x++[0]`, `x++()`, ``x++`t` `` and `x++?.y` are `SyntaxError`s, as in other engines. Write `(x++).y`. A `[`, a `(` or a template on the next line starts a new statement, where it used to continue the `x++`. After a declaration such as `const z = x++`, it is a `SyntaxError` unless `--compat-asi` is on. A `.` or `?.` on the next line always is (#3710).
+- An arrow function used as a condition needs parentheses: `(() => {}) ? a : b` (#3710).
+- An invalid regular expression that also repeats something too often, such as `/a{99999999}(/`, is a `SyntaxError` even in code that never runs (#3730).
+
+**`goccia:semver`** (#3671)
+
+- **Versions:** `=1.2.3` and `V1.2.3` are no longer versions. `valid` returns `null` for them and `satisfies` returns `false`, while `major`, `sort` and comparisons such as `gt` throw a `TypeError`. `clean` still turns `=1.2.3` into `1.2.3`.
+- **Ranges:** `V1.2.3`, `==1.2.3`, `1.x.3` and `1.2-beta` are no longer ranges, so `validRange` returns `null`.
+- **`{ loose: true }`** still accepts `=1.2.3` and `==1.2.3`, and now also `01.2.3`, but none of the others.
+- **`sort` and `rsort`** sort the array they are given, where they returned a new one. Pass a copy to keep the order. `simplifyRange` sorts its array too.
+- **Wrong types:** `clean` throws a `TypeError` for a value that is not a string, and `satisfies` for a number as the version, where they returned `null` and `false`. A range has to be a string, a `Range` or a `Comparator`: for a number such as `18`, `satisfies` returns `false` and `validRange` returns `null`, while `minVersion` and `intersects` throw a `TypeError`. The `intersects` method of a `Range` takes a `Range` and that of a `Comparator` a `Comparator`, no longer a string.
+- **Prereleases:** with `{ includePrerelease: true }`, `^1.2.3` and `~1.2.3` no longer match `1.2.3-alpha`, and `coerce` keeps the prerelease.
+- **Others:** the range `>*` matches nothing, where it matched everything. `coerce` with `{ rtl: true }` reads `1.2.3.4` as `2.3.4`, where it gave `4.0.0`.
+
+**TypeScript**
+
+- `let v: (x = n > { a: 1; b: 2 }) => void` is a `SyntaxError`, as in TypeScript (#3698).
+- `n++! / 2` is also a `SyntaxError`; write `(n++)! / 2`. So is `import type yield = require("./m.js")`, because `yield` is a reserved word in modules (#3710).
+- These are `SyntaxError`s too, as in TypeScript: a keyword of a type written with an escape, such as `\u0061ny`, `debugger` as a tuple element or type argument, such as `[debugger]`, and an arrow function's type parameter list that starts with `in`, such as `<in T,>(x: T) => x`. In JSX, so is an element after a `.`, such as `h.<div />` (#3716).
+
+**Pascal hosts and builds from source**
+
+- **Building:** install lwpt 1.0 or later and run `lwpt build --mode release` instead of `./build.pas --prod` ([guide](https://www.gocciascript.dev/docs/build-system)) (#3671).
+- **Your own compile command** needs `-dHTTPCLIENT_UNICODE_STRINGS`, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS`, and the source folders of lwpt's `semver` and `httpclient` packages on its unit path. With a unit that uses lwpt's `cli` package, such as `Goccia.Application` and most `Goccia.CLI.*` units, it also needs `-dCLI_UNICODE_STRINGS` and that package's source folder (#3671).
+- **Shared connections:** `CreateHTTPConnections` is gone. Pass `FetchOverNetwork` a `THTTPConnectionPool` from `HTTPClient.Connections`. Without one, each redirect opens a connection of its own. Most types of `HTTPTypes`, such as `THTTPExchangeEvent`, are now in `HTTPClient.Types`, and `TNetworkCancellation` is in `HTTPClient.Cancellation`. `THTTPRequestOptions` replaces `THTTPRequestPolicy` (#3671).
+- **Several engines:** `SetSandbox` is refused on a thread that has an engine; use `Engine.Sandbox`. Where a thread has several engines, a hook such as `SetFileReadHook`, set before `Create`, reaches only the first; set it after each `Create` (#3706).
+
+
+### 🐛 Fixed
+
+- fix(engine): a read of a key no object holds keeps nothing, and array and job-queue growth stay within the memory limit (#3634, #3655, #3669) (#3717)
+- fix(engine): early errors for a cover-initialized name in an assignment target, a rest element's initializer and a pattern beside the RegExp count limit (#3700, #2710, #3122) (#3730)
+- fix(parser): read type keywords however written, and an optional call's type arguments (#3680) (#3716)
+- fix(parser): report an error deep in nested loop heads in linear time, and refuse an arrow before `?`, a chain after `x++` and `let` in an erased import (#3642) (#3710)
+- fix(ci): let the clean-up after a merge remove a worktree that was built with lwpt (#3734)
+- fix(ci): start each PR benchmark run's stack at another place (#3727)
+- fix(parser): a `;` ends a member of an object type anywhere in an expression inside a type, not only right after `as`, `satisfies`, `<` or `=>` (#3698)
+- fix(engine): read a string module name as a name whatever its text, and load names built to collide in linear time (#3660, #3661) (#3705)
+- fix(engine): pre-parse nested cover grammars once, exit 1 for a script that does not parse, and start test scripts off a 50 ms limit (#2857, #2858, #3683) (#3703) — the exit status is that of the `goccia` engine binary, which is in no release archive; the faster pre-parse also reaches `GocciaTest262Runner` and Pascal hosts with an unrestricted profile
+- fix(parser): a `/` after `new C<X>` or an asserted type divides in type aliases, interfaces and `declare` declarations (#3685)
+
+### 🚀 Added
+
+- feat(embedding): an engine can have further realms with the host's web globals of their own (#3726)
+- feat: build, test and format with lwpt instead of build.pas and format.pas, and fetch through its HTTP client (#3671)
+- feat(engine): let one thread hold several engines, each apart from the others (#3706)
+
 ## [0.22.0] - 2026-12-27
 
 ### Highlights

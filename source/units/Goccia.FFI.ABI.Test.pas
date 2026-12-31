@@ -17,8 +17,14 @@ type
       const ARegisterIndex, AStackOffset: Integer);
     procedure TestMixedScalarClassification;
     procedure TestHighArityPlacement;
+    procedure TestI386StackSize;
     procedure TestWin64VariadicFloatMirroring;
+    procedure ExpectSpilledSmallAggregates(const AABI: TGocciaFFIABI;
+      const AHFAOffset, ALastOffset, AStackSize: Integer);
+    procedure TestDarwinARM64SpilledSmallAggregates;
+    procedure TestOtherARM64SpilledSmallAggregates;
     procedure TestDarwinARM64VariadicTailPlacement;
+    procedure TestDarwinARM64VariadicTailAfterFixedStackArgument;
     procedure TestWinARM64VariadicUsesIntegerRegisters;
     procedure TestWinARM64VariadicSplitsAcrossX7;
     procedure TestWinARM64VariadicSplitsPartialSlot;
@@ -33,10 +39,18 @@ begin
     TestMixedScalarClassification);
   Test('high arity arguments spill through the ABI planner',
     TestHighArityPlacement);
+  Test('i386 stack arguments take up what a stdcall function removes',
+    TestI386StackSize);
   Test('Win64 variadic floats are mirrored into integer registers',
     TestWin64VariadicFloatMirroring);
+  Test('Darwin ARM64 small aggregates start at eight-byte stack slots',
+    TestDarwinARM64SpilledSmallAggregates);
+  Test('Linux and Windows ARM64 stack arguments all start at eight-byte slots',
+    TestOtherARM64SpilledSmallAggregates);
   Test('Darwin ARM64 variadic tails use stack slots',
     TestDarwinARM64VariadicTailPlacement);
+  Test('Darwin ARM64 variadic tails start at an eight-byte stack slot',
+    TestDarwinARM64VariadicTailAfterFixedStackArgument);
   Test('Windows ARM64 variadic calls pass every argument in integer registers',
     TestWinARM64VariadicUsesIntegerRegisters);
   Test('Windows ARM64 variadic aggregates split between x7 and the stack',
@@ -157,6 +171,58 @@ begin
   end;
 end;
 
+procedure TFFIABITests.TestI386StackSize;
+
+  // Takes over the references to the descriptors.
+  function StackSizeOf(const AArguments: array of TGocciaFFITypeDescriptor;
+    const AReturnType: TGocciaFFITypeDescriptor): Integer;
+  var
+    Plan: TGocciaFFICompiledSignature;
+    I: Integer;
+  begin
+    Plan := TGocciaFFICompiledSignature.Create(fabiI386Win, AArguments,
+      AReturnType);
+    try
+      Result := Plan.StackSize;
+    finally
+      Plan.Free;
+    end;
+    AReturnType.ReleaseReference;
+    for I := 0 to High(AArguments) do
+      AArguments[I].ReleaseReference;
+  end;
+
+  function Scalar(const AType: TGocciaFFIType): TGocciaFFITypeDescriptor;
+  begin
+    Result := TGocciaFFITypeDescriptor.CreateScalar(AType);
+  end;
+
+  function ArrayOf(const AType: TGocciaFFIType;
+    const ACount: Integer): TGocciaFFITypeDescriptor;
+  var
+    Element: TGocciaFFITypeDescriptor;
+  begin
+    Element := Scalar(AType);
+    Result := TGocciaFFITypeDescriptor.CreateArray(Element, ACount);
+    Element.ReleaseReference;
+  end;
+
+begin
+  Expect<Integer>(StackSizeOf([], Scalar(fftVoid))).ToBe(0);
+  Expect<Integer>(StackSizeOf([Scalar(fftI8), Scalar(fftU16)],
+    Scalar(fftI32))).ToBe(8);
+  Expect<Integer>(StackSizeOf([Scalar(fftF64), Scalar(fftF32)],
+    Scalar(fftF64))).ToBe(12);
+  Expect<Integer>(StackSizeOf([Scalar(fftI32), Scalar(fftI64)],
+    Scalar(fftVoid))).ToBe(12);
+  Expect<Integer>(StackSizeOf([ArrayOf(fftU8, 5), Scalar(fftI32)],
+    Scalar(fftVoid))).ToBe(12);
+  // An aggregate of 8 bytes comes back in registers, a larger one through a
+  // pointer that is an argument of its own.
+  Expect<Integer>(StackSizeOf([Scalar(fftI32)], ArrayOf(fftI32, 2))).ToBe(4);
+  Expect<Integer>(StackSizeOf([Scalar(fftI32)], ArrayOf(fftF64, 3))).ToBe(8);
+end;
+
 procedure TFFIABITests.TestWin64VariadicFloatMirroring;
 var
   Arguments: array[0..1] of TGocciaFFITypeDescriptor;
@@ -187,6 +253,94 @@ begin
   end;
 end;
 
+{ Fills x0-x7 and d0-d7, then puts a u8 on the stack before each of: a struct of three u8, a struct of one i32, a
+  struct of three i32, a union of three i32 and twelve u8, a struct of two f32 and nothing. Every ARM64 ABI has the
+  first four aggregates and the u8 beside them at the same offsets; the caller says where the f32 pair and the last u8
+  are, and how large the stack is. }
+procedure TFFIABITests.ExpectSpilledSmallAggregates(const AABI: TGocciaFFIABI;
+  const AHFAOffset, ALastOffset, AStackSize: Integer);
+const
+  FIRST_ON_STACK = 16;
+  STACK_OFFSETS: array[0..8] of Integer = (0, 8, 16, 24, 32, 40, 56, 64, 80);
+var
+  Arguments: array[0..FIRST_ON_STACK + 10] of TGocciaFFITypeDescriptor;
+  U8, I32, F32, ReturnType: TGocciaFFITypeDescriptor;
+  Plan: TGocciaFFICompiledSignature;
+  I: Integer;
+
+  function Field(const AName: string; const AType: TGocciaFFITypeDescriptor): TGocciaFFIFieldDescriptor;
+  begin
+    Result.Name := AName;
+    Result.TypeDescriptor := AType;
+    Result.Offset := 0;
+  end;
+
+  function UnionOfArrays: TGocciaFFITypeDescriptor;
+  var
+    Ints, Bytes: TGocciaFFITypeDescriptor;
+  begin
+    Ints := TGocciaFFITypeDescriptor.CreateArray(I32, 3);
+    Bytes := TGocciaFFITypeDescriptor.CreateArray(U8, 12);
+    Result := TGocciaFFITypeDescriptor.CreateUnion([Field('ints', Ints), Field('bytes', Bytes)]);
+    Ints.ReleaseReference;
+    Bytes.ReleaseReference;
+  end;
+
+begin
+  U8 := TGocciaFFITypeDescriptor.CreateScalar(fftU8);
+  I32 := TGocciaFFITypeDescriptor.CreateScalar(fftI32);
+  F32 := TGocciaFFITypeDescriptor.CreateScalar(fftF32);
+  for I := 0 to 7 do
+  begin
+    Arguments[I] := TGocciaFFITypeDescriptor.CreateScalar(fftI32);
+    Arguments[8 + I] := TGocciaFFITypeDescriptor.CreateScalar(fftF64);
+  end;
+  for I := 0 to 5 do
+    Arguments[FIRST_ON_STACK + 2 * I] := TGocciaFFITypeDescriptor.CreateScalar(fftU8);
+  Arguments[FIRST_ON_STACK + 1] := TGocciaFFITypeDescriptor.CreateStruct([Field('a', U8), Field('b', U8),
+    Field('c', U8)]);
+  Arguments[FIRST_ON_STACK + 3] := TGocciaFFITypeDescriptor.CreateStruct([Field('a', I32)]);
+  Arguments[FIRST_ON_STACK + 5] := TGocciaFFITypeDescriptor.CreateStruct([Field('a', I32), Field('b', I32),
+    Field('c', I32)]);
+  Arguments[FIRST_ON_STACK + 7] := UnionOfArrays;
+  Arguments[FIRST_ON_STACK + 9] := TGocciaFFITypeDescriptor.CreateStruct([Field('a', F32), Field('b', F32)]);
+  ReturnType := TGocciaFFITypeDescriptor.CreateScalar(fftVoid);
+  try
+    Plan := TGocciaFFICompiledSignature.Create(AABI, Arguments, ReturnType);
+    try
+      for I := 0 to High(STACK_OFFSETS) do
+      begin
+        Expect<Integer>(Length(Plan.Arguments[FIRST_ON_STACK + I].Placements)).ToBe(1);
+        ExpectPlacement(Plan, FIRST_ON_STACK + I, 0, fpkStack, -1, STACK_OFFSETS[I]);
+      end;
+      ExpectPlacement(Plan, FIRST_ON_STACK + 9, 0, fpkStack, -1, AHFAOffset);
+      ExpectPlacement(Plan, FIRST_ON_STACK + 10, 0, fpkStack, -1, ALastOffset);
+      Expect<Integer>(Plan.StackSize).ToBe(AStackSize);
+    finally
+      Plan.Free;
+    end;
+  finally
+    ReturnType.ReleaseReference;
+    for I := 0 to High(Arguments) do
+      Arguments[I].ReleaseReference;
+    F32.ReleaseReference;
+    I32.ReleaseReference;
+    U8.ReleaseReference;
+  end;
+end;
+
+procedure TFFIABITests.TestDarwinARM64SpilledSmallAggregates;
+begin
+  // A struct of floating-point numbers and a scalar keep their own alignment.
+  ExpectSpilledSmallAggregates(fabiDarwinARM64, 84, 92, 96);
+end;
+
+procedure TFFIABITests.TestOtherARM64SpilledSmallAggregates;
+begin
+  ExpectSpilledSmallAggregates(fabiAAPCS64, 88, 96, 112);
+  ExpectSpilledSmallAggregates(fabiWinARM64, 88, 96, 112);
+end;
+
 procedure TFFIABITests.TestDarwinARM64VariadicTailPlacement;
 var
   Arguments: array[0..2] of TGocciaFFITypeDescriptor;
@@ -213,6 +367,62 @@ begin
     ReturnType.ReleaseReference;
     for I := 0 to High(Arguments) do
       Arguments[I].ReleaseReference;
+  end;
+end;
+
+procedure TFFIABITests.TestDarwinARM64VariadicTailAfterFixedStackArgument;
+const
+  // where the i32 after each of Tails is
+  NEXT_OFFSETS: array[0..7] of Integer = (16, 16, 16, 24, 32, 40, 16, 16);
+var
+  Arguments: array[0..10] of TGocciaFFITypeDescriptor;
+  Tails: array[0..7] of TGocciaFFITypeDescriptor;
+  U8, I32, F32, F64, ReturnType: TGocciaFFITypeDescriptor;
+  Plan: TGocciaFFICompiledSignature;
+  I: Integer;
+begin
+  U8 := TGocciaFFITypeDescriptor.CreateScalar(fftU8);
+  I32 := TGocciaFFITypeDescriptor.CreateScalar(fftI32);
+  F32 := TGocciaFFITypeDescriptor.CreateScalar(fftF32);
+  F64 := TGocciaFFITypeDescriptor.CreateScalar(fftF64);
+  Tails[0] := I32;
+  I32.AddReference;
+  Tails[1] := TGocciaFFITypeDescriptor.CreateArray(U8, 3);
+  Tails[2] := TGocciaFFITypeDescriptor.CreateArray(F32, 2);
+  Tails[3] := TGocciaFFITypeDescriptor.CreateArray(I32, 3);
+  // Three and four f64 are an HFA, passed by value. The last two go by pointer.
+  Tails[4] := TGocciaFFITypeDescriptor.CreateArray(F64, 3);
+  Tails[5] := TGocciaFFITypeDescriptor.CreateArray(F64, 4);
+  Tails[6] := TGocciaFFITypeDescriptor.CreateArray(F64, 5);
+  Tails[7] := TGocciaFFITypeDescriptor.CreateArray(I32, 5);
+  ReturnType := TGocciaFFITypeDescriptor.CreateScalar(fftVoid);
+  try
+    // Nine fixed i32: the ninth takes the first four bytes of the stack.
+    for I := 0 to High(Arguments) do
+      Arguments[I] := I32;
+    for I := 0 to High(Tails) do
+    begin
+      Arguments[9] := Tails[I];
+      Plan := TGocciaFFICompiledSignature.Create(fabiDarwinARM64, Arguments,
+        ReturnType, 9);
+      try
+        ExpectPlacement(Plan, 8, 0, fpkStack, -1, 0);
+        Expect<Integer>(Length(Plan.Arguments[9].Placements)).ToBe(1);
+        ExpectPlacement(Plan, 9, 0, fpkStack, -1, 8);
+        Expect<Boolean>(Plan.Arguments[9].Indirect).ToBe(I >= 6);
+        ExpectPlacement(Plan, 10, 0, fpkStack, -1, NEXT_OFFSETS[I]);
+      finally
+        Plan.Free;
+      end;
+    end;
+  finally
+    ReturnType.ReleaseReference;
+    for I := 0 to High(Tails) do
+      Tails[I].ReleaseReference;
+    F64.ReleaseReference;
+    F32.ReleaseReference;
+    I32.ReleaseReference;
+    U8.ReleaseReference;
   end;
 end;
 

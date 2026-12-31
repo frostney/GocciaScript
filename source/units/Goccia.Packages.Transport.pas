@@ -60,7 +60,7 @@ type
       refused; any HTTP status is returned. }
     function Get(const AURL, AHost: string;
       const AMaxBytes: Integer): TGocciaProviderResponse; virtual; abstract;
-    { The GetTickCount64 tick no request may wait past, for the run the
+    { The GetTickMilliseconds tick no request may wait past, for the run the
       requests are made for; 0 for none. }
     property Deadline: QWord read FDeadline write FDeadline;
   end;
@@ -138,9 +138,11 @@ uses
 
   Goccia.CriticalSections,
   Goccia.EngineFault,
+  Goccia.FloatingPoint,
   Goccia.HTTP,
   Goccia.NativeLimits,
-  Goccia.ThreadLaunch;
+  Goccia.ThreadLaunch,
+  Goccia.TimingUtils;
 
 const
   HTTPS_SCHEME = 'https';
@@ -271,7 +273,13 @@ begin
 end;
 
 procedure TGocciaProviderWorker.Execute;
+var
+  Started: TGocciaFloatingPointState;
 begin
+  { For the thread's whole life: it may have started with the host's
+    exceptions enabled, and the system's TLS library and resolver, which the
+    request goes through, expect the usual settings. }
+  EnterGocciaFloatingPointScope(Started);
   try
     FRequest.Perform;
   finally
@@ -291,7 +299,7 @@ begin
   Result := PROVIDER_REQUEST_TIMEOUT_MILLISECONDS;
   if Deadline = 0 then
     Exit;
-  Now := GetTickCount64;
+  Now := GetTickMilliseconds;
   if Now >= Deadline then
     raise EGocciaProviderTransportError.Create(
       'the run''s deadline has passed');
@@ -317,7 +325,7 @@ var
 begin
   while not ARequest.Finished do
   begin
-    Now := GetTickCount64;
+    Now := GetTickMilliseconds;
     if (Deadline <> 0) and (Now >= Deadline) then
     begin
       AReason := 'the run''s deadline has passed';
@@ -339,33 +347,37 @@ function TGocciaHTTPProviderTransport.Get(const AURL, AHost: string;
   const AMaxBytes: Integer): TGocciaProviderResponse;
 var
   Parsed: THTTPParsedURL;
-  Reason: string;
+  Reason, URL: string;
   Request: TGocciaProviderRequest;
   Timeout: Integer;
   Worker: TGocciaProviderWorker;
 begin
   try
-    Parsed := ParseHTTPRequestURL(AURL);
+    URL := NormalizeHTTPRequestURL(AURL);
+    Parsed := ParseHTTPRequestURL(URL);
   except
+    { a limit of the run ended the host's IDNA: the engine's error is pending }
+    on ENativeWorkStopped do
+      raise;
     on E: Exception do
     begin
       if IsEngineFault(E) then
         raise;
       raise EGocciaProviderTransportError.CreateFmt(
-        'not a provider URL: %s', [AURL]);
+        'not a provider URL: %s', [EscapeControlCharacters(AURL)]);
     end;
   end;
   if (LowerCase(Parsed.Scheme) <> HTTPS_SCHEME) or
      not SameText(Parsed.Host, AHost) or
      (Parsed.Port <> PROVIDER_HTTPS_PORT) then
     raise EGocciaProviderTransportError.CreateFmt(
-      'a provider request may reach only https://%s/: %s', [AHost, AURL]);
+      'a provider request may reach only https://%s/: %s', [AHost, URL]);
 
   { no request starts for a run that has been aborted }
   if not WaitForNativeEvent(nil, 0) then
     raise EGocciaProviderTransportError.Create('the run was aborted');
   Timeout := RequestTimeoutMilliseconds;
-  Request := NewRequest(AURL, AHost, Timeout, AMaxBytes);
+  Request := NewRequest(URL, AHost, Timeout, AMaxBytes);
   try
     { the worker's reference, which it releases as it ends }
     Request.AddReference;

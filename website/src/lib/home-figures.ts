@@ -9,7 +9,6 @@ import {
 export type Figure = {
   value: string;
   text: string;
-  link: { href: string; label: string };
   hasPassed?: boolean;
 };
 
@@ -34,27 +33,23 @@ export function homeFigures(
     {
       value: count ? count.passed.toLocaleString("en-US") : "test262",
       text: count
-        ? `of ${count.total.toLocaleString("en-US")} ${count.unit} pass in test262, the official JavaScript suite${test262RunIncludesAnnexB(summary) ? "" : ", Annex B excluded"}`
-        : "the official JavaScript suite, runs on every change to the engine",
-      link: { href: "/compatibility", label: "Results by area" },
+        ? `of ${count.total.toLocaleString("en-US")} ${count.unit} pass in test262, the official JavaScript test suite${test262RunIncludesAnnexB(summary) ? "" : ", without Annex B"}. You can see the [results by area](/compatibility).`
+        : "is the official JavaScript test suite. It runs on every change to the engine, and you can see the [results by area](/compatibility).",
       hasPassed: count !== null,
     },
     {
       value: range ?? "QuickJS",
       text: range
-        ? "the time QuickJS takes, depending on the CPU. Are We Fast Yet, interpreter only, Linux x64"
-        : "is what every benchmark run is compared with, on Linux x64",
-      link: { href: "/performance", label: "All benchmarks" },
+        ? "the time QuickJS takes on Are We Fast Yet, depending on the CPU. That's the interpreter on its own, on Linux x64. Here are [all the benchmarks](/performance)."
+        : "is what every benchmark run is compared with, on Linux x64. Here are [all the benchmarks](/performance).",
     },
     {
       value: "40,000+",
-      text: "tests on every change to the engine, some compared with Vitest and Bun. Fuzzing and memory checks run every night, stress tests of the garbage collector every week",
-      link: { href: "/docs/testing", label: "How it is tested" },
+      text: "tests run on every change to the engine, and some of them also run in Vitest and Bun to compare the results. The docs explain [how it's tested](/docs/testing), including the fuzzing and memory checks every night.",
     },
     {
-      value: "6 + 1",
-      text: "native builds for macOS, Linux and Windows, and one for WebAssembly",
-      link: { href: "/installation", label: "Downloads" },
+      value: "7",
+      text: "builds are ready to [download](/installation). Six are native, for macOS, Linux and Windows, and one is for WebAssembly.",
     },
   ];
 }

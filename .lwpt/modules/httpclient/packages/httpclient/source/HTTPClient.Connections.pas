@@ -82,6 +82,9 @@ type
     FOrigins: array of THTTPOriginState;
     FWaiters: array of THTTPOriginWaiter;
     FIsClosed: Boolean;
+    {$IFDEF HTTPCLIENT_TESTING}
+    FWaitCount: Integer;
+    {$ENDIF}
     function TakeFirstExpired: THTTPConnection;
     function TakeExpiredShared: THTTP2Connection;
     procedure CloseExpired;
@@ -124,6 +127,9 @@ type
     {$IFDEF HTTPCLIENT_TESTING}
     { Test-only: every idle connection was idle for ASeconds longer. }
     procedure AgeIdleConnections(const ASeconds: Integer);
+    { Test-only: how many requests ever waited for another one to open a
+      connection. }
+    function WaitCount: Integer;
     {$ENDIF}
   end;
   {$ENDIF}
@@ -696,6 +702,9 @@ begin
         begin
           Waiter.Event := TEvent.Create(nil, False, False, '');
           Insert(Waiter, FWaiters, Length(FWaiters));
+          {$IFDEF HTTPCLIENT_TESTING}
+          Inc(FWaitCount);
+          {$ENDIF}
         end;
         CountAtWait := Count;
       finally
@@ -798,6 +807,16 @@ begin
 end;
 
 {$IFDEF HTTPCLIENT_TESTING}
+function THTTPConnectionPool.WaitCount: Integer;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FWaitCount;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
 procedure THTTPConnectionPool.AgeIdleConnections(const ASeconds: Integer);
 var
   Index: Integer;

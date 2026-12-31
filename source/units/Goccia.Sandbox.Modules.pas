@@ -44,6 +44,9 @@ type
       const AImportMapDirectory: string): string; override;
     function NormalizeImportMapPath(const APath, ABaseDirectory: string): string;
       override;
+    { A sandbox's own path, not the host's, which has a drive on Windows. }
+    function NormalizeSpecifierForMatching(const AModulePath,
+      AImportingFilePath: string): string; override;
     { Sandbox mode has no host filesystem to materialize a provider package
       into, so a provider import is refused (ADR 0122). }
     function ResolveExternalAliasTarget(const AModulePath, ATarget,
@@ -98,19 +101,11 @@ begin
     Result := Base + '/' + Path;
 end;
 
-function HasSandboxTrailingSeparator(const APath: string): Boolean;
-var
-  Path: string;
-begin
-  Path := NormalizeSandboxPathSeparators(APath);
-  Result := (Path <> '') and (Path[Length(Path)] = '/');
-end;
-
 function EnsureSandboxTrailingSeparatorIfNeeded(const APath: string;
   const ANeedsTrailingSeparator: Boolean): string;
 begin
   Result := APath;
-  if ANeedsTrailingSeparator and not HasSandboxTrailingSeparator(Result) then
+  if ANeedsTrailingSeparator and not SandboxPathHasTrailingSeparator(Result) then
     Result := Result + '/';
 end;
 
@@ -247,7 +242,7 @@ begin
     Result := Path;
 
   Result := EnsureSandboxTrailingSeparatorIfNeeded(Result,
-    HasSandboxTrailingSeparator(Path));
+    SandboxPathHasTrailingSeparator(Path));
 end;
 
 function TGocciaSandboxModuleResolver.NormalizeImportBase(
@@ -267,6 +262,18 @@ begin
     Result := '/'
   else
     Result := Copy(Result, 1, SlashIndex - 1);
+end;
+
+function TGocciaSandboxModuleResolver.NormalizeSpecifierForMatching(
+  const AModulePath, AImportingFilePath: string): string;
+var
+  ClampedAtRoot: Boolean;
+begin
+  if Pos(#0, AModulePath) > 0 then
+    Exit(AModulePath);
+  Result := EnsureSandboxTrailingSeparatorIfNeeded(
+    FFs.Canonicalize(AModulePath, NormalizeImportBase(AImportingFilePath),
+      ClampedAtRoot), SandboxPathHasTrailingSeparator(AModulePath));
 end;
 
 function TGocciaSandboxModuleResolver.CandidateExists(const APath: string): Boolean;

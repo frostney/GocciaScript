@@ -214,6 +214,9 @@ const
 
 function CapabilityName(const ACapability: TGocciaCapability): string;
 function NormalizeNetScopeText(const AScope: string): string;
+{ Whether fetch() takes AMethod: one a net scope can name, in any case, but
+  PATCH in upper case alone (WHATWG Fetch, normalize a method). }
+function IsFetchMethod(const AMethod: string): Boolean;
 function TryParseCapabilityName(const AName: string;
   out ACapability: TGocciaCapability): Boolean;
 
@@ -501,6 +504,14 @@ begin
       Exit(True);
     end;
   Result := False;
+end;
+
+function IsFetchMethod(const AMethod: string): Boolean;
+var
+  Method: TGocciaNetMethod;
+begin
+  Result := TryParseNetMethod(AMethod, Method) and
+    ((Method <> gnmPatch) or (AMethod = NET_METHOD_NAMES[gnmPatch]));
 end;
 
 function TryParseNetMethodList(const AText: string;
@@ -1040,10 +1051,13 @@ var
   LayerIndex: Integer;
 begin
   Normalized := '';
-  { No host name holds a NUL, so such a scope would cover nothing, or what
-    the text before the NUL names; it is never taken. Checked before the
-    emptiness test, which Trim would pass for a scope of NULs alone. }
-  if (ACapability in [gcRead, gcFFI]) and HostPathHasNul(AScope) then
+  { No host name holds a NUL or an unpaired surrogate, so such a scope would
+    cover nothing, or what the text before the NUL or without the surrogate
+    names; it is never taken (ADR 0296, ADR 0372). An import scope's
+    node_modules ceiling is a path too, and no provider name holds either.
+    Checked before the emptiness test, which Trim would pass for a scope of
+    NULs alone. }
+  if (ACapability in [gcRead, gcFFI, gcImport]) and HostPathIsMalformed(AScope) then
     raise EGocciaCapabilityScopeUnresolved.Create(HOST_PATH_MALFORMED_REASON);
   if Trim(AScope) <> '' then
     case ACapability of

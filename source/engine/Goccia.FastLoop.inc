@@ -18,7 +18,6 @@ var
   A: NativeInt;   { pointer-sized: R[A] needs no sign extension }
   CI, NP: Integer;
   VA, VB, V: TValue;
-  Sum: Int64;
   O, O2: PObj;
   Ent: PICEntry;
   TA: PTypeofAtoms;
@@ -82,10 +81,11 @@ begin
       opLoadTrue: R[A] := VTrue;
       opLoadFalse: R[A] := VFalse;
       opLoadHole: R[A] := VHole;
-      opArgCount: R[A] := MkInt(Fr^.Argc);
+      opArgCount: R[A] := MkInt(Fr^.Argc and FRAME_ARGC);
       opGetUpv:
         begin
-          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
+          { the index: InsUpv's 32 bits of the instruction before IP }
+          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PCardinal(PByte(IP) - 5)^]));
           if U^.StackIndex >= 0 then R[A] := VS[U^.StackIndex] else R[A] := U^.Value;
         end;
       { an import binding: its exporter's cell in this module's cell table R[B], entry C (Execute's opModGet);
@@ -133,7 +133,7 @@ begin
         end;
       opSetUpv:
         begin
-          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
+          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PCardinal(PByte(IP) - 5)^]));
           if U^.StackIndex >= 0 then VS[U^.StackIndex] := R[A]
           else
           begin
@@ -196,9 +196,9 @@ LGetProp:
                 this the receiver; anything else is Execute's }
               V := PAccessor(PtrOf(GetSlot(O2, Ent^.Slot)))^.Getter;
               if V = VUndefined then begin R[A] := VUndefined; Continue; end;
-              if not IsObject(V) or MultiRealmAny then goto LBail;
+              if not IsObject(V) or MultiRealm then goto LBail;
               O2 := ObjOf(V);
-              if (O2^.OKind = okNative) and not StackOver(StackTop + 2) then
+              if (O2^.OKind = okNative) and not StackShort(StackTop + 2) then
               begin
                 { a built-in getter (byteLength, size): called here, its throw Execute's with the PC past this }
                 Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
@@ -214,7 +214,7 @@ LGetProp:
               if T^.IsAsync or T^.IsGenerator or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) or (T^.Lazy <> nil) then
                 goto LBail;
               Base := StackTop;
-              if StackOver(Base + T^.MaxRegs) or FramesFull then goto LBail;
+              if StackShort(Base + T^.MaxRegs) or FramesShort then goto LBail;
               Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
               VS[Base] := VB;
               if T^.MaxRegs > 1 then FillUndef(@VS[Base + 1], T^.MaxRegs - 1);
@@ -278,17 +278,23 @@ LGetProp:
           end;
           goto LBail;
         end;
-      opClosure: XFastClosure(Fr, R, A, PCardinal(PByte(IP) - 4)^ shr 8);
+      opClosure:
+        begin
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
+          XFastClosure(Fr, R, A, PCardinal(PByte(IP) - 4)^ shr 8);
+        end;
       opDefProp:
         begin
           { a bytecode file's code: Execute checks the receiver }
           if Fr^.Tpl^.Loaded then goto LBail;
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           XFastDefProp(R[A], PStr(PtrOf(K[PCardinal(PByte(IP) - 4)^ shr 8])), R[PWord(PByte(IP) - 5)^]);
         end;
       opNewObj:
         begin
           { an object literal's object, as Execute (a collection here is safe: no local holds a cell across
-            instructions, the registers are roots up to StackTop) }
+            instructions, and the PC stored first tells the collection which registers the frame still reads) }
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           XFastNewObj(R, A, PCardinal(PByte(IP) - 4)^ shr 8);
         end;
       opSetProp:
@@ -392,6 +398,7 @@ LSetPropSlow:
         end;
       opGetElem:
         begin
+          if FastGetElem(R[PWord(PByte(IP) - 5)^], R[(PCardinal(PByte(IP) - 4)^ shr 8)], R, A) then Continue;
           VA := R[PWord(PByte(IP) - 5)^];
           VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
           if not (IsInt(VB) and IsObject(VA)) then
@@ -407,13 +414,7 @@ LSetPropSlow:
             Continue;
           end;
           O := ObjOf(VA);
-          E := O^.Elements;
           CI := IntOf(VB);
-          if (E <> nil) and (CI >= 0) and (CI < Integer(E^.Len)) and (E^.Data[CI] <> VHole) then
-          begin
-            R[A] := E^.Data[CI];
-            Continue;
-          end;
           { a hole or an index past the end of a plain object or array: undefined when no prototype has indexed
             properties }
           if (CI >= 0) and (O^.OKind in [okPlain, okArray]) and not O^.Shape^.HasIndexKeys and ElemMissUndefined(O, CI) then
@@ -421,22 +422,7 @@ LSetPropSlow:
             R[A] := VUndefined;
             Continue;
           end;
-          { a typed array over an ordinary buffer (the length is the view's), of a kind read without a call }
-          if (O^.OKind <> okTypedArray) or (CI < 0) or
-             ((ObjOf(O^.Aux1)^.OFlags and bfNoCellRead) <> 0) or
-             (CI >= Int32(UInt32(O^.Aux2))) then goto LBail;
-          P := @PBytes(PtrOf(ObjOf(O^.Aux1)^.Aux1))^.Data[0] + O^.Pad;
-          case O^.OFlags shr 4 of
-            taInt8: R[A] := MkInt(PShortInt(P)[CI]);
-            taUint8, taUint8C: R[A] := MkInt(P[CI]);
-            taInt16: R[A] := MkInt(PSmallInt(P)[CI]);
-            taUint16: R[A] := MkInt(PWord(P)[CI]);
-            taInt32: R[A] := MkInt(PLongInt(P)[CI]);
-            taUint32: R[A] := MkNumber(PLongWord(P)[CI]);
-            taFloat32: R[A] := MkNumber(PSingle(P)[CI]);
-            taFloat64: R[A] := MkNumber(PDouble(P)[CI]);
-          else goto LBail;
-          end;
+          goto LBail;
         end;
       opSetElem:
         begin
@@ -490,65 +476,10 @@ LSetPropSlow:
             end
           else goto LBail;
         end;
-      opAdd:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) then
-          begin
-            Sum := Int64(Int32(UInt32(VA))) + Int64(Int32(UInt32(VB)));
-            if (Sum >= -2147483648) and (Sum <= 2147483647) then R[A] := TAG_INT or QWord(UInt32(Sum))
-            else R[A] := MkDouble(Sum);
-          end
-          else if (VA < DOUBLE_LIMIT) and (VB < DOUBLE_LIMIT) then R[A] := MkArith(PDouble(@VA)^ + PDouble(@VB)^)
-          else if IsNumber(VA) and IsNumber(VB) then R[A] := MkArith(NumOf(VA) + NumOf(VB))
-          else goto LBail;
-        end;
-      opAddI, opSubI, opIncI:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8);
-          if (VA shr 48) = TAG_INT_HI then
-          begin
-            Sum := Int64(Int32(UInt32(VA))) + CI;
-            if (Sum >= -2147483648) and (Sum <= 2147483647) then R[A] := TAG_INT or QWord(UInt32(Sum))
-            else R[A] := MkDouble(Sum);
-          end
-          else if VA < DOUBLE_LIMIT then R[A] := MkArith(PDouble(@VA)^ + CI)
-          else goto LBail;
-        end;
-      { int32 operands, then two doubles (the numeric kernels' common case), then mixed numbers }
-      opSub:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) then
-          begin
-            Sum := Int64(Int32(UInt32(VA))) - Int64(Int32(UInt32(VB)));
-            if (Sum >= -2147483648) and (Sum <= 2147483647) then R[A] := TAG_INT or QWord(UInt32(Sum))
-            else R[A] := MkDouble(Sum);
-          end
-          else if (VA < DOUBLE_LIMIT) and (VB < DOUBLE_LIMIT) then R[A] := MkArith(PDouble(@VA)^ - PDouble(@VB)^)
-          else if IsNumber(VA) and IsNumber(VB) then R[A] := MkArith(NumOf(VA) - NumOf(VB))
-          else goto LBail;
-        end;
-      opMul:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) then
-          begin
-            Sum := Int64(Int32(UInt32(VA))) * Int64(Int32(UInt32(VB)));
-            { a zero product of a negative operand is -0, a double }
-            if (Sum >= -2147483648) and (Sum <= 2147483647) and
-               not ((Sum = 0) and ((Int32(UInt32(VA)) < 0) or (Int32(UInt32(VB)) < 0))) then
-              R[A] := TAG_INT or QWord(UInt32(Sum))
-            else R[A] := MkDouble(Double(Int32(UInt32(VA))) * Double(Int32(UInt32(VB))));
-          end
-          else if (VA < DOUBLE_LIMIT) and (VB < DOUBLE_LIMIT) then R[A] := MkArith(PDouble(@VA)^ * PDouble(@VB)^)
-          else if IsNumber(VA) and IsNumber(VB) then R[A] := MkArith(NumOf(VA) * NumOf(VB))
-          else goto LBail;
-        end;
+      opAdd: if not FastAdd(R[PWord(PByte(IP) - 5)^], R[(PCardinal(PByte(IP) - 4)^ shr 8)], R, A) then goto LBail;
+      opAddI, opSubI, opIncI: if not FastAddI(R[PWord(PByte(IP) - 5)^], SarLongint(PLongInt(PByte(IP) - 4)^, 8), R, A) then goto LBail;
+      opSub: if not FastSub(R[PWord(PByte(IP) - 5)^], R[(PCardinal(PByte(IP) - 4)^ shr 8)], R, A) then goto LBail;
+      opMul: if not FastMul(R[PWord(PByte(IP) - 5)^], R[(PCardinal(PByte(IP) - 4)^ shr 8)], R, A) then goto LBail;
       opDiv:
         begin
           VA := R[PWord(PByte(IP) - 5)^];
@@ -585,7 +516,7 @@ LSetPropSlow:
           VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
           if (VB shr 48) <> TAG_PTR_HI then goto LBail;
           O := PObj(PtrUInt(VB and PTR_MASK));
-          if (O^.Hdr.Kind <> ckObject) or (O^.OKind <> okFunction) or MultiRealmAny then goto LBail;
+          if (O^.Hdr.Kind <> ckObject) or (O^.OKind <> okFunction) or MultiRealm then goto LBail;
           T := PFuncTemplate(O^.Native);
           if (Pointer(O^.Shape) <> T^.NoHIShape) or (Pointer(O^.Shape) <> T^.CtorFnShape) or
              (ObjOf(FunctionProto)^.Shape <> HIFPShape) then goto LBail;
@@ -674,26 +605,9 @@ LSetPropSlow:
         end;
       opSEq, opSNe:
         begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          { StrictEquals }
-          if VA = VB then Bool := not IsDouble(VA) or (PDouble(@VA)^ = PDouble(@VA)^)
-          else if ((VA shr 48) = TAG_PTR_HI) and ((VB shr 48) = TAG_PTR_HI) then
-          begin
-            if IsString(VA) and IsString(VB) then
-            begin
-              if (StrOf(VA)^.Len > STR_CMP_POLL_UNITS) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
-              Bool := FastStrEquals(StrOf(VA), StrOf(VB));
-            end
-            else if IsBigInt(VA) and IsBigInt(VB) then goto LBail
-            else Bool := False;   { objects and symbols: the same one only }
-          end
-          { a double against a Number: equal by value (1 and 1.0, 0 and -0); any other pair of different bits (ints,
-            the specials, a pointer and a non-pointer) differs }
-          else if (VA < DOUBLE_LIMIT) or (VB < DOUBLE_LIMIT) then Bool := IsNumber(VA) and IsNumber(VB) and (NumOf(VA) = NumOf(VB))
-          else Bool := False;
-          if TOp(PByte(IP)[-8]) = opSNe then Bool := not Bool;
-          R[A] := MkBool(Bool);
+          CI := FastStrictEquals(R[PWord(PByte(IP) - 5)^], R[(PCardinal(PByte(IP) - 4)^ shr 8)]);
+          if CI < 0 then goto LBail;
+          R[A] := MkBool((CI <> 0) = (TOp(PByte(IP)[-8]) = opSEq));
         end;
       opTypeof:
         begin
@@ -746,31 +660,10 @@ LSetPropSlow:
           if TOp(PByte(IP)[-8]) = opNe then Bool := not Bool;
           R[A] := MkBool(Bool);
         end;
-      opLt, opLe, opGt, opGe:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if IsInt(VA) and IsInt(VB) then
-          begin
-            case TOp(PByte(IP)[-8]) of
-              opLt: Bool := IntOf(VA) < IntOf(VB);
-              opLe: Bool := IntOf(VA) <= IntOf(VB);
-              opGt: Bool := IntOf(VA) > IntOf(VB);
-            else Bool := IntOf(VA) >= IntOf(VB);
-            end;
-          end
-          else if IsNumber(VA) and IsNumber(VB) then
-          begin
-            case TOp(PByte(IP)[-8]) of
-              opLt: Bool := NumOf(VA) < NumOf(VB);
-              opLe: Bool := NumOf(VA) <= NumOf(VB);
-              opGt: Bool := NumOf(VA) > NumOf(VB);
-            else Bool := NumOf(VA) >= NumOf(VB);
-            end;
-          end
-          else goto LBail;
-          R[A] := MkBool(Bool);
-        end;
+      opLt: begin CI := FastCompare(R[PWord(PByte(IP) - 5)^], R[(PCardinal(PByte(IP) - 4)^ shr 8)], opLt); if CI < 0 then goto LBail; R[A] := MkBool(CI <> 0); end;
+      opLe: begin CI := FastCompare(R[PWord(PByte(IP) - 5)^], R[(PCardinal(PByte(IP) - 4)^ shr 8)], opLe); if CI < 0 then goto LBail; R[A] := MkBool(CI <> 0); end;
+      opGt: begin CI := FastCompare(R[PWord(PByte(IP) - 5)^], R[(PCardinal(PByte(IP) - 4)^ shr 8)], opGt); if CI < 0 then goto LBail; R[A] := MkBool(CI <> 0); end;
+      opGe: begin CI := FastCompare(R[PWord(PByte(IP) - 5)^], R[(PCardinal(PByte(IP) - 4)^ shr 8)], opGe); if CI < 0 then goto LBail; R[A] := MkBool(CI <> 0); end;
       opJmp:
         begin
           CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8);
@@ -801,59 +694,38 @@ LSetPropSlow:
       opJNotNullish: if (R[A] <> VUndefined) and (R[A] <> VNull) then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
       opJUndef: if R[A] = VUndefined then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
       opJNotUndef: if R[A] <> VUndefined then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
-      opJNLt, opJNLe, opJNGt, opJNGe:
+      opJNLt:
         begin
-          VA := R[A];
-          VB := R[PWord(PByte(IP) - 5)^];
-          if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) then
-          begin
-            case TOp(PByte(IP)[-8]) of
-              opJNLt: Bool := Int32(UInt32(VA)) < Int32(UInt32(VB));
-              opJNLe: Bool := Int32(UInt32(VA)) <= Int32(UInt32(VB));
-              opJNGt: Bool := Int32(UInt32(VA)) > Int32(UInt32(VB));
-            else Bool := Int32(UInt32(VA)) >= Int32(UInt32(VB));
-            end;
-          end
-          else if IsNumber(VA) and IsNumber(VB) then
-          begin
-            case TOp(PByte(IP)[-8]) of
-              opJNLt: Bool := NumOf(VA) < NumOf(VB);
-              opJNLe: Bool := NumOf(VA) <= NumOf(VB);
-              opJNGt: Bool := NumOf(VA) > NumOf(VB);
-            else Bool := NumOf(VA) >= NumOf(VB);
-            end;
-          end
-          else goto LBail;
-          if not Bool then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
+          CI := FastCompare(R[A], R[PWord(PByte(IP) - 5)^], opLt);
+          if CI <= 0 then begin if CI < 0 then goto LBail; CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
+        end;
+      opJNLe:
+        begin
+          CI := FastCompare(R[A], R[PWord(PByte(IP) - 5)^], opLe);
+          if CI <= 0 then begin if CI < 0 then goto LBail; CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
+        end;
+      opJNGt:
+        begin
+          CI := FastCompare(R[A], R[PWord(PByte(IP) - 5)^], opGt);
+          if CI <= 0 then begin if CI < 0 then goto LBail; CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
+        end;
+      opJNGe:
+        begin
+          CI := FastCompare(R[A], R[PWord(PByte(IP) - 5)^], opGe);
+          if CI <= 0 then begin if CI < 0 then goto LBail; CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
         end;
       opJNSEq, opJSEq:
         begin
-          VA := R[A];
-          VB := R[PWord(PByte(IP) - 5)^];
-          { StrictEquals }
-          if VA = VB then Bool := not IsDouble(VA) or (PDouble(@VA)^ = PDouble(@VA)^)
-          else if ((VA shr 48) = TAG_PTR_HI) and ((VB shr 48) = TAG_PTR_HI) then
-          begin
-            if IsString(VA) and IsString(VB) then
-            begin
-              if (StrOf(VA)^.Len > STR_CMP_POLL_UNITS) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
-              Bool := FastStrEquals(StrOf(VA), StrOf(VB));
-            end
-            else if IsBigInt(VA) and IsBigInt(VB) then goto LBail
-            else Bool := False;   { objects and symbols: the same one only }
-          end
-          { a double against a Number: equal by value (1 and 1.0, 0 and -0); any other pair of different bits (ints,
-            the specials, a pointer and a non-pointer) differs }
-          else if (VA < DOUBLE_LIMIT) or (VB < DOUBLE_LIMIT) then Bool := IsNumber(VA) and IsNumber(VB) and (NumOf(VA) = NumOf(VB))
-          else Bool := False;
-          if Bool = (TOp(PByte(IP)[-8]) = opJSEq) then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
+          CI := FastStrictEquals(R[A], R[PWord(PByte(IP) - 5)^]);
+          if CI < 0 then goto LBail;
+          if (CI <> 0) = (TOp(PByte(IP)[-8]) = opJSEq) then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
         end;
       opCall:
         begin
           { PushBytecodeFrame's work for a function with no rest parameter or arguments object, not async and
             not a class constructor; the callee then runs here }
           VA := R[A];
-          if not IsObject(VA) or MultiRealmAny then goto LBail;
+          if not IsObject(VA) or MultiRealm then goto LBail;
           { a call in tail position once the frames are deep: Execute's, which reuses the frame }
           if ((PByte(IP)[-3] and 2) <> 0) and XTailDeep then goto LBail;
           O := ObjOf(VA);
@@ -917,7 +789,7 @@ LSetPropSlow:
           T := PFuncTemplate(O^.Native);
           if not T^.FastCall then goto LBail;
           Base := Fr^.Base + A + 1;
-          if StackOver(Base + T^.MaxRegs) or FramesFull then goto LBail;
+          if StackShort(Base + T^.MaxRegs) or FramesShort then goto LBail;
           Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           R := @VS[Base];
           if not T^.IsStrict and not T^.IsArrow then
@@ -1016,30 +888,16 @@ LSetPropSlow:
         begin
           { an array iterator's step; a suspended generator with the intrinsic next resumed in a Kind 4 frame
             (as Execute's opIterNext); anything else is Execute's }
+          if FastArrayNext(@R[PWord(PByte(IP) - 5)^], R, A) then Continue;
           CI := PWord(PByte(IP) - 5)^;
           VB := R[CI];
           if (VB shr 48) <> TAG_PTR_HI then goto LBail;
           O := PObj(PtrUInt(VB and PTR_MASK));
           if O^.Hdr.Kind <> ckObject then goto LBail;
-          if (O^.OKind = okIterator) and (O^.OFlags = 0) and (R[CI + 1] = ArrayIterNextFn) then
-          begin
-            VA := O^.Aux1;
-            if not IsObject(VA) then goto LBail;
-            O2 := ObjOf(VA);
-            if (O2^.Elements = nil) or ((O2^.OFlags and 64) <> 0) or not (O2^.OKind in [okArray, okArguments]) then
-              goto LBail;
-            NP := IntOf(O^.Aux2);
-            if NP >= Integer(O2^.Elements^.Len) then goto LBail;
-            V := O2^.Elements^.Data[NP];
-            if V = VHole then goto LBail;
-            R[A] := V;
-            O^.Aux2 := MkInt(NP + 1);
-            Continue;
-          end;
-          if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[CI + 1] = GenNextFn) and not MultiRealmAny then
+          if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[CI + 1] = GenNextFn) and not MultiRealm then
           begin
             T := PFuncTemplate(ObjOf(O^.Aux1)^.Native);
-            if StackOver(StackTop + T^.MaxRegs + 4) or FramesFull then goto LBail;
+            if StackShort(StackTop + T^.MaxRegs + 4) or FramesShort then goto LBail;
             Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
             if not XGenInline(VB, Fr^.Base + A) then goto LBail;
             Fr := FrameAt(FrameTop - 1);
@@ -1066,9 +924,10 @@ LSetPropSlow:
       opYield:
         begin
           { a for-of's Kind 4 generator yields: suspended, its value in the consumer's register (as Execute) }
-          if (Fr^.Kind <> 4) or MultiRealmAny then goto LBail;
-          PushRoot(R[PWord(PByte(IP) - 5)^]);
+          if (Fr^.Kind <> 4) or MultiRealm then goto LBail;
+          PushSpareRoot(R[PWord(PByte(IP) - 5)^]);
           J := Fr^.RetIdx;
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           SaveSuspension(Fr, Fr^.Tpl, R, A, Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3), Integer((PCardinal(PByte(IP) - 4)^ shr 8)));
           GenYielded := False;
           VS[J] := RootAt(TempTop - 1);
@@ -1096,13 +955,14 @@ LSetPropSlow:
       opRet, opRetUndef:
         begin
           { a call's or a construction's return to a bytecode caller inside this Execute }
-          if (FrameTop - 1 = StopFrame) or MultiRealmAny then goto LBail;
+          if (FrameTop - 1 = StopFrame) or MultiRealm then goto LBail;
           if TOp(PByte(IP)[-8]) = opRet then V := R[A] else V := VUndefined;
           if Fr^.Kind <> 0 then
           begin
             if Fr^.Kind = 4 then
             begin
               { a for-of's generator completes (as Execute): done, its consumer's loop ends }
+              Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
               XGenInlineReturn(Fr);
               Fr := FrameAt(FrameTop - 1);
               T := Fr^.Tpl;
@@ -1162,6 +1022,7 @@ LSetPropSlow:
           begin
             { super()'s construction: this bound in the frame that called it, its field initializers' frame
               above it (XSuperReturn); a second super() throws from that frame }
+            Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
             Fr := XSuperReturn(Fr, V);
             if Fr = nil then
             begin

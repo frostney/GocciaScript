@@ -1,7 +1,8 @@
 // setTimeout, setInterval, clearTimeout and clearInterval over GocciaScript's deterministic virtual timer queue,
 // and the goccia:timers control surface (docs/adr/0113-deterministic-virtual-timer-queue.md). In a run no timer waits
 // on wall time: a timer has a due time on a virtual clock, and fires only when something moves that clock. While the
-// host runs the engine's pending work in steps, the same clock follows the monotonic one (paced, below).
+// host runs the engine's pending work in steps, the same clock follows the monotonic one (paced, below). The script's
+// own clocks (Date, performance.now) go on with it where the host asks for that (n.passTime, ADR 0426).
 //
 // Real timers: the clock jumps to the next due timer whenever the engine runs out of work (Goccia.HostAPI's event loop
 // calls shared.timers.fireNext once the microtasks drain), and the test runner drains a test's timers when its body
@@ -227,8 +228,8 @@
   }
   // runs timer t, which earliest just found, at its due time; an interval is rescheduled first, so it does not drift
   function run(t) {
-    if (fake && !faked(t)) { if (t.callAt > realNow) realNow = t.callAt; }
-    else if (t.callAt > now) now = t.callAt;
+    if (fake && !faked(t)) { if (t.callAt > realNow) { n.passTime(t.callAt - realNow); realNow = t.callAt; } }
+    else if (t.callAt > now) { if (!fake) n.passTime(t.callAt - now); now = t.callAt; }
     // the level of the code that ran it (0, unless a callback advanced fake timers), back when the callback returns
     const outer = taskNesting, depth = active.length;
     if (!fake) {
@@ -237,14 +238,15 @@
       removeFirst(t.interval < 0 ? oneShots : intervals);
       t.armed = false;
     }
-    // an interval is started again from its own task, one level deeper. A paced one that fell a whole period behind (the
-    // host stalled) is due a period from now: the turns it missed do not run in a burst
+    // an interval is started again from its own task, one level deeper. When the host paces the timers (and stalled) or
+    // the clocks follow them (and a nested run took long), one that fell a whole period behind is due a period from now:
+    // the turns it missed do not run in a burst
     if (t.interval >= 0) {
       const period = clamped(t.interval, t.nesting);
       t.callAt += period;
-      if (paced && !fake) {
-        pace();   // the timers before it in this turn took time
-        if (t.callAt <= now) t.callAt = now + period;
+      if (!fake) {
+        if (paced) pace();   // the timers before it in this turn took time
+        if (t.callAt <= now && (paced || n.clocksFollowTimers())) t.callAt = now + period;
       }
       t.nesting++;
     }
@@ -357,14 +359,21 @@
     return left > 0 ? left : 0;
   }
   // a deterministic engine's wait: its clock is moved, no time passes
-  function pass(ms) { if (fake) realNow += ms; else now += ms; }
+  function pass(ms) { n.passTime(ms); if (fake) realNow += ms; else now += ms; }
+  // a nested sandbox run has ended whose timers waited ms: that time passed here too, and the script's clocks have it
+  function passed(ms) { origin += ms; if (fake) realNow += ms; else now += ms; }
   // the test runner, after a test body, its hooks and a nested suite's afterAll: the fetch tasks (a data: URL's
   // response, ADR 0284) and timers, the fetch tasks first as the event loop runs them, its intervals with the timers
   // while another timer is pending, leftovers dropped. Under fake timers, installed before the drain or by one of its
   // callbacks, it runs only the host timers, which the fake members do not reach: the faked ones are the fake timers'
   // API's to run. It has a budget of its own, and so have the hooks that run after it
-  async function drainTest() {
-    refill();
+  // collected: a drain while the suites are collected (ADR 0392), which spends what is left of the budget and leaves it
+  // so, for one limit across the load and every pass of the collection (the test runner refills it once the collection
+  // ends): a chain the load stopped at the limit is not started again before the tests, and timers that keep
+  // registering suites cannot keep the collection going. What is left once nothing else runs stays queued, an interval
+  // the file started say
+  async function drainTest(collected = false) {
+    if (!collected) refill();
     for (let waits = 0; ;) {
       const tasks = shared.fetchTasks;
       if (tasks !== undefined && tasks.pending()) {
@@ -378,8 +387,10 @@
       await yieldTask();
     }
     const p = takeError();
-    discard();
-    refill();
+    if (!collected) {
+      discard();
+      refill();
+    }
     return p;
   }
   function yieldTask() { return new Promise((resolve) => { append(hostTasks, resolve); }); }
@@ -532,7 +543,7 @@
     clearTimeout(id = undefined) { clear(id); },
     clearInterval(id = undefined) { clear(id); }
   };
-  // a host without timers (GocciaRunner) keeps the queue for its own users (AbortSignal.timeout) but exposes
+  // a host without timers (GocciaRunner without --virtual-timers) keeps the queue for its own users (AbortSignal.timeout) but exposes
   // neither the globals nor goccia:timers
   const exposed = shared.exposeTimers !== false;
   if (exposed) {
@@ -566,9 +577,10 @@
   };
   if (exposed) shared.hostModules['goccia:timers'] = () => timersModule;
   // the test runner, after a unit: what it left on the real timers does not run (fake timers are the suite's), and the
-  // exception kept for it is no other unit's
-  function discard() {
-    parked = null;
+  // exception kept for it is no other unit's. keepError: the host, when the timers spent the limit inside a unit (ADR
+  // 0347), which keeps the exception for the unit to report with the limit's error
+  function discard(keepError = false) {
+    if (!keepError) parked = null;
     if (!fake) dropAll();
     else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); });
   }
@@ -576,6 +588,14 @@
   // loop, its drain say, which would go on inside the next test
   function abandon() {
     discard();
+    hostTasks.length = 0;
+  }
+  // the test runner, after a unit (a test, a suite's callback) whose wait it ended: the real timers the unit started, and
+  // those their callbacks started, go with what waited for a turn, so none of it fires in the next unit's time or spends
+  // its limit; the timers of the units before it, an interval the file's own code started among them, stay
+  function abandonOwn() {
+    parked = null;
+    MapPrototypeForEach(queue, (t) => { if (t.root >= unitFrom && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id); });
     hostTasks.length = 0;
   }
   // a test's or a describe's own deadline stopped its code wherever it was, a callback's or the queue's here: what that
@@ -595,7 +615,7 @@
   }
   // the host, after a limit or a stop request ended an entry, whose timers it dropped
   function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }
-  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, passed, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

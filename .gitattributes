@@ -5,12 +5,15 @@
 *.pas text eol=lf
 *.dpr text eol=lf
 *.inc text eol=lf
+*.h text eol=lf
+*.interface text eol=lf
 *.js text eol=lf
 *.json text eol=lf
 *.md text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
 *.cfg text eol=lf
+*.sh text eol=lf
 
 # Mark generated Pascal data so review tools can collapse it
 source/generated/** linguist-generated=true
@@ -28,3 +31,8 @@ scripts/test262-patches/*.patch -text
 
 # lwpt's copies of the packages lwpt.lock names, collapsed in reviews
 .lwpt/** linguist-generated=true
+
+# scripts/test-examples.ts compares what the examples print, and the bundler prints the sizes of files.
+examples/** text=auto eol=lf
+# scripts/library/package-test.sh compares it with what a program prints
+scripts/library/languages/expected.txt text eol=lf

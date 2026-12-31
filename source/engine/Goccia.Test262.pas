@@ -30,9 +30,10 @@ procedure InstallHostHooks;
 procedure InitTest262Engine(CannotBlock: Boolean);
 { the engine InitTest262Engine made, ended: a thread that runs another case after it makes a new one }
 procedure DoneTest262Engine;
-{ --deterministic for the engine InitTest262Engine made: time frozen at the epoch in UTC, and Math.random from the
-  portable seeded stream (Goccia.HostEnvironment), a realm $262.createRealm makes forking its creator's stream }
-procedure SetTest262Deterministic;
+{ --deterministic for the engine InitTest262Engine made: time frozen at the epoch in UTC, the default locale en-US, and
+  Math.random from the portable stream of Seed (Goccia.HostEnvironment), a realm $262.createRealm makes forking its
+  creator's stream }
+procedure SetTest262Deterministic(Seed: Int64);
 { one run on the engine InitTest262Engine made: the harness files in order, then TestFile }
 function RunTest262Case(const Harness: array of string; const TestFile: string; Strict, IsModule: Boolean): TGocciaT262Outcome;
 { what the run's print calls printed, a line each }
@@ -43,7 +44,7 @@ function ReadTest262Source(const Path: string; var Src: UnicodeString): Boolean;
 implementation
 
 uses
-  Classes, SysUtils, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Eval, Goccia.Promise, Goccia.Atomics, Goccia.Agent,
+  Classes, SysUtils, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.LazySetup, Goccia.VM, Goccia.Eval, Goccia.Promise, Goccia.Atomics, Goccia.Agent,
   Goccia.Engine, Goccia.TypedArrays, Goccia.Modules, Goccia.Builtins, Goccia.ThreadCleanupRegistry, Goccia.HostEnvironment,
   Goccia.TextEncoding, Goccia.EngineFault,
   Goccia.ThreadState;
@@ -85,7 +86,7 @@ begin
   Streams[Realm] := Streams[Creator].Fork(Forks[Creator]).Fork(1);
 end;
 
-procedure SetTest262Deterministic;
+procedure SetTest262Deterministic(Seed: Int64);
 var Rs: TT262Randoms;
 begin
   UseDeterministicClocks;
@@ -94,7 +95,7 @@ begin
   T262Randoms := TT262Randoms.Create;
   SetLength(T262Randoms.Streams, 1);
   SetLength(T262Randoms.Forks, 1);
-  T262Randoms.Streams[0] := TGocciaSeededHostRandom.Create(TGocciaHostEnvironment.DeterministicSeed);
+  T262Randoms.Streams[0] := TGocciaSeededHostRandom.Create(UInt64(Seed));
   Rs := T262Randoms;
   HostRandom := Rs.Next;
 end;
@@ -179,6 +180,7 @@ begin
   end;
   if not MakeScriptClosure(T, Clo) then Exit(False);
   Result := CallValue(Clo, GlobalObj, nil, 0, Res);
+  ReleaseScriptCode(T);
 end;
 
 function Host_GC(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -240,7 +242,7 @@ var R, Old: Integer; T: PFuncTemplate; Err: UnicodeString; Clo: TValue;
 begin
   if HostHarnessSrc = '' then Exit(ThrowTypeError('createRealm needs the $262.js harness'));
   Old := CurRealm;
-  if not CreateRealm(R) then Exit(False);
+  if not CreateRealmOrForget(R) then Exit(False);
   if T262Randoms <> nil then T262Randoms.Created(Old, R);
   SwitchRealm(R);
   InstallHostHooks;
@@ -254,18 +256,43 @@ end;
 { print(...): the arguments as strings, joined by spaces, a line in PrintText (doneprintHandle.js reports $DONE's
   outcome through it) }
 function Host_Print(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var I: Integer; S: TValue; Line: UnicodeString;
+var I: Integer; S: TValue; Line: UnicodeString; Kept: Int64;
+
+  { before the text is there; the space or the line break after it included }
+  function Keep(Len: Int64): Boolean;
+  begin
+    Result := HeapKeepForHost(SizeOf(WideChar) * (Len + 1));
+    if Result then Inc(Kept, SizeOf(WideChar) * (Len + 1)) else ThrowMemoryLimit;
+  end;
+
 begin
   Line := '';
-  for I := 1 to Argc do
-  begin
-    if not ToStringV(Args[I], S) then Exit(False);
-    if I > 1 then Line := Line + ' ';
-    Line := Line + StrToUnicode(StrOf(S));
+  Kept := 0;
+  Result := False;
+  try
+    if (Argc = 0) and not Keep(0) then Exit;
+    for I := 1 to Argc do
+    begin
+      if not ToStringV(Args[I], S) then Exit;
+      PushRoot(S);   { Keep can collect }
+      if Keep(StrOf(S)^.Len) then
+      begin
+        if I > 1 then Line := Line + ' ';
+        Line := Line + StrToUnicode(StrOf(RootAt(TempTop - 1)));
+        PopRoots(1);
+      end
+      else
+      begin
+        PopRoots(1);
+        Exit;
+      end;
+    end;
+    PrintBuf := PrintBuf + Line + #10;
+    Result := True;
+  finally
+    if not Result then HeapDropForHost(Kept);
   end;
-  PrintBuf := PrintBuf + Line + #10;
   Res := VUndefined;
-  Result := True;
 end;
 
 procedure InitTest262Engine(CannotBlock: Boolean);
@@ -299,6 +326,9 @@ procedure DoneTest262Engine;
 begin
   LimitsDisarm;
   EngineDone;
+  { the profile's, which the thread's next engine does not have }
+  TimeZoneOverride := '';
+  LocaleOverride := '';
   if T262Randoms <> nil then
   begin
     HostRandom := nil;

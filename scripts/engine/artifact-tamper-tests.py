@@ -49,8 +49,9 @@ B the last register). It also moves the operands that changed place: opRegExp's 
 constants and onto a number, and the register in the low 16 bits of opDefGetterC's and opAddPriv's C past the
 function's registers. The verifier must refuse each, with its own message.
 
-Another case gives a closure 65,536 and then 65,537 upvalue descriptors: the verifier must accept the first, which
-a compiled function can have, and refuse the second (#3000).
+Another case gives a closure 66,001 upvalue descriptors and points its opGetUpv at one after another: an index up to
+66,000 must read the binding, interpreted and compiled, though 16 bits do not hold it, and the verifier must refuse one past them,
+in whichever of the operand's 40 bits it is (#3000, #3120).
 
 A case rewrites a module's requests, written as the type's length in decimal digits, U+0001, the type and the
 specifier since bytecode version 211 (#3116), into text in no such form: the verifier must refuse each.
@@ -648,6 +649,20 @@ TYPED_NAME = 'qzxTypedGlobal'
 TYPED_FLAGS = ['--strict-types', '--compat-var']
 
 
+def body_lengths(data, at, end):
+    """where the lengths of the function bodies stand that hold the byte at and end at end: a body's length, an i32,
+    is written right before it"""
+    return [off for off in range(at - 3) if off + 4 + struct.unpack_from('<i', data, off)[0] == end]
+
+
+def with_part(data, at, old, new, lengths):
+    """data with the bytes old at at replaced by new, and the lengths of the bodies around them set to match"""
+    grown = bytearray(data)
+    for off in lengths:
+        struct.pack_into('<i', grown, off, struct.unpack_from('<i', data, off)[0] + len(new) - len(old))
+    return bytes(grown[:at]) + new + bytes(grown[at + len(old):])
+
+
 def run_typed_global_case(tmp):
     """a typed global var's entry (count u32, name as a u32 length and UTF-16 code units, type code u8) with its
     name replaced by none (length -1)"""
@@ -663,8 +678,14 @@ def run_typed_global_case(tmp):
     entry = struct.pack('<I', 1) + name + struct.pack('<I', 1) + name + bytes([1])
     if data.count(entry) != 1:
         return 'found the global var tables %d times, expected once (has the encoding changed?)' % data.count(entry)
-    data = data.replace(entry, struct.pack('<I', 1) + name + struct.pack('<Ii', 1, -1) + bytes([1]))
-    open(gbc, 'wb').write(data)
+    # after the tables: no functions, declared or nested, and the script's body ends
+    at = data.index(entry)
+    end = at + len(entry) + 2 * 4
+    lengths = body_lengths(data, at, end)
+    if data[at + len(entry):end] != bytes(8) or len(lengths) != 1:
+        return 'found the lengths of %d bodies around the tables, expected 1 (has the encoding changed?)' % len(lengths)
+    nameless = struct.pack('<I', 1) + name + struct.pack('<Ii', 1, -1) + bytes([1])
+    open(gbc, 'wb').write(with_part(data, at, entry, nameless, lengths))
     p = subprocess.run([RUNNER] + TYPED_FLAGS + [gbc], capture_output=True, timeout=120)
     out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
     if p.returncode == 0 or 'typed global var without a name' not in out:
@@ -673,7 +694,8 @@ def run_typed_global_case(tmp):
 
 
 def run_throw_kind_case(tmp):
-    """opThrowConst's kind 4 (an enum member with nothing to count from) made 2, an unknown one"""
+    """opThrowConst's kind 4 (an enum member with nothing to count from) made 2, an unknown one; the program's other
+    kind 4, a's check that its value is a Number, String, Symbol or BigInt, comes after every member's definition"""
     ts = os.path.join(tmp, 'throw.ts')
     gbc = os.path.join(tmp, 'throw.gbc')
     open(ts, 'w').write('const one = (): number => 1;\nenum E { a = one(), b }\nconsole.log(E.b);\n')
@@ -683,8 +705,8 @@ def run_throw_kind_case(tmp):
     data = open(gbc, 'rb').read()
     kind4 = struct.pack('<I', OP_THROWCONST | (4 << 24))
     hits = [m.start() for m in re.finditer(re.escape(kind4), data)]
-    if len(hits) != 1:
-        return 'found opThrowConst of kind 4 %d times, expected once' % len(hits)
+    if len(hits) != 2:
+        return 'found opThrowConst of kind 4 %d times, expected twice' % len(hits)
     for kind, want_ok in ((4, True), (2, False)):
         ins = struct.pack('<I', OP_THROWCONST | (kind << 24))
         open(gbc, 'wb').write(data[:hits[0]] + ins + data[hits[0] + 4:])
@@ -1134,12 +1156,15 @@ def run_flag_bits_case(tmp):
     return None
 
 
-def run_upval_count_case(tmp):
-    """a closure with 65,536 upvalue descriptors loads and runs; with 65,537 the verifier refuses the file"""
+def run_upval_index_case(tmp):
+    """a closure given 66,001 upvalue descriptors, each for the binding it captures: opGetUpv's index, B and C read as
+    one operand, may name any of them and reads that binding, interpreted and compiled; an index past them, by one, in the bits
+    above B alone or in the operand's highest ones, is refused"""
     js = os.path.join(tmp, 'upvals.js')
     gbc = os.path.join(tmp, 'upvals.gbc')
-    open(js, 'w').write('const cap = (zqupv) => () => zqupv;\nconsole.log(cap(5)());\n')
-    p = subprocess.run([BUNDLER, js, '--output=' + gbc], capture_output=True, timeout=120)
+    open(js, 'w').write('const cap = (zqupv) => () => zqupv;\nconst read = cap(5);\nlet sum = 0; let n = 0;\n'
+                        'while (n < 3000) { sum += read(); n++; }\nconsole.log(sum);\n')
+    p = subprocess.run([BUNDLER, '--compat-while-loops', js, '--output=' + gbc], capture_output=True, timeout=120)
     if p.returncode != 0:
         return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
     data = open(gbc, 'rb').read()
@@ -1151,14 +1176,40 @@ def run_upval_count_case(tmp):
         return 'found the closure\'s upvalue table %d times, expected once (has the encoding changed?)' % len(found)
     idx, entry = found[0]
     descriptor = struct.pack('<B', 1) + struct.pack('<i', idx) + name
-    for count, want_ok in ((65536, True), (65537, False)):
-        open(gbc, 'wb').write(data.replace(entry, struct.pack('<I', count) + descriptor * count))
-        p = subprocess.run([RUNNER, gbc], capture_output=True, timeout=120)
-        out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
-        if want_ok and (p.returncode != 0 or '5' not in out.split()):
-            return '%d upvalues: rc %d, expected the file to run and print 5, got %r' % (count, p.returncode, out[-300:])
-        if not want_ok and (p.returncode == 0 or 'upvalue count 65537' not in out):
-            return '%d upvalues: rc %d, expected the verifier to refuse it, got %r' % (count, p.returncode, out[-300:])
+    # after the table: the source range (its kind, 1, and three numbers), the field initializer's index and the
+    # length of the body, which ends the closure. The two functions around it have it as their last child, so
+    # their bodies end there too, and the lengths written before those have to grow with the table
+    at = data.index(entry)
+    after = at + len(entry) + 1 + 3 * 4 + 4
+    end = after + 4 + struct.unpack_from('<i', data, after)[0]
+    lengths = body_lengths(data, at, end)
+    if data[at + len(entry)] != 1 or len(lengths) != 2:
+        return 'found the lengths of %d bodies around the closure, expected 2 (has the encoding changed?)' % len(lengths)
+    # the closure's read of its only upvalue: R[A], index 0
+    reads = [off for off in range(after, end - 8) if data[off] == OP_GETUPV
+             and struct.unpack_from('<Q', data, off)[0] >> 24 == 0 and struct.unpack_from('<H', data, off + 1)[0] < 32]
+    if len(reads) != 1:
+        return 'found %d opGetUpv instructions, expected the read of zqupv (has the encoding changed?)' % len(reads)
+    count = 66001
+    table = struct.pack('<I', count) + descriptor * count
+    grown = with_part(data, at, entry, table, lengths)
+    read = reads[0] + len(table) - len(entry)
+    tiers = [{'GOCCIA_JIT': '0'}, {'GOCCIA_JIT_HOT': '1', 'GOCCIA_OPT': '0'}, {'GOCCIA_JIT_HOT': '1'}]
+    for index, want_ok in ((0, True), (65535, True), (65536, True), (66000, True), (66001, False), (65536 * 2, False),
+                           (1 << 23, False), (1 << 31, False), (1 << 32, False), ((1 << 40) - 1, False)):
+        tampered = bytearray(grown)
+        (ins,) = struct.unpack_from('<Q', tampered, read)
+        struct.pack_into('<Q', tampered, read, ins | (index << 24))
+        open(gbc, 'wb').write(tampered)
+        for env in tiers if want_ok else tiers[:1]:
+            p = subprocess.run([RUNNER, '--compat-while-loops', gbc], capture_output=True, timeout=120,
+                               env={**os.environ, **env})
+            out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+            if want_ok and (p.returncode != 0 or '15000' not in out.split()):
+                return 'upvalue %d (%r): rc %d, expected the file to run and print 15000, got %r' % (
+                    index, env, p.returncode, out[-300:])
+            if not want_ok and (p.returncode == 0 or 'upvalue %d outside 0..66000' % index not in out):
+                return 'upvalue %d: rc %d, expected the verifier to refuse it, got %r' % (index, p.returncode, out[-300:])
     return None
 
 
@@ -1267,10 +1318,10 @@ with tempfile.TemporaryDirectory() as tmp:
         print('BAD a throw of an unknown kind: %s' % why)
     else:
         print('OK a throw of an unknown kind')
-    why = run_upval_count_case(tmp)
+    why = run_upval_index_case(tmp)
     if why:
         bad += 1
-        print('BAD a closure with more upvalues than a compiled one can have: %s' % why)
+        print('BAD an upvalue index wider than 16 bits: %s' % why)
     else:
-        print('OK a closure with more upvalues than a compiled one can have')
+        print('OK an upvalue index wider than 16 bits')
 sys.exit(1 if bad else 0)

@@ -5,11 +5,13 @@ import { Section } from "@astryxdesign/core/Section";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { CodePanel } from "@/components/code-panel";
+import { InlineText } from "@/components/inline-text";
 import {
   InstallWays,
   SystemChoice,
   SystemCommands,
 } from "@/components/install-panels";
+import { LatestRelease } from "@/components/latest-release";
 import {
   PageHead,
   PageSection,
@@ -18,7 +20,6 @@ import {
   TextLink,
 } from "@/components/page-section";
 import type { ReleaseInfo } from "@/lib/github";
-import { versionText } from "@/lib/home";
 import {
   DOWNLOADS,
   downloads,
@@ -47,7 +48,7 @@ export function Install({ release }: { release: ReleaseInfo | null }) {
             </>
           }
         >
-          <Text color="secondary">{versionText(release)}</Text>
+          <LatestRelease release={release} />
         </InstallWays>
       </Section>
 
@@ -56,15 +57,10 @@ export function Install({ release }: { release: ReleaseInfo | null }) {
           <SectionHeading id="first-run">{FIRST_RUN.title}</SectionHeading>
           <VStack gap={3}>
             {FIRST_RUN.programs.map(({ name, text }) => (
-              <Prose key={name}>
-                <Text type="code" color="primary">
-                  {name}
-                </Text>{" "}
-                {text}
-              </Prose>
+              <Prose key={name}>{`\`${name}\` ${text}`}</Prose>
             ))}
           </VStack>
-          <TextLink href={FIRST_RUN.link.href}>{FIRST_RUN.link.label}</TextLink>
+          <Prose>{FIRST_RUN.more}</Prose>
         </VStack>
         <CodePanel sample={FIRST_RUN.sample} />
       </Section>
@@ -73,7 +69,6 @@ export function Install({ release }: { release: ReleaseInfo | null }) {
         <VStack gap={6}>
           <SectionHeading id="version">{PIN.title}</SectionHeading>
           <Prose>{PIN.text}</Prose>
-          <TextLink href={PIN.link.href}>{PIN.link.label}</TextLink>
         </VStack>
         <SystemCommands samples={PIN.samples(release)} isFirst />
       </Section>
@@ -98,19 +93,12 @@ export function Install({ release }: { release: ReleaseInfo | null }) {
                     </HStack>
                   ))}
                   <Text color="secondary" display="block">
-                    {text}
+                    <InlineText>{text}</InlineText>
                   </Text>
                 </VStack>
               ))}
             </Grid>
           )}
-          <HStack gap={6} wrap="wrap">
-            {DOWNLOADS.links.map(({ href, label }) => (
-              <TextLink key={href} href={href}>
-                {label}
-              </TextLink>
-            ))}
-          </HStack>
         </VStack>
       </PageSection>
 
@@ -118,7 +106,6 @@ export function Install({ release }: { release: ReleaseInfo | null }) {
         <VStack gap={6}>
           <SectionHeading id="webassembly">{WASM.title}</SectionHeading>
           <Prose>{WASM.text}</Prose>
-          <TextLink href={WASM.link.href}>{WASM.link.label}</TextLink>
         </VStack>
         <SystemCommands samples={WASM.samples(release)} />
       </Section>
@@ -127,7 +114,6 @@ export function Install({ release }: { release: ReleaseInfo | null }) {
         <VStack gap={6}>
           <SectionHeading id="from-source">{SOURCE.title}</SectionHeading>
           <Prose>{SOURCE.text}</Prose>
-          <TextLink href={SOURCE.link.href}>{SOURCE.link.label}</TextLink>
         </VStack>
         <SystemCommands samples={SOURCE.samples} isFirst />
       </Section>

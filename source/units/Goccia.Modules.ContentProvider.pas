@@ -116,24 +116,6 @@ uses
   Goccia.NativeLimits,
   Goccia.TextFiles;
 
-function TryGetFileLastModified(const APath: string;
-  out ALastModified: TDateTime): Boolean;
-var
-  FileAgeValue: LongInt;
-begin
-  if HostPathHasNul(APath) then
-  begin
-    ALastModified := 0;
-    Exit(False);
-  end;
-  FileAgeValue := FileAge(APath);
-  Result := FileAgeValue <> -1;
-  if Result then
-    ALastModified := FileDateToDateTime(FileAgeValue)
-  else
-    ALastModified := 0;
-end;
-
 { TGocciaModuleContent }
 
 constructor TGocciaModuleContent.Create(const AText: string;
@@ -267,8 +249,8 @@ var
   Stream: TFileStream;
 begin
   CanonicalIdentity := '';
-  if HostPathHasNul(APath) then
-    raise HostPathNulOpenError(APath);
+  if HostPathIsMalformed(APath) then
+    raise HostPathMalformedOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
 {$IFDEF UNIX}
@@ -295,8 +277,7 @@ begin
       TGocciaRuntimeError, and the resolved host path must not be disclosed
       (ADR 0108). }
     raise EConvertError.CreateFmt('Invalid UTF-8 at byte %d', [ErrorOffset]);
-  if not TryGetFileLastModified(APath, LastModified) then
-    LastModified := 0;
+  TryHostFileModifiedTime(APath, LastModified);
   Result := TGocciaModuleContent.Create(SourceText, LastModified,
     CanonicalIdentity, True);
 end;
@@ -315,8 +296,8 @@ var
 begin
   if AMaxBytes < 0 then
     raise EArgumentException.Create('Invalid module byte limit');
-  if HostPathHasNul(APath) then
-    raise HostPathNulOpenError(APath);
+  if HostPathIsMalformed(APath) then
+    raise HostPathMalformedOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
     if not ReadStreamHandleBytes(Stream.Handle, APath, AMaxBytes, Result,
@@ -343,7 +324,7 @@ end;
 function TGocciaFileSystemModuleContentProvider.TryGetLastModified(
   const APath: string; out ALastModified: TDateTime): Boolean;
 begin
-  Result := TryGetFileLastModified(APath, ALastModified);
+  Result := TryHostFileModifiedTime(APath, ALastModified);
 end;
 
 end.

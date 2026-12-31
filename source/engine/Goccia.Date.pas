@@ -14,13 +14,18 @@ unit Goccia.Date;
 
 interface
 
+uses
+  Goccia.Core;
+
 procedure InitDate;
+{ a Date of the running realm at Time, in milliseconds since the epoch (TimeClip: a NaN for one that no Date has) }
+function NewDate(Time: Double): TValue;
 
 implementation
 
 uses
-  SysUtils, Math, Goccia.Temporal, Goccia.Temporal.TimeZone, Goccia.Core, Goccia.VM,
-  Goccia.ThreadState;
+  SysUtils, Math, Goccia.Temporal, Goccia.Temporal.TimeZone, Goccia.VM,
+  Goccia.NumberBits, Goccia.ThreadState;
 
 {$IFDEF UNIX}{$linklib c}{$ENDIF}
 
@@ -65,7 +70,7 @@ end;
 { Math.Floor returns an Integer: time values need the whole Double range }
 function FloorD(X: Double): Double; inline;
 begin
-  Result := Int(X);
+  Result := WholePart(X);
   if Result > X then Result := Result - 1;
 end;
 
@@ -177,7 +182,7 @@ end;
 function ToInteger(D: Double): Double; inline;
 begin
   if IsNaN(D) then Exit(0);
-  Result := Int(D);
+  Result := WholePart(D);
 end;
 
 function Finite(D: Double): Boolean; inline;
@@ -191,12 +196,12 @@ var A, B: Double;
 begin
   if not (Finite(H) and Finite(M) and Finite(S) and Finite(Ms)) then Exit(NaN);
   { each step rounded to a Double, in the spec's order }
-  A := Int(H) * msPerHour;
-  B := Int(M) * msPerMinute;
+  A := WholePart(H) * msPerHour;
+  B := WholePart(M) * msPerMinute;
   A := A + B;
-  B := Int(S) * msPerSecond;
+  B := WholePart(S) * msPerSecond;
   A := A + B;
-  Result := A + Int(Ms);
+  Result := A + WholePart(Ms);
 end;
 
 { 21.4.1.28 MakeDay }
@@ -204,7 +209,7 @@ function MakeDay(Year, Month, Date: Double): Double;
 var Y, M, Dt, YM, Mn, T: Double;
 begin
   if not (Finite(Year) and Finite(Month) and Finite(Date)) then Exit(NaN);
-  Y := Int(Year); M := Int(Month); Dt := Int(Date);
+  Y := WholePart(Year); M := WholePart(Month); Dt := WholePart(Date);
   YM := Y + FloorD(M / 12);
   if not Finite(YM) or (Abs(YM) > 400000) then Exit(NaN);   { past any time value TimeClip keeps }
   Mn := PosMod(M, 12);
@@ -225,7 +230,7 @@ end;
 function TimeClip(T: Double): Double;
 begin
   if not Finite(T) or (Abs(T) > MaxTime) then Exit(NaN);
-  Result := Int(T) + 0.0;   { -0 becomes +0 }
+  Result := WholePart(T) + 0.0;   { -0 becomes +0 }
 end;
 
 { ---------------- local time ---------------- }
@@ -954,6 +959,14 @@ begin
   O^.Aux1 := MkNumber(TV);
   Res := MkPtr(O);
   Result := True;
+end;
+
+function NewDate(Time: Double): TValue;
+var O: PObj;
+begin
+  O := NewObject(RootShapeFor(DateProtoV), 0, okDate);
+  O^.Aux1 := MkNumber(TimeClip(Time));
+  Result := MkPtr(O);
 end;
 
 function Date_Now(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;

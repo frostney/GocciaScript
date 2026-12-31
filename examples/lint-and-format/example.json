@@ -1,0 +1,48 @@
+{
+  "title": "Linter and formatter",
+  "text": "This puts ESLint's rules and Prettier's printer into one program, and they share a syntax tree where they can. It reads your `eslint.config.js` and `.prettierrc`, and reports and formats as the two tools do.",
+  "files": [
+    "tidy.ts",
+    "parser.ts",
+    "esm-sh.ts",
+    "eslint.config.js",
+    ".prettierrc",
+    "goccia.json",
+    "src/invoice.ts"
+  ],
+  "network": "https://esm.sh/eslint@9/universal?bundle",
+  "runs": [
+    {
+      "command": "GocciaRunner tidy.ts --copy-rw .=/ --allow-net=esm.sh --unsafe-function-constructor --compat-annex-b",
+      "output": [
+        "src/invoice.ts:1:9  'readFile' is defined but never used.  no-unused-vars",
+        "src/invoice.ts:7:16  Expected '===' and instead saw '=='.  eqeqeq"
+      ]
+    },
+    {
+      "command": "cat src/invoice.ts",
+      "output": [
+        "import { readFile } from 'fs/promises'",
+        "type Line = { product: string; price: number; count: number }",
+        "",
+        "export function total(lines: Line[], discount = 0): number {",
+        "  const sum = lines.reduce(",
+        "    (sum, line) => sum + line.price * line.count,",
+        "    0,",
+        "  )",
+        "  // Nobody pays less than nothing.",
+        "  if (discount == sum) {",
+        "    return 0",
+        "  }",
+        "  return Math.max(0, sum - discount)",
+        "}",
+        "",
+        "export const label = (name: string, lines: Line[]) => ({",
+        "  name,",
+        "  text: `Invoice for ${name}: ${lines.map((line) => `${line.count} x ${line.product}`).join(', ')}`,",
+        "  total: total(lines),",
+        "})"
+      ]
+    }
+  ]
+}

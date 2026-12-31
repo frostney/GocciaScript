@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import dns from "node:dns/promises";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -443,6 +444,33 @@ describe("the XMLHttpRequest device", () => {
     }
   });
 
+  test("Node WASI host answers .invalid and localhost names without a lookup, a trailing dot included", async () => {
+    const lookup = spyOn(dns, "lookup").mockRejectedValue(
+      new Error("looked up"),
+    );
+    const fetchHost = (host: string) =>
+      performNodeFetch(
+        {
+          ...codedRequest(`http://${host}/`),
+          net: [onlyTo(["*.invalid", "localhost", "*.localhost", "127.0.0.1"])],
+        },
+        { transports: codedServer("gzip", gzipSync("text")).transports },
+      );
+    try {
+      for (const host of ["never.invalid", "never.invalid."]) {
+        await expect(fetchHost(host)).rejects.toThrow(
+          `Failed to resolve host: ${host} (an .invalid name never resolves)`,
+        );
+      }
+      for (const host of ["localhost", "localhost.", "a.localhost."]) {
+        expect(decoder.decode((await fetchHost(host)).body)).toBe("text");
+      }
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
   test("Node WASI host leaves the body of a 205 as it came, as the built-in client does", async () => {
     const payload = gzipSync("text");
     const answer = await performNodeFetch(codedRequest(HTTP_URL), {
@@ -555,7 +583,7 @@ describe("the XMLHttpRequest device", () => {
     expect(seen).toEqual({ 301: "PUT text/plain hi", 303: "GET" });
   });
 
-  test("Node WASI host refuses a redirect without a Location in error mode, and one to a URL with userinfo", async () => {
+  test("Node WASI host refuses a redirect without a Location in error mode, and one to a URL with userinfo or none that parses", async () => {
     const answering = (location: Record<string, string>) => {
       const redirecting = makeNodeRedirectTransport(302, location);
       return { transports: { http: redirecting, https: redirecting } };
@@ -572,6 +600,12 @@ describe("the XMLHttpRequest device", () => {
         answering({ location: "http://u:p@93.184.216.35/target" }),
       ),
     ).rejects.toThrow("userinfo is not allowed");
+    await expect(
+      performNodeFetch(
+        nodeRedirectBaseRequest(),
+        answering({ location: "http://93.184.216.35%00/target" }),
+      ),
+    ).rejects.toThrow("Invalid URL: malformed redirect location");
   });
 
   test("Node WASI host drops every header about the body when a redirect becomes GET", async () => {

@@ -8,7 +8,8 @@ program PendingStepsTest;
   thread ends a wait early, once. A stop request, a time limit and an instruction limit end a direct call, a callback
   and a wait, and take the work that was left with them; the time a step waits is not on the engine's time limit. An
   uncaught error of a callback is RunPending's result and leaves the other work in place. A fetch outlives the call that
-  started it. Each entry puts the host's floating-point settings back. Run is as it was, before steps and after them,
+  started it. Each entry puts the host's floating-point settings back, an engine that is made leaves those of later threads
+  alone, and an agent does not compute with them. Run is as it was, before steps and after them,
   and a deterministic engine keeps its virtual clock. A call that has no room for its arguments, or whose values are of
   an engine that its set-up replaces, is refused, and a globals module may be added between steps. An exception of the
   host's console goes through an entry and leaves none of its calls behind. The JavaScript host environment is there for a
@@ -23,6 +24,8 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils, Math, HTTPClient.Types, Goccia.TimingUtils,
   Goccia.Capabilities,
+  Goccia.Agent,
+  Goccia.Clone,
   Goccia.Core,
   Goccia.Embed,
   Goccia.FetchTransport,
@@ -724,11 +727,11 @@ begin
     { a time limit }
     Host.Engine.TimeoutMs := 100;
     StartTimer('later', 'a call that starts a timer');
-    { by the limit's own clock, GetTickCount64: on Windows it moves 10 to 16 ms at a time, so by a finer one a
+    { by the limit's own clock, GetTickMilliseconds: on Windows it moves 10 to 16 ms at a time, so by a finer one a
       limit that was kept can look some ms short }
-    CallBegan := GetTickCount64;
+    CallBegan := GetTickMilliseconds;
     R := Host.Call('noted', VUndefined, Value);
-    CallEnded := GetTickCount64;
+    CallEnded := GetTickMilliseconds;
     CheckAborted(R, gaTimeout, 'a call without an end');
     Check(NotedDeadline >= CallBegan + 100,
       Format('a call with a time limit of 100 ms got its deadline %d ms after it began', [Int64(NotedDeadline - CallBegan)]));
@@ -1181,6 +1184,93 @@ begin
   end;
 end;
 
+type
+  { Notes the settings it starts with, and leaves the usual ones for the threads after it (Free Pascal starts a thread
+    with those that SetExceptionMask and SetRoundMode stored last, on whichever thread) }
+  TSettingsThread = class(TThread)
+  public
+    Mask: TFPUExceptionMask;
+    Rounding: TFPURoundingMode;
+    procedure Execute; override;
+  end;
+
+const
+  USUAL_MASK = [exDenormalized, exUnderflow, exPrecision];
+
+procedure TSettingsThread.Execute;
+begin
+  Mask := GetExceptionMask;
+  Rounding := GetRoundMode;
+  SetExceptionMask(USUAL_MASK);
+  SetRoundMode(rmNearest);
+end;
+
+{ what a thread that starts now begins with, as text }
+function SettingsOfANewThread: string;
+var Thread: TSettingsThread;
+begin
+  Thread := TSettingsThread.Create(False);
+  try
+    Thread.WaitFor;
+    Result := Format('mask %x, rounding %d', [LongWord(Thread.Mask), Ord(Thread.Rounding)]);
+  finally
+    Thread.Free;
+  end;
+end;
+
+{ making an engine, and a clone's following of one, masks the exceptions on its own thread: a thread that starts later
+  gets neither that mask nor the host's rounding, but what it would have started with before. (On 64-bit Windows that is
+  never what Free Pascal stored: the system gives each thread the processor's own settings after the runtime set it up) }
+procedure CheckLaterThreads;
+var Mask: TFPUExceptionMask; Rounding: TFPURoundingMode; Host: THost; Before, After: string; Cloned: Boolean;
+begin
+  Mask := GetExceptionMask;
+  Rounding := GetRoundMode;
+  Host := nil;
+  try
+    { the usual settings for the threads to come, and the host's here }
+    SetExceptionMask([exPrecision]);
+    SetRoundMode(rmUp);
+    SettingsOfANewThread;
+    Before := SettingsOfANewThread;
+    Host := THost.Create;
+    After := SettingsOfANewThread;
+    Cloned := Host.Engine.Cloned;
+  finally
+    SetExceptionMask(Mask);
+    SetRoundMode(Rounding);
+    Host.Free;
+  end;
+  Expect(After, Before, 'the settings of a thread that starts after an engine is made');
+  Check(Cloned = (EngineCloningSupported and (GetEnvironmentVariable('GOCCIA_CLONE') = '1')),
+    'GOCCIA_CLONE=1 should clone the engine');
+end;
+
+{ an agent, an engine on a thread of its own, computes with the engine's settings whatever the host's are: a division
+  that rounds to nearest, and one by zero that does not trap }
+procedure CheckAgents;
+const
+  START = '$262agent.start("const n = Number(1); $262.agent.report([n / (n + 2), n / (n - 1)].join());");';
+  REPORT = 'let r; while ((r = $262agent.getReport()) === null) $262agent.sleep(1); console.log(r);';
+var Host: THost; Mask: TFPUExceptionMask; Rounding: TFPURoundingMode;
+begin
+  Host := THost.Create;
+  Mask := GetExceptionMask;
+  Rounding := GetRoundMode;
+  try
+    InitAgentHost;
+    { these setters store their values for every thread that starts later, the agent's included }
+    SetExceptionMask(Mask - [exZeroDivide, exInvalidOp, exOverflow]);
+    SetRoundMode(rmUp);
+    CheckOk(Host.Engine.Run('/agent.js', START + REPORT), 'an agent');
+    Expect(Host.Printed, '0.3333333333333333,Infinity', 'an agent''s divisions');
+  finally
+    SetExceptionMask(Mask);
+    SetRoundMode(Rounding);
+    Host.Free;
+  end;
+end;
+
 { Run runs to its end on the virtual clock, the work that steps left included, and steps go on from there }
 procedure CheckRun;
 var Host: THost; R: TGocciaRunResult; Began: Double; Err: UnicodeString; Value: TValue;
@@ -1197,6 +1287,12 @@ begin
     Check(Milliseconds - Began < WELL_BEFORE_MS, 'Run waits for no timer');
     Expect(Host.Printed, 'run module', 'Run ends what a step left');
     CheckDone(Host.Engine.RunPending(0), 'a step after Run');
+    { a run is not paced: it runs each turn of an interval that fell due while the host stalled before it }
+    CheckOk(Host.Engine.Start('/ticks.js', 'let ticks = 0; const id = setInterval(() => { ticks++; }, 20);' +
+      'globalThis.late = () => { clearInterval(id); return ticks >= 10; };'), 'an interval before a stall');
+    Sleep(300);
+    CheckOk(Host.Engine.Run('/late.js', 'setTimeout(() => console.log(late()), 1);'), 'Run after a stall');
+    Expect(Host.Printed, 'true', 'the turns of an interval in a run after a stall');
     { a Script whose imports the run let come runs in it, and the run's own value is its result }
     Host.Engine.SourceKind := gskScript;
     Host.Engine.ResultForm := grfString;
@@ -1615,6 +1711,8 @@ begin
   Part('callback errors', @CheckCallbackErrors);
   Part('fetch', @CheckFetch);
   Part('floating point', @CheckFloatingPoint);
+  Part('later threads', @CheckLaterThreads);
+  Part('agents', @CheckAgents);
   Part('Run', @CheckRun);
   Part('deterministic', @CheckDeterministic);
   Part('refused calls', @CheckRefusedCalls);

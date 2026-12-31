@@ -21,6 +21,7 @@ uses
 
   CLI.Options,
   CLI.Units,
+  Goccia.ConsoleStreams,
   Goccia.FileUtils,
   Goccia.ProcessEncoding,
   Goccia.TextSemantics,
@@ -53,11 +54,11 @@ const
   BARE_STDIN_USAGE = suStdinDefaultWithREPL;
   BARE_HONORED_SETTINGS: TGocciaHonoredSettings = [grsTimeout, grsMaxMemory,
     grsMaxInstructions, grsMaxStack];
-  BARE_BOOLEAN_FLAGS: array[0..9] of string = ('--compat-label',
+  BARE_BOOLEAN_FLAGS: array[0..8] of string = ('--compat-label',
     '--compat-for-in-loop', '--experimental-js-module-source',
     '--warning-unsupported-features', '--strict-types',
-    '--unsafe-function-constructor', '--unsafe-shadowrealm', '--deterministic',
-    '--print', '--help');
+    '--unsafe-function-constructor', '--unsafe-shadowrealm', '--print',
+    '--help');
   FATAL_PREFIX = 'Fatal error: ';
 
 type
@@ -71,6 +72,7 @@ type
     UnsafeFunctionConstructor: Boolean;
     UnsafeShadowRealm: Boolean;
     Deterministic: Boolean;
+    DeterministicSeed: Int64;
     Print: Boolean;
     SourceType: TGocciaSourceType;
     SourceTypeExplicit: Boolean;
@@ -99,10 +101,9 @@ type
 procedure TBareWarnings.Warn(const AMessage, ASuggestion: UnicodeString;
   ALine, AColumn: Integer);
 begin
-  WriteLn(ErrOutput, Format('Warning: %s', [UTF8Encode(AMessage)]));
+  WriteLn(ErrOutput, 'Warning: ', AMessage);
   if ASuggestion <> '' then
-    WriteLn(ErrOutput, Format('  Suggestion: %s',
-      [UTF8Encode(ASuggestion)]));
+    WriteLn(ErrOutput, '  Suggestion: ', ASuggestion);
   WriteLn(ErrOutput, Format('  --> %s:%d:%d', [FileName, ALine, AColumn]));
 end;
 
@@ -130,7 +131,8 @@ begin
   WriteLn(AOut, '  --source-name=PATH            Name stdin source as PATH for diagnostics and module resolution');
   WriteLn(AOut, '  --unsafe-function-constructor Enable dynamic Function constructor');
   WriteLn(AOut, '  --unsafe-shadowrealm          Enable the ShadowRealm constructor');
-  WriteLn(AOut, '  --deterministic               Use fixed script-visible time, UTC, and seeded randomness');
+  WriteLn(AOut, '  --deterministic[=<seed>]      Use fixed script-visible time, UTC, the en-US locale and seeded randomness:');
+  WriteLn(AOut, '                                the same <seed> (default: 0) gives the same run');
   WriteLn(AOut, '  --print                       Print the script''s last value (incl. undefined)');
   WriteLn(AOut, '  --timeout=DURATION            Per-file cooperative timeout, its compile included: 500ms, 5s, 2m, or plain milliseconds');
   WriteLn(AOut, '  --max-memory=BYTES            GC heap limit: 64MiB, 1GiB, or plain bytes (RangeError on exceed)');
@@ -291,7 +293,7 @@ begin
     if Arg = '--help' then
     begin
       PrintUsage(Output);
-      Halt(0);
+      Halt(StandardStreamsExitCode(0));
     end
     else if Arg = '--compat-label' then
       AOptions.LabelStatementsEnabled := True
@@ -311,7 +313,8 @@ begin
       AOptions.UnsafeFunctionConstructor := True
     else if Arg = '--unsafe-shadowrealm' then
       AOptions.UnsafeShadowRealm := True
-    else if Arg = '--deterministic' then
+    else if TryHandleDeterministicArgument(Arg,
+       AOptions.DeterministicSeed) then
       AOptions.Deterministic := True
     else if Arg = '--print' then
       AOptions.Print := True
@@ -420,6 +423,7 @@ begin
   end;
   AEngine.JSModuleSources := AOptions.ExperimentalJSModuleSourceEnabled;
   AEngine.Deterministic := AOptions.Deterministic;
+  AEngine.DeterministicSeed := AOptions.DeterministicSeed;
   AEngine.TimeoutMs := AOptions.TimeoutMs;
   AEngine.MaxInstructions := AOptions.MaxInstructions;
   AEngine.MaxMemory := AOptions.MaxMemoryBytes;
@@ -512,7 +516,7 @@ begin
       if RunResult.Ok then
       begin
         if RunResult.HasResult then
-          WriteLn(UTF8Encode(RunResult.ResultText));
+          WriteLn(RunResult.ResultText);
       end
       else
       begin
@@ -551,7 +555,7 @@ begin
       SnapshotEngine.Bare := True;
       if not SnapshotEngine.PrepareHost(SetupError) then
       begin
-        WriteLn(ErrOutput, 'Error: ', UTF8Encode(SetupError));
+        WriteLn(ErrOutput, 'Error: ', SetupError);
         Halt(1);
       end;
     except
@@ -583,20 +587,18 @@ begin
       Options.FileNameExplicit and IsStdinPath(Options.FileName),
       IsInputTerminal) = sdShowUsage then
     begin
+      { first, so help that cannot be written changes nothing about it }
+      ExitCode := EXIT_CODE_USAGE;
       PrintUsage(ErrOutput);
       WriteLn(ErrOutput);
       Write(ErrOutput, NoInputAtTerminalMessage(BARE_PROGRAM_NAME,
         BARE_STDIN_USAGE));
-      ExitCode := EXIT_CODE_USAGE;
     end
     else
       ExitCode := RunBare(Options);
   except
     on E: TCLIUsageError do
-    begin
-      WriteLn(ErrOutput, 'Error: ', E.Message);
-      ExitCode := EXIT_CODE_USAGE;
-    end;
+      ExitCode := ReportEndingError(E, EXIT_CODE_USAGE);
     on E: Exception do
     begin
       { the bare loader runs its file on the main thread: a fault in it, or outside it, lands here (ADR 0201) }
@@ -605,8 +607,9 @@ begin
           AbortOnEngineFault(Options.FileName, E)
         else
           AbortOnEngineFault(BARE_PROGRAM_NAME, E);
-      WriteLn(ErrOutput, 'Error: ', E.Message);
-      ExitCode := 1;
+      ExitCode := ReportEndingError(E, 1);
     end;
   end;
+  { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }
+  ExitCode := StandardStreamsExitCode(ExitCode);
 end.

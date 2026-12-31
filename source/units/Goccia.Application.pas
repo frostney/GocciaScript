@@ -13,6 +13,12 @@ type
   TGocciaApplication = class
   private
     FName: string;
+    { HandleError, and its line on standard error when it could not write;
+      answers the exit code (ReportEndingError) }
+    function ReportError(const AException: Exception): Integer;
+    { AResult, or 1 when a standard stream could not be written and nothing
+      else has failed (StandardStreamsExitCode) }
+    class function ResultAfterStreams(const AResult: Integer): Integer;
   protected
     procedure Execute; virtual; abstract;
     procedure HandleError(const AException: Exception); virtual;
@@ -34,6 +40,7 @@ implementation
 uses
   CLI.Options,
 
+  Goccia.ConsoleStreams,
   Goccia.EngineFault,
   Goccia.Error,
   {$IFDEF GOCCIA_FAULT_INJECTION}
@@ -59,6 +66,32 @@ begin
     WriteLn('Error: ', AException.Message);
 end;
 
+function TGocciaApplication.ReportError(const AException: Exception): Integer;
+begin
+  Result := 1;
+  { a failed write of a standard stream ended the work: Run tells its own
+    cause (StandardStreamsExitCode) }
+  if IsStandardStreamFailure(AException) then
+    Exit(ExitCode);
+  try
+    HandleError(AException);
+    Flush(Output);
+  except
+    { the stream it went to takes no more output: Run ends with that failure
+      too (StandardStreamsExitCode) }
+    on EInOutError do
+      Result := ReportEndingError(AException, Result);
+  end;
+end;
+
+class function TGocciaApplication.ResultAfterStreams(const AResult: Integer): Integer;
+begin
+  Result := StandardStreamsExitCode(AResult);
+  { the script's or the tests' own failure is in the program's ExitCode }
+  if (AResult = 0) and (ExitCode <> 0) then
+    Result := 0;
+end;
+
 class procedure TGocciaApplication.ProcessEnding(const AExitCode: LongInt);
 begin
 end;
@@ -79,8 +112,7 @@ begin
     { An unusable invocation: the command did no work (CLI conventions). }
     on E: TCLIUsageError do
     begin
-      WriteLn(ErrOutput, 'Error: ', E.Message);
-      Result := EXIT_CODE_USAGE;
+      Result := ReportEndingError(E, EXIT_CODE_USAGE);
     end;
     on E: Exception do
     begin
@@ -88,16 +120,19 @@ begin
         main thread, outside any file (ADR 0201) }
       if IsEngineFault(E) then
         AbortOnEngineFault(FName, E);
-      HandleError(E);
-      Result := 1;
+      Result := ReportError(E);
     end;
   end;
+  Result := ResultAfterStreams(Result);
 end;
 
 class function TGocciaApplication.RunApplication(
   const AClass: TGocciaApplicationClass; const AName: string): Integer;
+type
+  TEndingStep = (esProcessEnding, esFree, esProcessEnded);
 var
   App: TGocciaApplication;
+  Step: TEndingStep;
 begin
   Result := 1;
   { Run stops on a fault inside Execute; this handler stops on one in the
@@ -110,12 +145,24 @@ begin
       {$IFDEF GOCCIA_FAULT_INJECTION}
       InjectFaultAt('shutdown');
       {$ENDIF}
-      if Result <> 0 then
-        AClass.ProcessEnding(Result)
-      else
-        AClass.ProcessEnding(ExitCode);
-      App.Free;
-      AClass.ProcessEnded;
+      { a step whose own output cannot be written does not keep the next from
+        running }
+      for Step := Low(TEndingStep) to High(TEndingStep) do
+        try
+          case Step of
+            esProcessEnding:
+              if Result <> 0 then
+                AClass.ProcessEnding(Result)
+              else
+                AClass.ProcessEnding(ExitCode);
+            esFree: App.Free;
+            esProcessEnded: AClass.ProcessEnded;
+          end;
+        except
+          on E: EInOutError do
+            if not IsStandardStreamFailure(E) then
+              raise;
+        end;
     end;
   except
     on E: Exception do
@@ -125,6 +172,8 @@ begin
       raise;
     end;
   end;
+  { what the ending itself wrote }
+  Result := ResultAfterStreams(Result);
 end;
 
 end.

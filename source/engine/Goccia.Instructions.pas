@@ -53,7 +53,9 @@ const
 
   { table-index limits of the 64-bit instruction (16-bit B, 24-bit C, and a C that keeps flags beside the index): the
     compiler refuses a function past one (no index is written through a mask) and the bytecode verifier a file }
-  MAX_UPVALS = $10000;           { 65,536 upvalues: opGetUpv's and opSetUpv's 16-bit B (indices 0..65535) }
+  MAX_UPVALS = SUPER_UP_SPREAD;  { 8,388,608 upvalues: every index fits opSuperCallUp's C below its flag, and the wide
+                                   operand of opGetUpv and opSetUpv (InsUpv) }
+  MAX_B_INDEX = $FFFF;           { 65,535: the largest index in the 16-bit B (opModGetUC's cache upvalue) }
   MAX_C_INDEX = $FFFFFF;         { 16,777,215: the largest index in the 24-bit unsigned C (16,777,216 entries) }
   MAX_C_SIGNED_INDEX = $7FFFFF;  { 8,388,607: the largest in a C with a sign or a flag in bit 23 (8,388,608 entries) }
   MAX_WITH_SET_CONST = $3FFFFF;  { 4,194,303: the largest in opWithSet's 22-bit C (4,194,304 entries) }
@@ -61,7 +63,8 @@ const
 type
   TOp = (
     opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole,
-    opGetUpv, opSetUpv, opClose,
+    opGetUpv, opSetUpv,      { R[A] from / to upvalue K: its index is B and C read as one operand (InsUpv) }
+    opClose,
     opGetGlobal, opSetGlobal, opTypeofGlobal, { opSetGlobal: B = 1 when it resolves no reference }
     opGetProp, opSetProp, opGetElem, opSetElem, opDelProp, opDelElem, opIn, opInstanceof,
     opGetSuper, opSetSuper, opLoadHome, opLoadNewTarget,
@@ -122,14 +125,15 @@ type
     opEvalHint               { the next instruction is a direct eval call; A: 2 its var declarations are global
                                (non-strict code at a Script's top level), 0 they stay its own (until the engine has
                                direct eval's caller scope) }
-    ,opSetProtoLit           { 13.2.5.5 __proto__: v in an object literal: R[A]'s prototype becomes R[B] if an object or null }
+    ,opSetProtoLit           { 13.2.5.6 __proto__: v in an object literal: R[A]'s prototype becomes R[B] if an object or null }
     ,opMakeModCell           { module: R[B] (the cell table)[C] := the cell of this frame's register A }
     ,opModGet                { module: R[A] := the value of cell R[B][C] (an import), ReferenceError before its initialization }
     ,opModGetC               { module: an import read with a cache register R[C shr 12]: R[A] := the cache unless it
                                holds the hole, else opModGet's read of R[B][C and $FFF], which also fills the cache when
                                the cell is an immutable binding's (an export const, MODCELL_CONST) }
     ,opModGetUC              { module: opModGetC in a nested function: the cache is upvalue B, the table upvalue
-                               C shr 12 and the slot C and $FFF }
+                               C shr 12 and the slot C and $FFF (compiled only for indices these hold, else
+                               opGetUpv of the table and opModGet) }
     ,opModGetU               { module: opModGet of the table upvalue B (what opModGetUC becomes for a binding that is
                                not immutable) }
     ,opImport                { 13.3.10 import(R[B], R[C]): a promise (C = 0xFFFF: no options) }
@@ -164,7 +168,8 @@ type
                                not writable, enumerable, not configurable); caches the add transition as opDefField
                                does, for an enum that is no object's prototype yet }
     ,opJNotArrIdx            { jump C unless array destructuring of B elements may read R[A]'s first B elements by
-                               index instead of through an iterator (Goccia.VM ArrDestrOk) }
+                               index instead of through an iterator (Goccia.VM ArrDestrOk); B = 0: unless no code
+                               can observe the step results of the iterator, or of the next method, in R[A] }
     ,opArgCount              { R[A] := the number of arguments the call passed (the frame's Argc): arguments.length in
                                a strict function that has no arguments object, as the compiler emits it only where the
                                object would still hold that count (TCompiler.CompileMember) }
@@ -223,6 +228,8 @@ type
       receiver's inline capacity; ICGetMiss), so the optimizing tier does not check once, at an earlier get, that
       later receivers hold the slot inline (Goccia.Opt.inc OInlHoist). Sticky }
     OvfSeen: Byte;
+    { a store cache's: it is in AddTransitionICs (CacheAddTransition) }
+    AddNoted: Boolean;
   end;
 
   TCallSite = record
@@ -245,6 +252,8 @@ type
     NoCaptures: Boolean;
     { no opTry: a return from its frame has no exception handlers of the frame's to pop }
     NoHandlers: Boolean;
+    { a generator's code has a yield*, whose results are the inner iterator's own objects }
+    HasYieldStar: Boolean;
     { a generator's state array's room for the handlers a suspension saves (two words each) past its MaxRegs + 4:
       two for each opTry, at most 8, so a yield inside a try or a for-of does not grow it }
     GenHandlerRoom: Integer;
@@ -313,7 +322,8 @@ type
       compiles it (LazyCompileHook) }
     Lazy: Pointer;
     { the baseline JIT (Goccia.Jit.inc): Jit the machine code (nil: none), JitTable its entry address for each
-      instruction, JitState 0 not tried, 1 compiled, 2 not compiled (unsupported template) }
+      instruction, JitState 0 not tried, 1 compiled, 2 not compiled (unsupported template) or its code released
+      (ReleaseScriptCode) }
     Jit: Pointer;
     JitTable: Pointer;
     JitState: Byte;
@@ -336,6 +346,8 @@ type
                            constants, then JitCall's work; eax -3 when it cannot (nothing changed: the call stub's) }
     JitResume: Pointer;  { set with JitState 1 for a generator's code: JitGenStepStub's resume of a suspension of it
                            (JitEmitResume), nil when the stub's generic path does it }
+    GCLive: Pointer;     { Goccia.VM's liveness of its registers for a collection (Goccia.GCLive.inc), nil until a
+                           collection meets a frame of it; Pointer(1) when it keeps every register }
     OptFb: PByte;        { the optimizing tier's feedback, a byte per instruction (CodeLen + 1, nil until needed):
                            the guards that failed there, in the template's own regions or wherever it is inlined }
     ProfIdx: Integer;    { the profiler's (Goccia.Profile): 0 not seen yet, -1 not profiled (the host's code), else its
@@ -358,6 +370,12 @@ function InsA(I: QWord): Integer; inline;
 function InsB(I: QWord): Integer; inline;
 function InsC(I: QWord): Integer; inline;      { signed 24-bit }
 function InsCU(I: QWord): Integer; inline;     { unsigned }
+
+{ opGetUpv's and opSetUpv's upvalue index K, in B and the bits of C above it as one operand: C is 0 for an index B
+  holds. A reader takes 32 bits from bit 24, which MAX_UPVALS keeps every index within; the bytecode verifier checks
+  all 40 }
+function InsWithUpv(Op: TOp; A, K: Integer): QWord; inline;
+function InsUpv(I: QWord): Integer; inline;
 
 { a regular expression literal's flags as opRegExp's B (REGEXP_FLAG_*), and back as a string in the order dgimsuvy
   (the flags getter's, ES2026 22.2.6.4); a character outside dgimsuvy adds nothing }
@@ -384,6 +402,9 @@ var
   { Goccia.VM's: frees what the baseline JIT and the optimizing tier made for a template (its entry tables, its
     optimizing state). JitEngineDone unmaps the engine's compiled code. }
   FreeJitStateHook: procedure(T: PFuncTemplate) = nil;
+{ makes IC hold the add transition from NewShape's parent to NewShape, until the next ForgetAddTransitions. A cache
+  gets one only here, because that visits only the caches this lists }
+procedure CacheAddTransition(IC: PPropIC; NewShape: PShape);
 { clears every cached add transition of this thread's templates (Goccia.Core ProtoChanged) }
 procedure ForgetAddTransitions;
 { forgets the retired shapes (Goccia.Core ShapeRetired) this thread's templates cache: an inline cache that names one
@@ -406,6 +427,11 @@ function InsA(I: QWord): Integer; inline; begin Result := (I shr 8) and $FFFF; e
 function InsB(I: QWord): Integer; inline; begin Result := (I shr 24) and $FFFF; end;
 function InsC(I: QWord): Integer; inline; begin Result := SarInt64(Int64(I), 40); end;
 function InsCU(I: QWord): Integer; inline; begin Result := I shr 40; end;
+function InsWithUpv(Op: TOp; A, K: Integer): QWord; inline;
+begin
+  Result := QWord(Ord(Op)) or (QWord(A and $FFFF) shl 8) or (QWord(Cardinal(K)) shl 24);
+end;
+function InsUpv(I: QWord): Integer; inline; begin Result := Integer(Cardinal(I shr 24)); end;
 
 function EncodeRegExpFlags(const Flags: UnicodeString): Integer;
 var I: Integer;
@@ -448,9 +474,11 @@ begin
   if Length(T^.ICs) > 0 then T^.ICBase := @T^.ICs[0] else T^.ICBase := nil;
   T^.FastCall := not T^.IsAsync and (T^.RestReg < 0) and (T^.ArgsReg < 0);
   T^.NoHandlers := True;
+  T^.HasYieldStar := False;
   T^.GenHandlerRoom := 0;
   for I := 0 to T^.CodeLen - 1 do
-    if (InsOp(T^.Code[I]) = opTry) and (T^.GenHandlerRoom < 8) then
+    if InsOp(T^.Code[I]) = opYieldStar then T^.HasYieldStar := True
+    else if (InsOp(T^.Code[I]) = opTry) and (T^.GenHandlerRoom < 8) then
     begin
       T^.NoHandlers := False;
       Inc(T^.GenHandlerRoom, 2);
@@ -478,6 +506,11 @@ end;
 threadvar
   AllTemplates: array of PFuncTemplate;
   TemplateCount: Integer;
+  { the store caches that got an add transition since the last ForgetAddTransitions, each once (its AddNoted), so that
+    a prototype's change visits these and not every cache of every template. The templates FreeTemplatesFrom frees
+    never ran, so none of their caches is here }
+  AddTransitionICs: array of PPropIC;
+  AddTransitionCount: Integer;
 
 procedure RegisterTemplate(T: PFuncTemplate);
 begin
@@ -486,22 +519,40 @@ begin
   Inc(TemplateCount);
 end;
 
-procedure ForgetAddTransitions;
-var I, J: Integer; T: PFuncTemplate;
+procedure CacheAddTransition(IC: PPropIC; NewShape: PShape);
 begin
-  for I := 0 to TemplateCount - 1 do
+  if not IC^.AddNoted then
   begin
-    T := AllTemplates[I];
-    for J := 0 to High(T^.ICs) do
-      if T^.ICs[J].NewShape <> nil then
-      begin
-        T^.ICs[J].Shape := nil;
-        T^.ICs[J].NewShape := nil;
-        { and the epoch it was made in (opSetProp's Depth): a forgotten transition keeps nothing of when it was made,
-          so an engine image's captures, whose epochs differ, hold the same bytes (ADR 0274) }
-        T^.ICs[J].Depth := 0;
-      end;
+    { first, for growing the list can raise: a cached add that is not in it would outlive a prototype's change }
+    if AddTransitionCount = Length(AddTransitionICs) then
+      SetLength(AddTransitionICs, AddTransitionCount * 2 + 64);
+    AddTransitionICs[AddTransitionCount] := IC;
+    Inc(AddTransitionCount);
+    IC^.AddNoted := True;
   end;
+  IC^.Shape := NewShape^.Parent;
+  IC^.NewShape := NewShape;
+  IC^.Slot := NewShape^.Count - 1;
+  IC^.DblNoted := 0;
+end;
+
+procedure ForgetAddTransitions;
+var I: Integer; IC: PPropIC;
+begin
+  for I := 0 to AddTransitionCount - 1 do
+  begin
+    IC := AddTransitionICs[I];
+    AddTransitionICs[I] := nil;
+    IC^.AddNoted := False;
+    { it can have cached a store to an own property since }
+    if IC^.NewShape = nil then Continue;
+    IC^.Shape := nil;
+    IC^.NewShape := nil;
+    { and the epoch it was made in (opSetProp's Depth): a forgotten transition keeps nothing of when it was made,
+      so an engine image's captures, whose epochs differ, hold the same bytes (ADR 0274) }
+    IC^.Depth := 0;
+  end;
+  AddTransitionCount := 0;
 end;
 
 procedure ForgetRetiredShapes;
@@ -556,6 +607,7 @@ var J: Integer;
 begin
   for J := 0 to High(T^.ICs) do if T^.ICs[J].More <> nil then FreeMem(T^.ICs[J].More);
   if T^.OptFb <> nil then FreeMem(T^.OptFb);
+  if PtrUInt(T^.GCLive) > 1 then FreeMem(T^.GCLive);
   if (T^.Lazy <> nil) and Assigned(FreeLazyStubHook) then FreeLazyStubHook(T^.Lazy);
   if (T^.JitTable <> nil) or (T^.Opt <> nil) then
     if Assigned(FreeJitStateHook) then FreeJitStateHook(T);
@@ -568,6 +620,8 @@ begin
   for I := 0 to TemplateCount - 1 do FreeTemplate(AllTemplates[I]);
   AllTemplates := nil;
   TemplateCount := 0;
+  AddTransitionICs := nil;
+  AddTransitionCount := 0;
 end;
 
 function TemplateMark: Integer;
@@ -592,6 +646,7 @@ end;
 procedure GocciaInstructionsThreadvarCleanup;
 begin
   AllTemplates := nil;
+  AddTransitionICs := nil;
 end;
 
 initialization

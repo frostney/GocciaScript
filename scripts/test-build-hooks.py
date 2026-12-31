@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 REPO = Path(__file__).resolve().parents[1]
 FPC = shutil.which("fpc")
@@ -128,28 +129,46 @@ with tempfile.TemporaryDirectory(prefix="goccia-hooks-") as directory:
     # The prelude snapshot, from a recorder that writes Goccia.Snapshot's magic number and then its entries.
     snapshot = compiled("scripts/hooks/prelude-snapshot.pas")
     recorded = root / "recorded.json"
+    include = root / "build/snapshots/runner/Goccia.PreludeSnapshot.inc"
     recorder = script(root / "recorder", f"""
 import json, os, pathlib, struct, sys
-pathlib.Path({str(recorded)!r}).write_text(json.dumps([sys.argv[1:], os.environ['GOCCIA_NO_SNAPSHOT']]))
+seen = [os.listdir({str(include.parent)!r}), os.path.dirname(os.environ['GOCCIA_SNAPSHOT_OUT'])]
+pathlib.Path({str(recorded)!r}).write_text(json.dumps([sys.argv[1:], os.environ['GOCCIA_NO_SNAPSHOT'], seen]))
 data = struct.pack('<I', 0x33533247)
 for name in ['<goccia:vitest>'] + (['<goccia:sandbox>'] if '--sandbox' in sys.argv else []):
     data += struct.pack('<i', len(name)) + name.encode('utf-16-le') + struct.pack('<Qi', 0, 2) + b'ab'
 pathlib.Path(os.environ['GOCCIA_SNAPSHOT_OUT']).write_bytes(data)
+pathlib.Path(sys.argv[-1]).with_suffix('.gbc').write_bytes(b'as the bundler does')
 """)
-    include = root / "build/snapshots/runner/Goccia.PreludeSnapshot.inc"
     required = ["--require=<goccia:sandbox>", "--require=<goccia:vitest>"]
     run(snapshot, recorder, include.parent, "--sandbox", *required)
-    arguments, without_snapshot = json.loads(recorded.read_text())
+    arguments, without_snapshot, seen = json.loads(recorded.read_text())
     assert arguments[0] == "--sandbox" and len(arguments) == 2 and without_snapshot == "1", arguments
     assert "GocciaPreludeSnapshotSize = " in include.read_text()
     assert [entry.name for entry in include.parent.iterdir()] == [include.name]
     os.utime(include, (1, 1))
     run(snapshot, recorder, include.parent, "--sandbox", *required)
     assert include.stat().st_mtime == 1
+    # The directory never holds a file but the include: a program built beside this one, with the same snapshot, has every
+    # file in it as an input, and lwpt refuses a build whose inputs change (#3770).
+    for listed, beside in (seen, json.loads(recorded.read_text())[2]):
+        assert set(listed) <= {include.name} and Path(beside).resolve() == include.parent.parent.resolve(), (listed, beside)
+    assert [entry.name for entry in include.parent.parent.iterdir()] == [include.parent.name]
+    shared = {}
+    for name, entry in tomllib.loads((REPO / "lwpt.toml").read_text(encoding="utf-8"))["build"].items():
+        # source/generated is an input of every entry, so what writes there runs before all of them, in [prebuild]
+        assert set(entry.get("prebuild", {})) <= {"snapshot"}, (name, entry["prebuild"])
+        if "snapshot" in entry.get("prebuild", {}):
+            _, program, directory, *options = entry["prebuild"]["snapshot"]["args"]
+            assert not any(directory in option for option in options), (name, "writes into its snapshot", options)
+            # nor does the include change under a program: all that write it run one recorder with the same options
+            assert shared.setdefault(directory, (program, options)) == (program, options), (name, shared[directory])
+    assert len(shared) > 1
     # A prelude it must hold and does not stops the build (#2860), as does a recorder that fails.
     assert "has no <goccia:sandbox> entry" in run(snapshot, recorder, include.parent, *required, success=False).stderr
     failing = script(root / "failing", "import sys\nsys.exit(3)\n")
     assert "failed (exit 3)" in run(snapshot, failing, include.parent, success=False).stderr
+    assert [entry.name for entry in include.parent.parent.iterdir()] == [include.parent.name]
     # Hooks of several programs start at once and make the same parent directories (#3035).
     for attempt in range(20):
         started = [subprocess.Popen([str(snapshot), str(recorder), f"race-{attempt}/snapshots/{number}"], cwd=root,
@@ -184,5 +203,29 @@ pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_bytes(b'optimized')
     assert module.read_bytes() == b"optimized"
     refusing = script(root / "refusing", "import sys\nprint('synthetic failure', file=sys.stderr)\nsys.exit(1)\n")
     assert "synthetic failure" in run(finish, "--engine", success=False, GOCCIA_WASM_OPT=refusing, **wasm).stderr
+
+
+    # The shared library: what it exports is what the header lists, its name has the interface's number, and its code
+    # needs no change when it is loaded. An ELF library from the C compiler stands in for it.
+    if sys.platform == "linux" and shutil.which("cc"):
+        library = compiled("scripts/hooks/finish-library.pas")
+        (root / "source/library").mkdir(parents=True)
+        (root / "source/library/goccia.h").write_text(
+            "#define GOCCIA_INTERFACE_VERSION 3\n#define GOCCIA_FUNCTIONS(X) \\\n  X(goccia_one) \\\n  X(goccia_two)\n")
+        linked = root / "linked.so"
+
+        def finish(source, *flags, name="libgoccia.so.3", **expected):
+            subprocess.run(["cc", "-shared", "-nostdlib", "-x", "c", "-", "-o", str(linked), *flags], input=source,
+                           text=True, check=True, capture_output=True)
+            return run(library, LWPT_BUILD_OUTPUT=linked, LWPT_BUILD_PUBLIC_OUTPUT=root / name, **expected)
+        both = "int goccia_one(void) { return 1; } int goccia_two(void) { return 2; }"
+        assert "exports the 2 functions" in finish(both, "-fPIC").stdout
+        assert "does not export: goccia_two" in finish("int goccia_one(void) { return 1; }", "-fPIC", success=False).stderr
+        assert "does not list: other" in finish(both + " int other(void) { return 3; }", "-fPIC", success=False).stderr
+        assert "set interface-version" in finish(both, "-fPIC", name="libgoccia.so.2", success=False).stderr
+        if os.uname().machine == "x86_64":
+            fixed = "static int number; int *goccia_one(void) { return &number; } int goccia_two(void) { return 2; }"
+            flags = ("-fno-pic", "-mcmodel=large", "-Wl,-z,notext")
+            assert "text relocations" in finish(fixed, *flags, success=False).stderr
 
 print("the build hooks behave as expected")

@@ -7,7 +7,12 @@
 
   <recorder> is the program without the snapshot, and each option goes to its run. --require=<prelude> is not passed on:
   the run fails when the snapshot has no entry for that prelude, which would otherwise show only as a slower start.
-  --benchmark runs a file with one benchmark, since the benchmark runner fails a file without any. }
+  --benchmark runs a file with one benchmark, since the benchmark runner fails a file without any.
+
+  Every file in <directory> is an input of each program that has it on its include path: lwpt refuses the result of a
+  build whose inputs change meanwhile. The programs that share a snapshot build at once, so the hook leaves nothing but
+  the include there, not even for a moment, and its other files go beside <directory>. It renames the include into place
+  from there, so <directory> and its parent have to be on one file system. }
 
 {$mode delphi}
 {$H+}
@@ -40,8 +45,8 @@ begin
   Result := False;
 end;
 
-{ Puts AFrom in the place of ATo in one step: a compiler of another build beside this one reads the old include or the new
-  one. Windows' own rename refuses a name that is taken. }
+{ Puts AFrom in the place of ATo in one step: a build beside this one reads the old include or the new one. Windows' own
+  rename refuses a name that is taken. }
 function ReplaceFile(const AFrom, ATo: string): Boolean;
 begin
   {$IFDEF MSWINDOWS}
@@ -51,8 +56,24 @@ begin
   {$ENDIF}
 end;
 
+var
+  { <directory>-<process id>, which begins the names of the hook's own files: two hooks for one <directory> can run at
+    once }
+  Beside: string;
+
+{ The recording's script, what the engine recorded, and the result the bundler writes beside its script. }
+procedure RemoveOwnFiles;
+begin
+  if Beside = '' then
+    Exit;
+  DeleteFile(Beside + '.js');
+  DeleteFile(Beside + '.bin');
+  DeleteFile(Beside + '.gbc');
+end;
+
 procedure Fail(const AMessage: string);
 begin
+  RemoveOwnFiles;
   WriteLn(StdErr, 'prelude-snapshot: ', AMessage);
   Halt(1);
 end;
@@ -179,11 +200,11 @@ begin
   Directory := ParamStr(2);
   if not MakeDirectories(Directory) then
     Fail('cannot create ' + Directory);
-  { names of its own: the programs that share a recorder and a snapshot can build at once }
-  SnapshotPath := Directory + '/preludes-' + IntToStr(GetProcessID) + '.bin';
-  ScriptPath := Directory + '/record-' + IntToStr(GetProcessID) + '.js';
+  Beside := ExcludeTrailingPathDelimiter(ExpandFileName(Directory)) + '-' + IntToStr(GetProcessID);
+  SnapshotPath := Beside + '.bin';
+  ScriptPath := Beside + '.js';
   IncludePath := Directory + '/' + INCLUDE_NAME;
-  DeleteFile(SnapshotPath);
+  RemoveOwnFiles;
   Benchmark := False;
   Required := TStringList.Create;
   Child := TProcess.Create(nil);
@@ -230,8 +251,7 @@ begin
   finally
     Child.Free;
     Required.Free;
-    DeleteFile(ScriptPath);
-    DeleteFile(SnapshotPath);
+    RemoveOwnFiles;
   end;
   Text := TextOf(Bytes);
   { an unchanged include keeps its time, so Goccia.Snapshot does not compile again for it }

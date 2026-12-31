@@ -18,8 +18,11 @@ ThreadStateAdd(GCAllocatedBytes, SizeOf(GCAllocatedBytes), 'Goccia.Core.GCAlloca
 ThreadStateAdd(GCPeakBytes, SizeOf(GCPeakBytes), 'Goccia.Core.GCPeakBytes');
 ThreadStateAdd(ObjectsMade, SizeOf(ObjectsMade), 'Goccia.Core.ObjectsMade');
 ThreadStateAdd(HeapCeiling, SizeOf(HeapCeiling), 'Goccia.Core.HeapCeiling');
+ThreadStateAdd(HeapRestsAt, SizeOf(HeapRestsAt), 'Goccia.Core.HeapRestsAt');
 ThreadStateAdd(ReserveRefusedBytes, SizeOf(ReserveRefusedBytes), 'Goccia.Core.ReserveRefusedBytes');
-ThreadStateAdd(ReserveRefusedOld, SizeOf(ReserveRefusedOld), 'Goccia.Core.ReserveRefusedOld');
+ThreadStateAdd(ReserveRefusedLack, SizeOf(ReserveRefusedLack), 'Goccia.Core.ReserveRefusedLack');
+ThreadStateAdd(HeapHeldGoneLong, SizeOf(HeapHeldGoneLong), 'Goccia.Core.HeapHeldGoneLong');
+ThreadStateAdd(HeapHeldGoneShort, SizeOf(HeapHeldGoneShort), 'Goccia.Core.HeapHeldGoneShort');
 ThreadStateAdd(HeapRefusals, SizeOf(HeapRefusals), 'Goccia.Core.HeapRefusals');
 ThreadStateAdd(HeapRefusedBytes, SizeOf(HeapRefusedBytes), 'Goccia.Core.HeapRefusedBytes');
 ThreadStateAdd(TempRoots, SizeOf(TempRoots), 'Goccia.Core.TempRoots');
@@ -44,8 +47,10 @@ ThreadStateAdd(EmptyShapeForArray, SizeOf(EmptyShapeForArray), 'Goccia.Core.Empt
 {$IFDEF GOCCIA_HIDDEN_CALL_STACK}ThreadStateAdd(NativeDepth, SizeOf(NativeDepth), 'Goccia.Core.NativeDepth');{$ENDIF}
 {$IFDEF GOCCIA_HIDDEN_CALL_STACK}ThreadStateAdd(NativeDepthLent, SizeOf(NativeDepthLent), 'Goccia.Core.NativeDepthLent');{$ENDIF}
 ThreadStateAdd(TimeZoneOverride, SizeOf(TimeZoneOverride), 'Goccia.Core.TimeZoneOverride');
+ThreadStateAdd(LocaleOverride, SizeOf(LocaleOverride), 'Goccia.Core.LocaleOverride');
 ThreadStateAdd(HostRandom, SizeOf(HostRandom), 'Goccia.Core.HostRandom');
 ThreadStateAdd(HostClock, SizeOf(HostClock), 'Goccia.Core.HostClock');
+ThreadStateAdd(ClockAheadNs, SizeOf(ClockAheadNs), 'Goccia.Core.ClockAheadNs');
 ThreadStateAdd(TimeOriginMs, SizeOf(TimeOriginMs), 'Goccia.Core.TimeOriginMs');
 ThreadStateAdd(TimeOriginMonoNs, SizeOf(TimeOriginMonoNs), 'Goccia.Core.TimeOriginMonoNs');
 ThreadStateAdd(NativeStackLimit, SizeOf(NativeStackLimit), 'Goccia.Core.NativeStackLimit');
@@ -77,8 +82,13 @@ ThreadStateAdd(ChargeCheckAt, SizeOf(ChargeCheckAt), 'Goccia.Core.ChargeCheckAt'
 ThreadStateAdd(ChargePending, SizeOf(ChargePending), 'Goccia.Core.ChargePending');
 ThreadStateAdd(ReserveCollecting, SizeOf(ReserveCollecting), 'Goccia.Core.ReserveCollecting');
 ThreadStateAdd(ReserveClearDue, SizeOf(ReserveClearDue), 'Goccia.Core.ReserveClearDue');
+ThreadStateAdd(HeldMarked, SizeOf(HeldMarked), 'Goccia.Core.HeldMarked');
+ThreadStateAdd(GCFinalizing, SizeOf(GCFinalizing), 'Goccia.Core.GCFinalizing');
 ThreadStateAdd(EngineGen, SizeOf(EngineGen), 'Goccia.Core.EngineGen');
+ThreadStateAdd(HeapLimit, SizeOf(HeapLimit), 'Goccia.Core.HeapLimit');
+ThreadStateAdd(SharedLimit, SizeOf(SharedLimit), 'Goccia.Core.SharedLimit');
 ThreadStateAdd(EngineExternalBytes, SizeOf(EngineExternalBytes), 'Goccia.Core.EngineExternalBytes');
+ThreadStateAdd(KeptForHost, SizeOf(KeptForHost), 'Goccia.Core.KeptForHost');
 ThreadStateAdd(AtomTable, SizeOf(AtomTable), 'Goccia.Core.AtomTable');
 ThreadStateAdd(CharAtoms, SizeOf(CharAtoms), 'Goccia.Core.CharAtoms');
 ThreadStateAdd(AtomCount, SizeOf(AtomCount), 'Goccia.Core.AtomCount');
