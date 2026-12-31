@@ -10964,18 +10964,26 @@ begin
 end;
 
 function OptCompile(Fr: PFrame; PC: Integer): Boolean;
-var Tbl: PPtrUInt;
+var Tbl: PPtrUInt; Info: POptInfo; Descs, K: Integer;
 begin
   Result := False;
   ORefused := False;
+  Info := POptInfo(Fr^.Tpl^.Opt);
+  Descs := Length(Info^.Descs);
   Tbl := nil;
   try
     Result := OptCompileRegion(Fr, PC, Tbl);
   except
     on EOutOfMemory do
     begin
-      { as JitCompile: the baseline's code runs on }
+      { as JitCompile: the baseline's code runs on. (The descriptors' array keeps its length: making it shorter can
+        take memory) }
       JitTablesFree;
+      for K := Descs to High(Info^.Descs) do
+      begin
+        FreeMem(Info^.Descs[K]);
+        Info^.Descs[K] := nil;
+      end;
       ORefused := True;
     end;
   end;
@@ -11180,6 +11188,13 @@ begin
     else if not ORefused then Info^.Tried[PC] := 2;
     Inc(Info^.Fails);
     Info^.Count := OPT_HOT shl Min(Info^.Fails, 20);
+  end;
+  if OptLog and ORefused then
+  begin
+    { (the tables that the line below reads are gone) }
+    WriteLn(ErrOutput, 'opt ', OptName(T), ' pc ', PC, ' refused memory');
+    Flush(ErrOutput);
+    Exit;
   end;
   if OptLog then
     WriteLn(ErrOutput, 'opt ', OptName(T), ' pc ', PC, ' len ', T^.CodeLen, ' ok ', Info^.Tried[PC] = 1,

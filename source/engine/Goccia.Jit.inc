@@ -9491,13 +9491,7 @@ LCompile:
     JitTakenAt[PC] := JitTaken;
     { past what JitPublish takes: the template stays interpreted (a long run-once initializer, such as a large
       literal, is not emitted to the end only to be dropped) }
-    if JitLen > JIT_MAX_CODE_BYTES then
-    begin
-      FreeMem(Table);
-      if Info <> nil then Dispose(Info);
-      JitInfo := nil;
-      Exit;
-    end;
+    if JitLen > JIT_MAX_CODE_BYTES then Exit;
   end;
   JitCurPC := -1;
   { past the end (never reached: the last instruction is a return) }
@@ -9660,23 +9654,48 @@ end;
 
 procedure JitTablesFree; forward;
 
+threadvar { thread-scratch: the compiler's }
+  JitRefusals: Integer;   { the compiles that were refused memory since one that was not }
+
+{ the caches made since the lists had ADefs and APrivs of them, whose code was not installed }
+procedure JitDropCaches(ADefs, APrivs: Integer);
+begin
+  while JitDefListCount > ADefs do
+  begin
+    Dec(JitDefListCount);
+    FreeMem(JitDefList[JitDefListCount]);
+  end;
+  while JitPrivListCount > APrivs do
+  begin
+    Dec(JitPrivListCount);
+    FreeMem(JitPrivList[JitPrivListCount]);
+  end;
+end;
+
 procedure JitCompile(T: PFuncTemplate);
-var Parts: TJitParts;
+const MAX_WAIT_DOUBLINGS = 16;
+var Parts: TJitParts; Defs, Privs: Integer;
 begin
   Parts := Default(TJitParts);
+  Defs := JitDefListCount;
+  Privs := JitPrivListCount;
   try
     JitCompileParts(T, Parts);
+    if T^.JitState = 1 then JitRefusals := 0;
   except
     on EOutOfMemory do
     begin
-      { a compile can do without: T runs on in the interpreter, and is tried again after as many entries. The tables
-        that several share a length check of may differ in length now, so all go }
+      { a compile can do without: T runs on in the interpreter, and is tried again after JitHot entries, twice as many
+        after each further refusal. The tables that several share a length check of may differ in length now, so all
+        go }
       JitTablesFree;
       T^.JitState := 0;
-      T^.JitCount := 0;
+      T^.JitCount := Max(-MaxInt, JitHot - Int64(JitHot) shl Min(JitRefusals, MAX_WAIT_DOUBLINGS));
+      Inc(JitRefusals);
     end;
   end;
   if Parts.Table = nil then Exit;
+  JitDropCaches(Defs, Privs);
   FreeMem(Parts.Table);
   if Parts.Base0 <> nil then FreeMem(Parts.Base0);
   if Parts.Info <> nil then Dispose(Parts.Info);

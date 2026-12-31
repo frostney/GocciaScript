@@ -7,6 +7,9 @@ program JitNoMemoryTest;
   out of memory where the refused memory was the script's. The functions compiled in the runs after it give theirs, and
   the engine frees all that it took.
 
+  Two more cases: while memory stays refused, the compiles that fail keep nothing, and a function whose code is too
+  large for the compiler stays with the interpreter.
+
   GOCCIA_JIT_HOT=2 has functions compiled at once. A number as the argument runs that case alone.
   Prints "compiles without memory: ok". }
 
@@ -14,6 +17,7 @@ program JitNoMemoryTest;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
+  StrUtils,
   SysUtils,
 
   Goccia.Core,
@@ -60,14 +64,25 @@ const
   { which allocations are refused in turn: each of the first ones, then ever fewer, so that a case with many ends }
   EACH_OF_THE_FIRST = 400;
   STEP_DIVISOR = 200;
+  { the allocations that raising an exception makes }
+  TAKEN_BY_RAISE = 4;
+
+  LASTING_CASE = High(CASES) + 1;
+  LARGE_CASE = High(CASES) + 2;
+  { statements whose code is past JIT_MAX_CODE_BYTES }
+  LARGE_STATEMENTS = 60000;
 
 var
-  Armed, Refused: Boolean;
+  { Lasting: after a refusal the next is due, until the script's calm() }
+  Armed, Refused, Lasting: Boolean;
   { the thread whose allocations count: an engine's timer thread allocates too }
   TestThread: TThreadID;
-  Remaining, RefuseAt, Failures: Integer;
+  Remaining, RefuseAt, Refusals, Failures: Integer;
   { memory blocks that are not freed, on all threads }
   Blocks: LongInt;
+  { the refusals and Blocks at each of the script's note() }
+  Notes: Integer;
+  Noted: array[0..1] of record Refusals: Integer; Blocks: LongInt; end;
   OldManager, NewManager: TMemoryManager;
 
 procedure Fail(const AMessage: UnicodeString);
@@ -82,8 +97,10 @@ begin
   if not Armed or (GetCurrentThreadId <> TestThread) then Exit;
   Dec(Remaining);
   if Remaining > 0 then Exit;
-  Armed := False;
+  Armed := Lasting;
+  Remaining := RefuseAt + TAKEN_BY_RAISE;
   Refused := True;
+  Inc(Refusals);
   raise EOutOfMemory.Create('refused by the test');
 end;
 
@@ -129,6 +146,23 @@ begin
   Result := True;
 end;
 
+function CalmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Armed := False;
+  Res := VUndefined;
+  Result := True;
+end;
+
+function NoteNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Armed := False;
+  Noted[Notes].Refusals := Refusals;
+  Noted[Notes].Blocks := Blocks;
+  Inc(Notes);
+  Res := VUndefined;
+  Result := True;
+end;
+
 { what the script gives, '<out of memory>' when the run ended so, or the error it threw }
 function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
 var
@@ -154,14 +188,14 @@ procedure CheckCase(const ACase: TCase);
 var
   Engine: TGocciaEngine;
   Got, Turn: UnicodeString;
-  I, Refusals, WentOn: Integer;
+  I, Turns, WentOn: Integer;
   { the blocks left after an engine that was refused nothing }
   Kept: LongInt;
 begin
   { the first engine is refused nothing }
   RefuseAt := MaxInt;
   Kept := -1;
-  Refusals := 0;
+  Turns := 0;
   WentOn := 0;
   repeat
     Turn := ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ';
@@ -198,11 +232,95 @@ begin
       Continue;
     end;
     if not Refused then Break;
-    Inc(Refusals);
+    Inc(Turns);
     if RefuseAt < EACH_OF_THE_FIRST then Inc(RefuseAt) else Inc(RefuseAt, RefuseAt div STEP_DIVISOR);
   until False;
   if WentOn = 0 then Fail(ACase.Name + ': no compile was refused memory');
-  WriteLn(ACase.Name, ': ', Refusals, ' refusals, ', WentOn, ' of them with the run''s result');
+  WriteLn(ACase.Name, ': ', Turns, ' refusals, ', WentOn, ' of them with the run''s result');
+end;
+
+function NewEngine: TGocciaEngine;
+var
+  Error: UnicodeString;
+begin
+  Result := TGocciaEngine.Create;
+  Result.ResultForm := grfString;
+  Result.SourceKind := gskScript;
+  Result.Profile := Default(TLangProfile);
+  if not Result.PrepareHost(Error) then raise Exception.Create('prepare: ' + string(Error));
+  DefineNative(GlobalObj, 'arm', @ArmNative, 0);
+end;
+
+{ a function whose compile is refused the same allocation each time it is tried: the engine holds as many memory blocks
+  after many tries as after a few, and the tries become rare }
+procedure CheckLastingShortage;
+const
+  CALLS_RESULT = '182600';
+  { of the 8,300 calls, those that may try }
+  TRIES_MAX = 40;
+var
+  Engine: TGocciaEngine;
+  Got, Turn: UnicodeString;
+  Early, Turns: Integer;
+begin
+  Lasting := True;
+  Turns := 0;
+  RefuseAt := 1;
+  repeat
+    Engine := NewEngine;
+    try
+      DefineNative(GlobalObj, 'calm', @CalmNative, 0);
+      DefineNative(GlobalObj, 'note', @NoteNative, 0);
+      Notes := 0;
+      Refusals := 0;
+      { f's code has a cache for each private member it reads. f itself allocates nothing: what is refused is its
+        compile's }
+      Got := RunOf(Engine, '{ const C = class { #a = 1; #b = 2; #c = 3; static f(o, n) { let s = 0; ' +
+        'for (let i = 0; i < n; i++) s += o.#a + o.#b + o.#c + o.#a * o.#b + o.#c; return s; } }; const o = new C(), f = C.f; ' +
+        'const calls = (n) => { let s = 0; for (let i = 0; i < n; i++) { arm(); s += f(o, 2); calm(); } return s; }; ' +
+        'const early = calls(100) + calls(200); note(); const late = calls(8000); note(); early + late; }');
+      Turn := 'lasting shortage, allocation ' + IntToStr(RefuseAt) + ' refused: ';
+      if (Got <> CALLS_RESULT) or (Notes < 2) then
+      begin
+        Fail(Turn + Got);
+        Break;
+      end;
+      Early := Noted[0].Refusals;
+      if Early > 0 then
+      begin
+        Inc(Turns);
+        if Noted[1].Blocks > Noted[0].Blocks then
+          Fail(Turn + 'the refused compiles keep ' + IntToStr(Noted[1].Blocks - Noted[0].Blocks) + ' memory blocks');
+        if Noted[1].Refusals > TRIES_MAX then Fail(Turn + IntToStr(Noted[1].Refusals) + ' compiles were tried');
+      end;
+    finally
+      Engine.Free;
+    end;
+    Inc(RefuseAt);
+  until Early = 0;
+  if Turns = 0 then Fail('lasting shortage: no compile was refused memory');
+  WriteLn('lasting shortage: ', Turns, ' allocations refused for good');
+  Lasting := False;
+end;
+
+{ code past what one function may have }
+procedure CheckLargeFunction;
+var
+  Engine: TGocciaEngine;
+  Got: UnicodeString;
+begin
+  RefuseAt := MaxInt;
+  Engine := NewEngine;
+  try
+    Got := RunOf(Engine, '{ const f = (x) => { let s = 0; ' +
+      UnicodeString(DupeString('s = (s + x * 3) | 0; ', LARGE_STATEMENTS)) + 'return s; }; f(1); f(1); f(1); f(2); }');
+    if Got <> IntToStr(LARGE_STATEMENTS * 6) then Fail('large function: ' + Got);
+    Got := RunOf(Engine, Script(CASES[0], ''));
+    if Got <> CASES[0].Expected then Fail('after the large function: ' + Got);
+  finally
+    Engine.Free;
+  end;
+  WriteLn('large function: checked');
 end;
 
 var
@@ -219,6 +337,8 @@ begin
   SetMemoryManager(NewManager);
   for I := Low(CASES) to High(CASES) do
     if (ParamStr(1) = '') or (IntToStr(I) = ParamStr(1)) then CheckCase(CASES[I]);
+  if (ParamStr(1) = '') or (IntToStr(LASTING_CASE) = ParamStr(1)) then CheckLastingShortage;
+  if (ParamStr(1) = '') or (IntToStr(LARGE_CASE) = ParamStr(1)) then CheckLargeFunction;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' checks failed');
