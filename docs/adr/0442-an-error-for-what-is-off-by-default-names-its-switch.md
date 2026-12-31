@@ -32,10 +32,11 @@ nothing elsewhere. A source that needs two switches is refused for one, and for 
 read, so where they are off the parser meets no form to name: it reports what it found in place of a `;`, or what strict
 code refuses. `TGocciaSourcePipeline.Parse` then reads the source again with the switch on.
 
-- `compat-asi` is tried when the error's token follows a line break, and named when that reading gets further.
+- `compat-asi` is tried when the error's token follows a line break. It is named when that reading gets further, or
+  stops at a form that another switch turns on.
 - `compat-non-strict-mode` is tried in a script. It is named when it changes the error and the source has no error left
-  with every switch on. A source can turn out to be a module at its last line, where the switch would not help, so a
-  reading that stops earlier proves nothing.
+  with every switch but `compat-annex-b` on. A source can turn out to be a module at its last line, where the switch
+  would not help, so a reading that stops earlier proves nothing.
 
 A source that is accepted is read once, as before, and none is accepted that was not. The compiler refuses `yield` and
 an escaped `let` as names in strict code after the parse, so their errors have no id.

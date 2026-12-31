@@ -147,7 +147,7 @@ GocciaScript finds both by reading a refused source again with the switch on. It
 
 `arguments` is not refused when the source is read, since the program or its host may define a global of that name. Reading it where nothing defines it is the `ReferenceError` of any such name. In a function that is not an arrow function, its suggestion is rest parameters or `--compat-arguments-object`.
 
-The [Annex B forms](language.md#annex-b-web-browser-legacy-features) name no flag: an HTML-like comment is `Expected expression`, and `escape` a name that is not defined.
+The [Annex B forms](language.md#annex-b-web-browser-legacy-features) name no flag: an HTML-like comment at the start of a line is `Expected expression`, and `escape` a name that is not defined.
 
 #### The switch for a program to read
 

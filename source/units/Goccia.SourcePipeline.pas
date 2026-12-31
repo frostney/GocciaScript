@@ -1056,8 +1056,10 @@ procedure NameSwitchThatHelps(const AError: TGocciaSyntaxError;
   const ADeclaredPrivateNames: TStrings);
 type
   { How a reading ends: past the refused token, before it, or with the error it
-    had. Past it the source parses, or its first error is further on or, at the
-    same place, one that a second switch settles. }
+    had. Past it the source parses, or its first error is further on. An error
+    that a second switch settles counts too, wherever it is: a `with` is only
+    reported once the whole source is read. So does another error at the same
+    token once strict mode is off: `010` is refused at the token after it. }
   TReadingEnd = (reParses, rePast, reBefore, reSame);
 const
   EVERY_SWITCH_BUT_ANNEX_B = [cfASI..cfForIn];
@@ -1086,12 +1088,13 @@ const
       on E: TGocciaSyntaxError do
         if (E.Line = AError.Line) and (E.Column = AError.Column) then
         begin
-          if (E.Feature <> '') and (E.Message <> AError.Message) then
+          if (E.Message <> AError.Message) and
+             ((E.Feature <> '') or (cfNonStrictMode in ASwitches)) then
             Result := rePast
           else
             Result := reSame;
         end
-        else if (E.Line > AError.Line) or
+        else if (E.Feature <> '') or (E.Line > AError.Line) or
            (E.Line = AError.Line) and (E.Column > AError.Column) then
           Result := rePast
         else

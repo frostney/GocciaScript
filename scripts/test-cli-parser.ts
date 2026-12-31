@@ -2109,12 +2109,20 @@ console.log("Unsupported/default-disabled syntax errors by default...");
     ["function f(a, a) {}\n", "compat-non-strict-mode", "Duplicate parameter name not allowed", strictSwitch, ["--compat-function"]],
     ["lbl: function f() {}\n", "compat-non-strict-mode", "Invalid labeled declaration", strictSwitch, ["--compat-function", "--compat-label"]],
     ["for (var i = 0 in {}) {}\n", "compat-non-strict-mode", 'Expected "of" or "in"', strictSwitch, ["--compat-var"]],
+    // Both switches are needed, and each is named in turn: a `with` is reported once the whole source is read, and an
+    // old octal number at the token after it.
+    ["with ({}) {}\nconst a = 1\na;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
+    ["with ({}) {}\nconst a = 1\na;\n", "compat-non-strict-mode", "'with' statements", "or enable --compat-non-strict-mode", ["--compat-asi"]],
+    ["const a = 0755\na;\n", "compat-non-strict-mode", "Legacy octal integer literals are not allowed in strict mode", strictSwitch],
+    ["const a = 0755\na;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi", ["--compat-non-strict-mode"]],
+    ["interface\nD\n1;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["interface\nD\n1;\n", "compat-non-strict-mode", "Strict mode code must not use reserved word 'interface'", strictSwitch, ["--compat-asi"]],
+    ["with ({}) {}\nconst a = 1\nexport const b = 1;\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement"],
     // The rest of the source decides: it is a module, or refused in non-strict code as well.
     ["let = ;\n", null, "Expected variable name", ""],
     ["export const q = 010;\nvar z = 1;\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
     ["010;\nvar z = 1;\nexport const q = 1;\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
     ["const f = () => { 'use strict'; return 010; };\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
-    ["interface\nD\n1;\n", null, 'Expected "{" before interface body', ""],
     ["010;\nexport const a = 1;\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
     ["class A { m() { return 010; } }\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
     // The line break ends no statement here, or the next line is refused with the switch on as well.
@@ -6176,11 +6184,13 @@ console.log("An interface declaration needs its body...");
   // Without ASI the name may be on a line after the keyword, and the
   // declaration it starts needs its body as any other. Under ASI the keyword
   // alone on its line starts no declaration, which the section on `interface`
-  // before a line break covers.
+  // before a line break covers. The first row is a script of three statements
+  // with that switch and non-strict code on, so its error names the switch.
   const nameOnLaterLine = [
-    { desc: "a statement after a name on the keyword's next line", source: `interface\nD\n${after}`, line: 3, column: 1 },
-    { desc: "the same after export", source: `export interface\nD\n${after}`, line: 3, column: 1 },
-    { desc: "the same after declare", source: `declare interface\nD\n${after}`, line: 3, column: 1 },
+    { desc: "a statement after a name on the keyword's next line", source: `interface\nD\n${after}`, line: 3, column: 1,
+      message: 'Expected ";" before this line (automatic semicolon insertion is off by default)' },
+    { desc: "the same after export", source: `export interface\nD\n${after}`, line: 3, column: 1, message: noBody },
+    { desc: "the same after declare", source: `declare interface\nD\n${after}`, line: 3, column: 1, message: noBody },
   ];
 
   // What a list holds between its `<` and its `>` is scanned as before: a list
@@ -6218,7 +6228,7 @@ console.log("An interface declaration needs its body...");
     if (normalizeLineEndings(res.json.output) !== "")
       throw new Error(`an interface before a block (${mode(flags)}): nothing should run, got ${JSON.stringify(res.json.output)}`);
   }
-  for (const { desc, source, line, column } of nameOnLaterLine) refused(desc, source, [], { message: noBody, line, column });
+  for (const { desc, source, message, line, column } of nameOnLaterLine) refused(desc, source, [], { message, line, column });
 
   // Each caller reaches the skip from a file too: the rows above that start
   // with `export` or `declare` run as `case.js` and `case.ts` as well.
