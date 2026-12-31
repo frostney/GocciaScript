@@ -85,6 +85,19 @@ type
   // answers across runs, and no key is read twice.
   TGocciaKeyVerdicts = THashMap<Integer, Boolean>;
 
+  // Whether a key is an expression, or nests too deep to be read even on its own.
+  TGocciaKeyReading = (krHolds, krFails, krTooDeep);
+
+  // The same for a key in a type that a look reads, whose '/' can read otherwise
+  // than in code: the verdict is for the tokens before EndIndex as they were at
+  // Stamp (TGocciaTokenList.KeptSince).
+  TGocciaLookKeyVerdict = record
+    Reading: TGocciaKeyReading;
+    EndIndex: Integer;
+    Stamp: Integer;
+  end;
+  TGocciaLookKeyVerdicts = THashMap<Integer, TGocciaLookKeyVerdict>;
+
   // Where the run stands, which decides what may start it.
   TGocciaTypeGrammarContext = (
     // `: T`, an annotation, where a return type's predicate `x is T` may stand
@@ -163,8 +176,9 @@ type
     // innermost last (ReadTypeArguments).
     ArgumentStarts: array of Integer;
     // The verdicts a run of TypeKeyExpressionAccepts reads and adds to, owned
-    // by the parser; nil for every other run.
+    // by the parser; nil for every other run. A look's run has its own.
     Verdicts: TGocciaKeyVerdicts;
+    LookVerdicts: TGocciaLookKeyVerdicts;
     // By the index from FStart of the token a piece of an expression starts
     // at, one more than the index in Findings of the last finding made there;
     // 0 for none.
@@ -473,8 +487,9 @@ type
     FAmbientBindings: Boolean;
     FDepth: Integer;
     // Its GroupEnds holds the index just past the group each opening
-    // bracket opens, from FStart, or 0 before it is known; computed the
-    // first time a group is stepped over, so each step is one look up.
+    // bracket opens, from FStart, 0 when nothing closes it and -1 when it is
+    // in a group that was stepped over (PairedEnd); computed the first time a
+    // group is stepped over, so each step is one look up.
     FScratch: PGocciaTypeGrammarScratch;
     FGroupEndsKnown: Boolean;
     // The first closer in the run that closes nothing or a bracket of another
@@ -503,6 +518,12 @@ type
     // starts outside them (ReadType).
     FAwaitContext: Boolean;
     FYieldContext: Boolean;
+    // Where a run went past READER_NESTING_DEPTH: the '[' of the innermost
+    // computed name around that place, or -1, which it also is when the native
+    // stack ran low; and whether that place is a name kept as too deep on its
+    // own, with which the names around it are too.
+    FDeepKey: Integer;
+    FHoldsDeepKey: Boolean;
     // Whether what is read is a decorator's own expression, in which a '['
     // after an operand is no element access but a member's computed name
     // (TypeScript's decorator context). An expression in brackets, a call's
@@ -537,7 +558,8 @@ type
     procedure FailEscapedKeyword;
     procedure Enter; inline;
     procedure Leave; inline;
-    procedure ComputeGroupEnds;
+    procedure ComputeGroupEnds(const AStepsOverGroups: Boolean = True);
+    function PairedEnd(const AIndex: Integer): Integer;
     procedure SkipGroup;
     procedure SkipBody;
     function HasUnpairedBracket(out AError: TGocciaTypeGrammarError): Boolean;
@@ -607,6 +629,10 @@ type
     procedure ReadIndexSignature;
     procedure ReadPropertyName;
     procedure SkipComputedName;
+    function KnowsKey(const AOffset: Integer;
+      out AReading: TGocciaKeyReading): Boolean;
+    procedure KeepKey(const AIndex: Integer;
+      const AReading: TGocciaKeyReading);
     procedure SkipComputedNameExpression;
     procedure ReadHoldingNoStatementEnd(const APiece: TTypeGrammarPiece;
       const AWhat, AWhere: string);
@@ -841,6 +867,11 @@ var
   function OpensBody(const AIndex: Integer): Boolean;
   begin
     if AIndex <= AFrom then
+      Exit(False);
+    // After `function (): () =>` it opens an object type.
+    if (ATokens.At(AIndex - 1).TokenType = gttArrow) and (ADepth >= 0) and
+       Levels[ADepth].FunctionHead and Levels[ADepth].TypeOpen and
+       Levels[ADepth].ReturnType then
       Exit(False);
     if ATokens.At(AIndex - 1).TokenType in [gttArrow, gttRightParen, gttClass] then
       Exit(True);
@@ -1233,6 +1264,8 @@ begin
   FPrivateNameAt := -1;
   FFoundCleared := False;
   FArgumentStartCount := 0;
+  FDeepKey := -1;
+  FHoldsDeepKey := False;
   FStart := AStartIndex;
   FEnd := AEndIndex;
   if FEnd > FTokens.Count then
@@ -1585,51 +1618,93 @@ end;
 // middle or tail token. An unpaired closer pairs with nothing, and one of
 // another kind than its opener is a fault where the group is stepped over
 // (SkipBody).
-procedure TTypeGrammarReader.ComputeGroupEnds;
+//
+// A group that a scan recorded and in which every bracket paired here is noted
+// in the token list. Another read of its tokens steps over it
+// (AStepsOverGroups) and leaves the ends inside it at -1, for PairedEnd: a type
+// in a nest of types is read once for each type around it, and must not go over
+// all of its tokens each time.
+procedure TTypeGrammarReader.ComputeGroupEnds(const AStepsOverGroups: Boolean);
 var
-  Top, I: Integer;
-  Opener: TGocciaTokenType;
+  Top, I, CloseIndex, LastMismatch, OpenIndex: Integer;
 begin
   if Length(FScratch^.GroupEnds) < FEnd - FStart then
   begin
     SetLength(FScratch^.GroupEnds, FEnd - FStart);
     SetLength(FScratch^.Stack, FEnd - FStart);
   end;
+  if FEnd > FStart then
+    FillChar(FScratch^.GroupEnds[0], (FEnd - FStart) * SizeOf(Integer), $FF);
   Top := 0;
   FMismatchedCloser := -1;
-  for I := FStart to FEnd - 1 do
+  LastMismatch := -1;
+  I := FStart;
+  while I < FEnd do
   begin
     FScratch^.GroupEnds[I - FStart] := 0;
     case FTokens.At(I).TokenType of
       gttLeftParen, gttLeftBracket, gttLeftBrace, gttTemplateHead,
       gttTemplateMiddle:
         begin
-          FScratch^.Stack[Top] := I;
-          Inc(Top);
+          CloseIndex := -1;
+          if AStepsOverGroups then
+            CloseIndex := FTokens.PairedGroupClose(I);
+          if (CloseIndex > I) and (CloseIndex < FEnd) then
+          begin
+            FScratch^.GroupEnds[I - FStart] := CloseIndex + 1;
+            I := CloseIndex;
+            FScratch^.GroupEnds[I - FStart] := 0;
+          end
+          else
+          begin
+            FScratch^.Stack[Top] := I;
+            Inc(Top);
+          end;
         end;
       gttRightParen, gttRightBracket, gttRightBrace:
         if Top = 0 then
         begin
+          LastMismatch := I;
           if FMismatchedCloser < 0 then
             FMismatchedCloser := I;
         end
         else
         begin
           Dec(Top);
-          FScratch^.GroupEnds[FScratch^.Stack[Top] - FStart] := I + 1;
-          Opener := FTokens.At(FScratch^.Stack[Top]).TokenType;
-          if (FMismatchedCloser < 0) and
-             (FTokens.At(I).TokenType <> CloserOf(Opener)) then
-            FMismatchedCloser := I;
+          OpenIndex := FScratch^.Stack[Top];
+          FScratch^.GroupEnds[OpenIndex - FStart] := I + 1;
+          if FTokens.At(I).TokenType <>
+             CloserOf(FTokens.At(OpenIndex).TokenType) then
+          begin
+            LastMismatch := I;
+            if FMismatchedCloser < 0 then
+              FMismatchedCloser := I;
+          end
+          else if LastMismatch < OpenIndex then
+            FTokens.NotePairedGroup(OpenIndex, I);
         end;
     else
       ;
     end;
+    Inc(I);
   end;
   FUnclosedOpener := -1;
   if Top > 0 then
     FUnclosedOpener := FScratch^.Stack[Top - 1];
   FGroupEndsKnown := True;
+end;
+
+// The index just past the group that the token at AIndex opens, or 0.
+function TTypeGrammarReader.PairedEnd(const AIndex: Integer): Integer;
+begin
+  Result := FScratch^.GroupEnds[AIndex - FStart];
+  if Result >= 0 then
+    Exit;
+  Result := FTokens.PairedGroupClose(AIndex) + 1;
+  if (Result > 0) and (Result <= FEnd) then
+    Exit;
+  ComputeGroupEnds(False);
+  Result := FScratch^.GroupEnds[AIndex - FStart];
 end;
 
 // Whether a run that nests too deep to be read holds a bracket that does not
@@ -1679,7 +1754,7 @@ var
 begin
   if not FGroupEndsKnown then
     ComputeGroupEnds;
-  GroupEnd := FScratch^.GroupEnds[FPosition - FStart];
+  GroupEnd := PairedEnd(FPosition);
   if GroupEnd = 0 then
     FPosition := FEnd
   else
@@ -3155,12 +3230,59 @@ begin
   end;
 end;
 
+// Whether a run kept a verdict on the key at the source offset AOffset that is
+// still one, and which. A look can give the tokens after a key back, and with
+// them the verdicts on the keys around it alone: were the others dropped too, a
+// nest of types deeper than the nesting limit would be read again from each
+// level past it.
+function TTypeGrammarReader.KnowsKey(const AOffset: Integer;
+  out AReading: TGocciaKeyReading): Boolean;
+var
+  Holds: Boolean;
+  Known: TGocciaLookKeyVerdict;
+begin
+  AReading := krFails;
+  if Assigned(FScratch^.Verdicts) then
+  begin
+    Result := FScratch^.Verdicts.TryGetValue(AOffset, Holds);
+    if Result and Holds then
+      AReading := krHolds;
+    Exit;
+  end;
+  Result := FScratch^.LookVerdicts.TryGetValue(AOffset, Known) and
+    (FTokens.KeptSince(Known.Stamp) >= Known.EndIndex);
+  if Result then
+    AReading := Known.Reading;
+end;
+
+// Keeps the verdict on the key whose '[' is at AIndex. The tokens up to its ']'
+// decided it, as no read passes a closer that is not its own.
+procedure TTypeGrammarReader.KeepKey(const AIndex: Integer;
+  const AReading: TGocciaKeyReading);
+var
+  Offset: Integer;
+  Known: TGocciaLookKeyVerdict;
+begin
+  Offset := FTokens.At(AIndex).StartOffset;
+  if Assigned(FScratch^.Verdicts) then
+  begin
+    FScratch^.Verdicts.AddOrSetValue(Offset, AReading = krHolds);
+    Exit;
+  end;
+  Known.Reading := AReading;
+  Known.EndIndex := Min(GroupEndAt(AIndex), FEnd);
+  Known.Stamp := FTokens.TruncationStamp;
+  FScratch^.LookVerdicts.AddOrSetValue(Offset, Known);
+end;
+
 // A computed property name, `[Symbol.iterator]`, with the expression in it. One
-// a run of TypeKeyExpressionAccepts has a verdict for is not read again.
+// a run of TypeKeyExpressionAccepts or of a look has a verdict for is not read
+// again. A look's run that goes too deep leaves the innermost key it was in for
+// SettleDeepKeys to read on its own, or keeps that all of them are too deep.
 procedure TTypeGrammarReader.SkipComputedName;
 var
-  Offset, After: Integer;
-  Holds: Boolean;
+  Start, After: Integer;
+  Reading: TGocciaKeyReading;
 begin
   if FAmbient then
   begin
@@ -3169,17 +3291,25 @@ begin
   end;
   // A pattern's key in an async or a generator function's parameters is read
   // in their context, which a verdict does not name.
-  if not Assigned(FScratch^.Verdicts) or FAwaitContext or FYieldContext then
+  if not (Assigned(FScratch^.Verdicts) or
+     Assigned(FScratch^.LookVerdicts)) or FAwaitContext or FYieldContext then
   begin
     SkipComputedNameExpression;
     Exit;
   end;
+  if not FGroupEndsKnown then
+    ComputeGroupEnds;
   // A key read before, in this run or an earlier one, is not read again.
-  Offset := FTokens.At(FPosition).StartOffset;
-  if FScratch^.Verdicts.TryGetValue(Offset, Holds) then
+  Start := FPosition;
+  if KnowsKey(FTokens.At(Start).StartOffset, Reading) then
   begin
-    if not Holds then
+    if Reading = krFails then
       FailInExpression;
+    if Reading = krTooDeep then
+    begin
+      FHoldsDeepKey := True;
+      raise ETypeGrammarTooDeep.Create('');
+    end;
     After := GroupEndAt(FPosition);
     if (After > FPosition + 1) and (After <= FEnd) and
        (FTokens.At(After - 1).TokenType = gttRightBracket) then
@@ -3194,11 +3324,19 @@ begin
   except
     on ETypeGrammarFault do
     begin
-      FScratch^.Verdicts.AddOrSetValue(Offset, False);
+      KeepKey(Start, krFails);
+      raise;
+    end;
+    on ETypeGrammarTooDeep do
+    begin
+      if FHoldsDeepKey then
+        KeepKey(Start, krTooDeep)
+      else if (FDeepKey < 0) and (FDepth > READER_NESTING_DEPTH) then
+        FDeepKey := Start;
       raise;
     end;
   end;
-  FScratch^.Verdicts.AddOrSetValue(Offset, True);
+  KeepKey(Start, krHolds);
 end;
 
 procedure TTypeGrammarReader.SkipComputedNameExpression;
@@ -3215,11 +3353,12 @@ begin
     'after a computed property name');
 end;
 
-// Reads an expression in the type, from the '[' or the '=' before it, and
-// looks for a ';' in what it read, up to the token it fails at, or in the rest
-// of the brackets around it where it nests too deep to be read. The look of
-// the outermost expression covers the names and defaults nested in it, so each
-// token is looked at once.
+// Reads an expression in the type, from the '[' or the '=' before it. What it
+// reads to its end holds no ';' that ends a statement. Where it fails, or nests
+// too deep to be read, the tokens up to there, or the rest of the brackets
+// around it, are looked through for such a ';', which is then what is reported.
+// The look of the outermost expression covers the names and defaults nested in
+// it, so each token is looked at once.
 procedure TTypeGrammarReader.ReadHoldingNoStatementEnd(
   const APiece: TTypeGrammarPiece; const AWhat, AWhere: string);
 var
@@ -3246,19 +3385,16 @@ begin
       Last := Start + 1;
       while (Last < FEnd) and not (FTokens.At(Last).TokenType in
             [gttRightParen, gttRightBracket, gttRightBrace]) do
-        if FScratch^.GroupEnds[Last - FStart] > 0 then
-          Last := FScratch^.GroupEnds[Last - FStart]
+        if PairedEnd(Last) > 0 then
+          Last := PairedEnd(Last)
         else
           Inc(Last);
       RefuseStatementEnd(Start + 1, Last, AWhat, AWhere);
       raise;
     end;
   end;
-  // The ';' may stand right after a default, but not in a key's place.
-  Last := FPosition;
-  if APiece = tgpDefault then
-    Last := Min(FPosition + 1, FEnd);
-  RefuseStatementEnd(Start + 1, Last, AWhat, AWhere);
+  if (APiece = tgpDefault) and (TypeAt = gttSemicolon) then
+    FailExpected(AWhat, AWhere);
 end;
 
 // A computed property name in an ambient declaration: TypeScript's checker
@@ -4108,7 +4244,7 @@ end;
 // The index just past the group the token at AIndex opens.
 function TTypeGrammarReader.GroupEndAt(const AIndex: Integer): Integer;
 begin
-  Result := FScratch^.GroupEnds[AIndex - FStart];
+  Result := PairedEnd(AIndex);
   if Result = 0 then
     Result := FEnd;
 end;
@@ -4209,6 +4345,7 @@ procedure TTypeGrammarReader.ReadOnce(const APiece: TTypeGrammarPiece);
 var
   Open: Integer;
   What: Byte;
+  Reading: TGocciaKeyReading;
 begin
   Open := FPosition;
   if (APiece in [tgpArrowBody, tgpArrowBodyInBranch]) or
@@ -4217,6 +4354,13 @@ begin
   What := PieceKey(APiece, FAwaitContext, FYieldContext, FInDecorator);
   if WasRead(Open, What) then
     Exit;
+  // After a look that found no type, the same braces are read as an object
+  // literal, whose key fails as the type's did.
+  if (APiece = tgpBracketed) and Assigned(FScratch^.LookVerdicts) and
+     not (FAwaitContext or FYieldContext) and
+     KnowsKey(FTokens.At(Open).StartOffset, Reading) and
+     (Reading = krFails) then
+    FailInExpression;
   try
     ReadPiece(APiece);
   except
@@ -5502,6 +5646,58 @@ begin
   end;
 end;
 
+// Reads the computed name at ATokens[AKey], in which a look's run went too deep,
+// on its own, so that it has a verdict. Where that goes too deep in turn, the
+// innermost name around that place is read first. So a nest is read once,
+// however many looks begin above its READER_NESTING_DEPTH innermost levels.
+// False when the native stack ran low, which leaves a name without a verdict, or
+// when a run went too deep in a name with a verdict that it could not use.
+function SettleDeepKeys(const ATokens: TGocciaTokenList;
+  const AKey, AEndIndex: Integer;
+  var AScratch: TGocciaTypeGrammarScratch): Boolean;
+var
+  Reader: TTypeGrammarReader;
+  // The names to read, the innermost last.
+  Keys: array of Integer;
+  Count, Key: Integer;
+  Reading: TGocciaKeyReading;
+begin
+  Keys := nil;
+  SetLength(Keys, 4);
+  Keys[0] := AKey;
+  Count := 1;
+  while Count > 0 do
+  begin
+    Key := Keys[Count - 1];
+    Dec(Count);
+    InitReader(Reader, ATokens, Key, AEndIndex, False, AScratch);
+    if Reader.KnowsKey(ATokens.At(Key).StartOffset, Reading) then
+      Exit(False);
+    // As inside another name, so that no ';' is looked for in it
+    // (ReadHoldingNoStatementEnd).
+    Reader.FExpressionDepth := 1;
+    try
+      Reader.SkipComputedName;
+    except
+      on ETypeGrammarFault do
+        ;
+      on ETypeGrammarTooDeep do
+        if Reader.FDeepKey = Key then
+          Reader.KeepKey(Key, krTooDeep)
+        else if Reader.FDeepKey >= 0 then
+        begin
+          if Count + 2 > Length(Keys) then
+            SetLength(Keys, Length(Keys) * 2);
+          Keys[Count + 1] := Reader.FDeepKey;
+          Inc(Count, 2);
+        end
+        else if not Reader.FHoldsDeepKey then
+          Exit(False);
+    end;
+  end;
+  Result := True;
+end;
+
 function TypeGrammarAccepts(const ATokens: TGocciaTokenList;
   const AContext: TGocciaTypeGrammarContext;
   const AStartIndex, AEndIndex: Integer;
@@ -5510,18 +5706,24 @@ var
   Reader: TTypeGrammarReader;
   Error: TGocciaTypeGrammarError;
 begin
-  Result := True;
   if AStartIndex >= AEndIndex then
-    Exit;
-  InitReader(Reader, ATokens, AStartIndex, AEndIndex,
-    AContext in AMBIENT_CONTEXTS, AScratch);
-  try
-    Reader.ReadRun(AContext);
-  except
-    on ETypeGrammarFault do
-      Result := False;
-    on ETypeGrammarTooDeep do
-      Result := not Reader.HasUnpairedBracket(Error);
+    Exit(True);
+  while True do
+  begin
+    InitReader(Reader, ATokens, AStartIndex, AEndIndex,
+      AContext in AMBIENT_CONTEXTS, AScratch);
+    try
+      Reader.ReadRun(AContext);
+      Exit(True);
+    except
+      on ETypeGrammarFault do
+        Exit(False);
+      on ETypeGrammarTooDeep do
+        ;
+    end;
+    if (Reader.FDeepKey < 0) or
+       not SettleDeepKeys(ATokens, Reader.FDeepKey, AEndIndex, AScratch) then
+      Exit(not Reader.HasUnpairedBracket(Error));
   end;
 end;
 

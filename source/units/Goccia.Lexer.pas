@@ -60,6 +60,19 @@ type
     StartOffset: Integer;
   end;
 
+  TGocciaKeptToken = record
+    TokenType: TGocciaTokenType;
+    StartOffset, EndOffset: Integer;
+  end;
+
+  // What KeepTokens keeps: the tokens it found, from the first on that was
+  // dropped since. First is the index of that one, or the number of tokens when
+  // none was. Tokens holds Count of them, the last one first.
+  TGocciaKeptTokens = record
+    First, Count: Integer;
+    Tokens: array of TGocciaKeptToken;
+  end;
+
   TGocciaLexer = class
   private
     FSource: string;
@@ -98,6 +111,13 @@ type
     // token order.
     FSplits: array of TGocciaLexerSplit;
     FSplitCount: Integer;
+    // One for each KeepTokens that did not end, and an index that no First of
+    // them is above.
+    FKept: array of TGocciaKeptTokens;
+    FKeptCount: Integer;
+    FKeptBelow: Integer;
+    procedure DropTokens(const AKeepTokens: Integer);
+    procedure KeepDroppedTokens(const AKeepTokens: Integer);
     procedure InternIdentifier(const AStart, ALength: Integer;
       out AText: string; out ATokenType: TGocciaTokenType);
     // The hot paths below hold no managed local or temporary: in FPC one
@@ -198,6 +218,13 @@ type
     // ATokenIndex may read the same source as an expression, where '>=' is
     // one operator.
     procedure UnsplitFrom(const ATokenIndex: Integer);
+    // From here to EndKeepTokens the lexer notes each token it has now before
+    // it drops it. A scan that goes back over its tokens can then put back those
+    // that a split '>' took away, and pays for no others. Pairs nest; KeptTokens
+    // is what the innermost has so far.
+    procedure KeepTokens;
+    function KeptTokens: TGocciaKeptTokens;
+    function EndKeepTokens: TGocciaKeptTokens;
     // True when a token at or after ACount is goal-sensitive ('/' or a
     // template-tail '}'), i.e. when a speculative scan's look-ahead tokens
     // cannot be reused and must be re-lexed under the parser's real goal
@@ -210,6 +237,8 @@ type
     // included, starts with a character whose token depends on the lexical
     // goal: '/' or '}'.
     function ScansGoalSensitiveToken: Boolean;
+    // The same for a '/' alone.
+    function ScansSlash: Boolean;
     function ScanNextToken(const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken;
     { Off by default. A speculative parse can re-lex the same span, so the
       recorded set is de-duplicated and ordered by start offset on the way
@@ -288,6 +317,8 @@ const
   // The list of split '>' tokens (SplitGreater): most files split none, so it
   // starts small and doubles.
   SPLIT_INITIAL_CAPACITY = 4;
+  KEPT_INITIAL_CAPACITY = 8;
+  KEPT_CAPACITY_GROWTH = 2;
   SPLIT_CAPACITY_GROWTH = 2;
 
 type
@@ -484,9 +515,65 @@ begin
   SetRange(AStartOffset, AEndOffset);
 end;
 
+procedure TGocciaLexer.DropTokens(const AKeepTokens: Integer);
+begin
+  if (FKeptCount > 0) and (AKeepTokens < FKeptBelow) then
+    KeepDroppedTokens(AKeepTokens);
+  FTokens.Truncate(AKeepTokens);
+end;
+
+procedure TGocciaLexer.KeepDroppedTokens(const AKeepTokens: Integer);
+var
+  I: Integer;
+  Token: TGocciaToken;
+begin
+  FKeptBelow := 0;
+  for I := 0 to FKeptCount - 1 do
+  begin
+    while FKept[I].First > AKeepTokens do
+    begin
+      Dec(FKept[I].First);
+      if FKept[I].Count = Length(FKept[I].Tokens) then
+        SetLength(FKept[I].Tokens,
+          FKept[I].Count * KEPT_CAPACITY_GROWTH + KEPT_INITIAL_CAPACITY);
+      Token := FTokens[FKept[I].First];
+      FKept[I].Tokens[FKept[I].Count].TokenType := Token.TokenType;
+      FKept[I].Tokens[FKept[I].Count].StartOffset := Token.StartOffset;
+      FKept[I].Tokens[FKept[I].Count].EndOffset := Token.EndOffset;
+      Inc(FKept[I].Count);
+    end;
+    if FKept[I].First > FKeptBelow then
+      FKeptBelow := FKept[I].First;
+  end;
+end;
+
+procedure TGocciaLexer.KeepTokens;
+begin
+  if FKeptCount = Length(FKept) then
+    SetLength(FKept, FKeptCount * KEPT_CAPACITY_GROWTH + KEPT_INITIAL_CAPACITY);
+  FKept[FKeptCount].First := FTokens.Count;
+  FKept[FKeptCount].Count := 0;
+  FKept[FKeptCount].Tokens := nil;
+  if (FKeptCount = 0) or (FTokens.Count > FKeptBelow) then
+    FKeptBelow := FTokens.Count;
+  Inc(FKeptCount);
+end;
+
+function TGocciaLexer.KeptTokens: TGocciaKeptTokens;
+begin
+  Result := FKept[FKeptCount - 1];
+end;
+
+function TGocciaLexer.EndKeepTokens: TGocciaKeptTokens;
+begin
+  Dec(FKeptCount);
+  Result := FKept[FKeptCount];
+  FKept[FKeptCount].Tokens := nil;
+end;
+
 procedure TGocciaLexer.SkipTo(const AOffset, AKeepTokens: Integer);
 begin
-  FTokens.Truncate(AKeepTokens);
+  DropTokens(AKeepTokens);
   while (FSplitCount > 0) and
         (FSplits[FSplitCount - 1].TokenIndex >= AKeepTokens) do
     Dec(FSplitCount);
@@ -536,7 +623,7 @@ begin
   FHashbangSkipped := ACheckpoint.HashbangSkipped;
   FEOFEmitted := ACheckpoint.EOFEmitted;
 
-  FTokens.Truncate(ACheckpoint.TokenCount);
+  DropTokens(ACheckpoint.TokenCount);
 end;
 
 function TGocciaLexer.SplitGreater(const ATokenIndex: Integer): Boolean;
@@ -601,26 +688,9 @@ end;
 //     reusable.
 function TGocciaLexer.HasGoalSensitiveTokenSince(
   const ACount: Integer): Boolean;
-var
-  I: Integer;
-  InTemplateSubstitution: Boolean;
 begin
-  // Most scans pass neither, and one asked at every level of a nest walks the
-  // tokens only when there is a template among them.
-  if FTokens.SlashRun(ACount - 1, FTokens.Count).Count > 0 then
-    Exit(True);
-  if not FTokens.HasTemplateFrom(ACount) then
-    Exit(False);
-  InTemplateSubstitution := False;
-  for I := ACount to FTokens.Count - 1 do
-    case FTokens[I].TokenType of
-      gttTemplateHead, gttTemplateMiddle:
-        InTemplateSubstitution := True;
-      gttRightBrace, gttTemplateTail:
-        if InTemplateSubstitution then
-          Exit(True);
-    end;
-  Result := False;
+  Result := (FTokens.SlashRun(ACount - 1, FTokens.Count).Count > 0) or
+    FTokens.ClosesSubstitutionFrom(ACount);
 end;
 
 function TGocciaLexer.SplitFrom(const AIndex: Integer): Integer;
@@ -647,6 +717,12 @@ function TGocciaLexer.ScansGoalSensitiveToken: Boolean;
 begin
   Result := (FStart >= 1) and (FStart <= Length(FSource)) and
     CharInSet(FSource[FStart], ['/', '}']);
+end;
+
+function TGocciaLexer.ScansSlash: Boolean;
+begin
+  Result := (FStart >= 1) and (FStart <= Length(FSource)) and
+    (FSource[FStart] = '/');
 end;
 
 function TGocciaLexer.GetSourceLines: TStringList;
