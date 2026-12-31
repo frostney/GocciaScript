@@ -601,9 +601,11 @@ STEP
 step "A first use or a new realm that the system refuses memory for, at any allocation, ends the run and works in the next" <<'STEP'
 scripts/engine/unit-fpc.sh runner \
   -obuild/setup-no-memory-test scripts/engine/setup-no-memory-test.pas
+# (a compile of the JIT that is refused memory need not end the run)
+export GOCCIA_JIT=0
 GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test
 for case in 'a new realm' Temporal; do
-  GOCCIA_NO_SNAPSHOT=1 GOCCIA_JIT=0 timeout 300 build/setup-no-memory-test "$case"
+  GOCCIA_NO_SNAPSHOT=1 timeout 300 build/setup-no-memory-test "$case"
 done
 zones=$(mktemp -d)
 mkdir "$zones/Europe"

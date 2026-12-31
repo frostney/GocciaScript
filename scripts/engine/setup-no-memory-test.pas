@@ -8,7 +8,8 @@ program SetupNoMemoryTest;
   realm's built-ins know another realm's values, and take their prototypes from the other realm, by what every realm's
   set-up makes in the same order, which a set-up that ran again must not disturb. The modules a run loads are checked in
   the same way: a load that was refused memory runs again at the next import. CI runs it with GOCCIA_GC_VERIFY=1, where
-  a collection checks the heap. An argument names the one case to run. Prints "set-up without memory: ok". }
+  a collection checks the heap. It needs GOCCIA_JIT=0: a compile of the JIT that is refused memory need not end the run.
+  An argument names the one case to run. Prints "set-up without memory: ok". }
 
 {$mode delphiunicode}{$H+}
 
