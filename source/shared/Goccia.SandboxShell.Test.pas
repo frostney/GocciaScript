@@ -3,6 +3,8 @@ program SandboxShellTest;
 {$I Goccia.inc}
 
 uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  Classes,
   SysUtils,
 
   TestingPascalLibrary,
@@ -10,6 +12,7 @@ uses
   Goccia.SandboxShell,
   Goccia.SandboxVirtualFileSystem,
   Goccia.TestSetup,
+  Goccia.ThreadLaunch,
   Goccia.TimingUtils;
 
 type
@@ -111,6 +114,17 @@ type
     procedure TestTrSetsHoldWholeCharacters;
     procedure TestTrBalancesMemoryWhenRefused;
     procedure TestTrRangeLimitCountsWholeCharacters;
+    procedure TestADeepCopyNeedsNoMoreOfTheStack;
+  end;
+
+  { runs one command on a small stack }
+  TShellCommandThread = class(TThread)
+  private
+    FShell: TSandboxShell;
+    FCommand: string;
+    FFailure: string;
+  protected
+    procedure Execute; override;
   end;
 
 // U+1F600 takes two UTF-16 code units; a message names it whole, names an
@@ -288,6 +302,8 @@ begin
     TestTrBalancesMemoryWhenRefused);
   Test('a tr range''s ends lie at most 4,096 characters apart, counted whole',
     TestTrRangeLimitCountsWholeCharacters);
+  Test('cp -r into a copy that is there needs no more of the stack for depth',
+    TestADeepCopyNeedsNoMoreOfTheStack);
 end;
 
 procedure TTestSandboxShell.BeforeEach;
@@ -1960,6 +1976,55 @@ begin
     GRINNING + 'b' + GRINNING);
   ExpectOutput('printf ''' + LONE_HIGH + EMOJI + ''' | tr -c ' + LONE_HIGH +
     ' x', LONE_HIGH + 'x');
+end;
+
+procedure TShellCommandThread.Execute;
+var
+  Res: TExecResult;
+begin
+  try
+    Res := FShell.Exec(FCommand);
+    if Res.ExitCode <> 0 then
+      FFailure := Res.ErrorOutput;
+  except
+    on E: Exception do
+      FFailure := E.Message;
+  end;
+end;
+
+procedure TTestSandboxShell.TestADeepCopyNeedsNoMoreOfTheStack;
+const
+  { the smallest stack that the engine supports }
+  SMALL_STACK = 128 * 1024;
+  DEEP = 500;
+var
+  Fs: TSandboxVirtualFileSystem;
+  Shell: TSandboxShell;
+  Thread: TShellCommandThread;
+  Path: string;
+  Index: Integer;
+begin
+  Path := '/d';
+  for Index := 2 to DEEP do
+    Path := Path + '/d';
+  Fs := TSandboxVirtualFileSystem.Create(0, 3 * DEEP);
+  Shell := TSandboxShell.Create(Fs, False);
+  Thread := TShellCommandThread.Create(True, SMALL_STACK);
+  try
+    Fs.MakeDirectory('/s' + Path, True);
+    Fs.WriteAllText('/s' + Path + '/f', 'x');
+    Fs.MakeDirectory('/t' + Path, True);
+    Thread.FShell := Shell;
+    Thread.FCommand := 'cp -r /s/d /t';
+    LaunchThread(Thread);
+    JoinThread(Thread);
+    Expect<string>(Thread.FFailure).ToBe('');
+    Expect<string>(Fs.ReadAllText('/t' + Path + '/f')).ToBe('x');
+  finally
+    Thread.Free;
+    Shell.Free;
+    Fs.Free;
+  end;
 end;
 
 begin

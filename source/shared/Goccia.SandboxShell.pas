@@ -3812,36 +3812,57 @@ procedure TSandboxShell.CopyOnto(const ASource, ATarget: string;
   const ARecursive: Boolean; var AError: TSandboxShellBuffer;
   var AExitCode: Integer);
 var
+  { The copies left to do, the next one last, rather than a call for each: a
+    deep tree would run out of the native stack. }
+  Sources, Targets: TStringArray;
+  Source, Target: string;
   Entries: TSandboxFsStatArray;
-  Index: Integer;
+  Count, Index: Integer;
 begin
-  PollWork;
-  try
-    EnsureOtherFile(ASource, ATarget);
-    if not FFs.IsDirectory(ATarget) or
-      (FFs.IsDirectory(ASource) and not ARecursive) then
-    begin
-      FFs.CopyPath(ASource, ATarget, ARecursive);
-      Exit;
+  Sources := [ASource];
+  Targets := [ATarget];
+  Count := 1;
+  while Count > 0 do
+  begin
+    PollWork;
+    Dec(Count);
+    Source := Sources[Count];
+    Target := Targets[Count];
+    try
+      EnsureOtherFile(Source, Target);
+      if not FFs.IsDirectory(Target) or
+        (FFs.IsDirectory(Source) and not ARecursive) then
+      begin
+        FFs.CopyPath(Source, Target, ARecursive);
+        Continue;
+      end;
+      if FFs.Stat(Source).Kind = nkFile then
+        raise ESandboxFsIsADirectory.CreateFmt('%s: is a directory',
+          [Target]);
+      if Pos(SandboxJoinPath(Source, ''), Target + '/') = 1 then
+        raise ESandboxFsInvalidPath.CreateFmt(
+          '%s: cannot copy a directory into itself', [Source]);
+      Entries := FFs.List(Source);
+    except
+      on E: ESandboxFsError do
+      begin
+        WriteErrLine(AError, 'cp', E.Message);
+        AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
+        Continue;
+      end;
     end;
-    if FFs.Stat(ASource).Kind = nkFile then
-      raise ESandboxFsIsADirectory.CreateFmt('%s: is a directory',
-        [ATarget]);
-    if Pos(SandboxJoinPath(ASource, ''), ATarget + '/') = 1 then
-      raise ESandboxFsInvalidPath.CreateFmt(
-        '%s: cannot copy a directory into itself', [ASource]);
-    Entries := FFs.List(ASource);
-  except
-    on E: ESandboxFsError do
+    if Count + Length(Entries) > Length(Sources) then
     begin
-      WriteErrLine(AError, 'cp', E.Message);
-      AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
-      Exit;
+      SetLength(Sources, 2 * (Count + Length(Entries)));
+      SetLength(Targets, Length(Sources));
+    end;
+    for Index := High(Entries) downto 0 do
+    begin
+      Sources[Count] := Entries[Index].Path;
+      Targets[Count] := SandboxJoinPath(Target, Entries[Index].Name);
+      Inc(Count);
     end;
   end;
-  for Index := 0 to High(Entries) do
-    CopyOnto(Entries[Index].Path, SandboxJoinPath(ATarget,
-      Entries[Index].Name), True, AError, AExitCode);
 end;
 
 procedure TSandboxShell.CmdCp(const AArgs: TStringArray;
