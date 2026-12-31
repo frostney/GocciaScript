@@ -605,9 +605,12 @@ scripts/engine/unit-fpc.sh runner \
 GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test > build/setup-no-memory-jit.log 2>&1 &
 with_jit=$!
 export GOCCIA_JIT=0
-GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test
+strict=0
+GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test || strict=$?
+# both have ended, and both results are in the log, before the step fails
 wait "$with_jit" || { cat build/setup-no-memory-jit.log; exit 1; }
 cat build/setup-no-memory-jit.log
+[ "$strict" = 0 ]
 for case in 'a new realm' Temporal; do
   GOCCIA_NO_SNAPSHOT=1 timeout 300 build/setup-no-memory-test "$case"
 done
