@@ -499,6 +499,31 @@ begin
   Check(R.Aborted = gaTimeout, 'an audit that fails after the time limit took its place: ' + string(R.ErrorMessage));
 end;
 
+{ ResultIgnored is for the next entry, also when that ends before its script }
+procedure CheckResultIgnoredByAFailedEntry;
+var Host: THost; R: TGocciaRunResult; Reason: TGocciaHandle; State: TGocciaPromiseState;
+begin
+  Host := THost.Create;
+  try
+    Host.Engine.OnUnhandledRejection := Host.Rejection;
+    Host.Engine.HostEnvironment := 'no-such-environment.js';
+    Host.Engine.ResultIgnored := True;
+    R := Host.Run('0');
+    Check(not R.Ok, 'a host environment that is not there');
+    Host.V.Release(R.Thrown);
+    Host.Engine.HostEnvironment := '';
+    R := Host.Run('Promise.reject("kept")');
+    Check(R.Ok, 'a run after one whose host environment failed: ' + string(R.ErrorMessage));
+    Expect(Host.Rejected, '', 'the result after an entry that failed before its script');
+    Reason := Host.V.PromiseResult(R.Value, State);
+    Check(State = gpsRejected, 'that result');
+    Host.V.Release(Reason);
+    Host.V.Release(R.Value);
+  finally
+    Host.Free;
+  end;
+end;
+
 var Host: THost;
 begin
   try
@@ -514,6 +539,7 @@ begin
       Host.Free;
     end;
     CheckPromisesAtTheLimit;
+    CheckResultIgnoredByAFailedEntry;
     { the handler is set before the first run }
     Host := THost.Create;
     try

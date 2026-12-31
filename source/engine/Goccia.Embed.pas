@@ -3362,35 +3362,40 @@ begin
     ReportEntryRefused(Result, Name);
     Exit;
   end;
-  if (E.Kind <> ekRun) and (FTestMode or FBenchMode) then
-  begin
-    { its limits and what its callbacks throw belong to the suites }
-    Result := Default(TGocciaRunResult);
-    Result.ErrorMessage := Name + ' cannot be called on a test or benchmark engine';
-    { the abort handle was for this entry }
-    FNextRunAbort := nil;
-    Exit;
-  end;
-  OpenScope(S);
   try
-    if E.Refusal = '' then Result := RunEntered(E)
-    else
+    if (E.Kind <> ekRun) and (FTestMode or FBenchMode) then
     begin
+      { its limits and what its callbacks throw belong to the suites }
       Result := Default(TGocciaRunResult);
-      Result.ErrorMessage := E.Refusal;
+      Result.ErrorMessage := Name + ' cannot be called on a test or benchmark engine';
+      { the abort handle was for this entry }
       FNextRunAbort := nil;
+      Exit;
     end;
-    if E.Kind <> ekRun then ReportPending(Result);
-    S.Returned := True;
-    FGiven := Default(TGocciaHandle);
-  finally
-    { an exception took the place of the result }
-    if FGiven.IsSet then
-    begin
-      FValues.Release(FGiven);
+    OpenScope(S);
+    try
+      if E.Refusal = '' then Result := RunEntered(E)
+      else
+      begin
+        Result := Default(TGocciaRunResult);
+        Result.ErrorMessage := E.Refusal;
+        FNextRunAbort := nil;
+      end;
+      if E.Kind <> ekRun then ReportPending(Result);
+      S.Returned := True;
       FGiven := Default(TGocciaHandle);
+    finally
+      { an exception took the place of the result }
+      if FGiven.IsSet then
+      begin
+        FValues.Release(FGiven);
+        FGiven := Default(TGocciaHandle);
+      end;
+      CloseScope(S);
     end;
-    CloseScope(S);
+  finally
+    { it was for this entry, however that ended }
+    FResultIgnored := False;
   end;
 end;
 
@@ -3959,7 +3964,6 @@ begin
       which may raise, and the steps after it (the abort's modules, the hooks, the root, the limits) still run; the
       exception goes on to the embedder once they have }
     FResultFrom := rfNone;
-    FResultIgnored := False;
     { a run that failed must not fail the calls and steps after it too: the event loop looks at this promise }
     TakeEntryEvaluation;
     try
@@ -4034,7 +4038,6 @@ begin
     PopRoots(1);
   finally
     FResultFrom := rfNone;
-    FResultIgnored := False;
     LeaveStep;
   end;
 end;
