@@ -100,7 +100,7 @@ const
     (Status: 6; Text: 'the engine cannot do it, or not now: the error''s message says why'),
     (Status: 7; Text: 'no room for another value or function'),
     (Status: 8; Text: 'a NULL where something is needed, text that is not UTF-8, or a number out of its range'),
-    (Status: 9; Text: 'the system had no memory for what the library was to return'),
+    (Status: 9; Text: 'the system had no memory for the call: for its script, or for what it was to return'),
     (Status: 16; Text: 'the script threw: goccia_error_value has what'),
     (Status: 17; Text: 'the config''s time limit'),
     (Status: 18; Text: 'the config''s instruction limit'),

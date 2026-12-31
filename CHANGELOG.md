@@ -2,6 +2,17 @@
 
 All notable changes to GocciaScript are documented in this file.
 
+## [0.24.1] - 2026-12-31
+
+### Highlights
+
+- **A class that extends another no longer crashes the engine when it gets too many arguments.** A list too long for what is left of the stack could crash the program, or overwrite other memory without an error. It happened with `Reflect.construct`, with `new` through `bind` or a `Proxy`, and with `super(...)` to a parent that itself extends a class. The script now gets a `RangeError: Maximum call stack size exceeded`, which it can catch. The fault is in every version from 0.18.0 to 0.24.0 (#4023).
+- Nothing else changes from 0.24.0. The other changes made since then come with 0.25.0.
+
+### 🐛 Fixed
+
+- fix(vm): throw a RangeError when a derived class is constructed with more arguments than the stack has room for (#4022) (#4023)
+
 ## [0.24.0] - 2026-12-30
 
 ### Highlights
