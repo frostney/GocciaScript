@@ -40,7 +40,7 @@ On macOS a library that opens windows or menus works only on the process's main 
 |--------|-------------|
 | `library.bind(funcName, signature)` | Bind a native function. Each entry in `{ args, returns }` is a scalar type name or FFI type descriptor. Returns a callable function. |
 | `library.symbol(name)` | Get a raw pointer to a named symbol |
-| `library.close()` | Logically close the library and invalidate its bound functions and symbol pointers. Native unloading waits until all dependents are released, which happens when the engine is torn down. |
+| `library.close()` | Close the library: its bound functions and pointers throw from then on. A library a function was bound or a symbol taken from stays loaded until the process ends, because its threads and cleanup functions can still run its code. Any other library is unloaded. |
 | `library.path` | The path argument passed to `FFI.open`, as given (a `URL` is reported as its href) |
 | `library.closed` | Whether the library has been closed |
 
@@ -232,3 +232,4 @@ A callback is always `cdecl`. On 32-bit Windows, do not give one to a function t
 - [ADR 0095](adr/0095-custom-bidirectional-ffi-abi-engine.md) — custom bidirectional ABI architecture and trade-offs
 - [ADR 0102](adr/0102-explicit-bounded-ffi-call-descriptors.md) — explicit bounded high-arity, variadic, aggregate-metadata, and nullable-call contracts
 - [ADR 0428](adr/0428-ffi-memory-function-pointers-and-exact-numbers.md) — native memory, function pointers, BigInt 64-bit integers, and checked numbers
+- [ADR 0431](adr/0431-ffi-libraries-stay-loaded.md) — why a library a script used stays loaded

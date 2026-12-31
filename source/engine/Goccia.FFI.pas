@@ -6,8 +6,8 @@ unit Goccia.FFI;
   Goccia.Builtins.GlobalFFI and Goccia.Values.FFILibrary / FFIPointer are GocciaScript's.
 
   FFI objects are ordinary objects with internal slots holding ids into this thread's tables (libraries, bound
-  functions). Nothing here is finalized by the collector: the libraries and the bound functions' plans are released
-  when the engine is torn down (FFIDone), so a closed library is unloaded no earlier than its dependents go. }
+  functions). Nothing here is finalized by the collector: the tables and the bound functions' plans are released when
+  the engine is torn down (FFIDone). The libraries a script used stay loaded (TGocciaFFILibraryGuard). }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 {$MINFPCONSTPREC 64}
@@ -21,7 +21,7 @@ uses
 { installs the FFI global (a const binding of the global scope, as GocciaScript's runtime extension makes it) for the
   engine's realm, FFI.open judging every library by Caps' ffi scopes; False with Err when it could not }
 function InstallFFI(const Caps: TGocciaCapabilities; var Err: UnicodeString): Boolean;
-{ releases this thread's libraries and bound functions (engine teardown) }
+{ releases this thread's bound functions, callbacks and records of its libraries (engine teardown) }
 procedure FFIDone;
 
 implementation
@@ -50,11 +50,6 @@ const
   {$ENDIF}
 
 type
-  TLib = record
-    Guard: TGocciaFFILibraryGuard;
-    { dependents (bound functions, symbol pointers) retained on Guard, released at FFIDone }
-    Retained: Integer;
-  end;
   { a native function a script calls: one library.bind bound (Desc -1), or a function pointer of callback type Desc
     (its Sig is the type's, DescSigs), whose Lib is a tie: -1 for none, -2 - id for callback id, or
     TIE_NO_CALLBACK }
@@ -94,7 +89,7 @@ type
 
 threadvar
   Caps: TGocciaCapabilities;
-  Libs: array of TLib;
+  Libs: array of TGocciaFFILibraryGuard;
   Bounds: array of TBound;
   { the functions made of function pointers (PtrFns, an array by their index in Bounds), found again by address, type
     and tie: a table of chains whose length is a power of two, and how many it holds }
@@ -237,7 +232,7 @@ end;
 { False with a TypeError once the library or the callback of tie Lib is closed }
 function TieOpen(Lib: Integer): Boolean;
 begin
-  if (Lib >= 0) and Libs[Lib].Guard.IsClosed then Exit(ThrowTypeError(SErrorFFIPointerLibraryClosed));
+  if (Lib >= 0) and Libs[Lib].IsClosed then Exit(ThrowTypeError(SErrorFFIPointerLibraryClosed));
   if Lib = TIE_NO_CALLBACK then Exit(ThrowTypeError(SErrorFFICallbackNotOpen));
   if (Lib <= -2) and Cbs[-2 - Lib].Closed then Exit(ThrowTypeError(SErrorFFICallbackClosed));
   Result := True;
@@ -1008,16 +1003,12 @@ begin
   end;
 end;
 
-{ a pointer from native code, of library Lib (-1 for none), which stays loaded for it }
+{ a pointer from native code, of library Lib (-1 for none) }
 function NativePointer(Data: PByte; Lib: Integer): TValue;
 var P: Pointer;
 begin
   Move(Data^, P, SizeOf(Pointer));
-  Lib := CallbackTie(P, Lib);
-  Result := NewPointer(P, Lib);
-  if Lib < 0 then Exit;
-  Libs[Lib].Guard.RetainDependent;
-  Inc(Libs[Lib].Retained);
+  Result := NewPointer(P, CallbackTie(P, Lib));
 end;
 
 { the JS value of a native result of AType at Data }
@@ -1632,7 +1623,7 @@ var Id, I, N, Fixed, Lib, ResultLib, OuterLib, CbId, VAId: Integer; B: ^TBound; 
 
   function CanCall: Boolean;
   begin
-    if (Lib >= 0) and Libs[Lib].Guard.IsClosed then
+    if (Lib >= 0) and Libs[Lib].IsClosed then
       Exit(ThrowTypeError(Format(SErrorFFICallLibraryClosed, [Name])));
     Result := TieOpen(Lib);
   end;
@@ -1891,11 +1882,6 @@ begin
   Bounds[B].Name := 'pointer';
   Bounds[B].Variadic := False;
   Bounds[B].Desc := Desc;
-  if Lib >= 0 then
-  begin
-    Libs[Lib].Guard.RetainDependent;
-    Inc(Libs[Lib].Retained);
-  end;
   Inc(PtrCount);
   if PtrCount > Length(PtrHeads) then
   begin
@@ -2092,12 +2078,12 @@ function Lib_Bind(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Id, B: Integer; Name: UnicodeString; Sig: TGocciaFFICompiledSignature; Sym: Pointer; Variadic: Boolean;
 begin
   if not LibOf(Args[0], Id) then Exit(ThrowTypeError(SErrorFFIBindRequiresLibrary));
-  if Libs[Id].Guard.IsClosed then Exit(ThrowTypeError(SErrorFFIBindLibraryClosed));
+  if Libs[Id].IsClosed then Exit(ThrowTypeError(SErrorFFIBindLibraryClosed));
   if not TextOf(ArgOf(Args, Argc, 1), Name) then Exit(False);
   if Argc < 2 then Exit(ThrowTypeError(SErrorFFIBindRequiresNameAndSig));
   if not ParseSignature(Args[2], Sig, Variadic) then Exit(False);
   try
-    Sym := Libs[Id].Guard.FindSymbol(Name);
+    Sym := Libs[Id].FindSymbol(Name);
   except
     on E: Exception do
     begin
@@ -2121,8 +2107,6 @@ begin
   Bounds[B].Variadic := Variadic;
   Bounds[B].Desc := -1;
   Bounds[B].Next := -1;
-  Libs[Id].Guard.RetainDependent;
-  Inc(Libs[Id].Retained);
   Res := NewNativeFunctionData(Bound_Call, Name, Sig.ArgumentCount, B);
   Result := True;
 end;
@@ -2131,11 +2115,11 @@ function Lib_Symbol(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Id: Integer; Name: UnicodeString; Sym: Pointer;
 begin
   if not LibOf(Args[0], Id) then Exit(ThrowTypeError(SErrorFFISymbolRequiresLibrary));
-  if Libs[Id].Guard.IsClosed then Exit(ThrowTypeError(SErrorFFISymbolLibraryClosed));
+  if Libs[Id].IsClosed then Exit(ThrowTypeError(SErrorFFISymbolLibraryClosed));
   if Argc < 1 then Exit(ThrowTypeError(SErrorFFISymbolRequiresName));
   if not TextOf(Args[1], Name) then Exit(False);
   try
-    Sym := Libs[Id].Guard.FindSymbol(Name);
+    Sym := Libs[Id].FindSymbol(Name);
   except
     on E: Exception do
     begin
@@ -2143,8 +2127,6 @@ begin
       Exit(ThrowTypeError(E.Message));
     end;
   end;
-  Libs[Id].Guard.RetainDependent;
-  Inc(Libs[Id].Retained);
   Res := NewPointer(Sym, Id);
   Result := True;
 end;
@@ -2153,7 +2135,7 @@ function Lib_Close(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Id: Integer;
 begin
   if not LibOf(Args[0], Id) then Exit(ThrowTypeError(SErrorFFICloseRequiresLibrary));
-  Libs[Id].Guard.Close;
+  Libs[Id].Close;
   Res := VUndefined;
   Result := True;
 end;
@@ -2162,7 +2144,7 @@ function Lib_Path(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Id: Integer;
 begin
   if not LibOf(Args[0], Id) then Exit(ThrowTypeError(SErrorFFIPathRequiresLibrary));
-  Res := StrFromUnicode(Libs[Id].Guard.Path);
+  Res := StrFromUnicode(Libs[Id].Path);
   Result := True;
 end;
 
@@ -2170,7 +2152,7 @@ function Lib_Closed(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Id: Integer;
 begin
   if not LibOf(Args[0], Id) then Exit(ThrowTypeError(SErrorFFIClosedRequiresLibrary));
-  Res := MkBool(Libs[Id].Guard.IsClosed);
+  Res := MkBool(Libs[Id].IsClosed);
   Result := True;
 end;
 
@@ -2470,15 +2452,15 @@ begin
     if Reported <> LoadPath then
     {$ENDIF}
     begin
-      Guard.ReleaseOwner;
+      Guard.Close;
+      Guard.Free;
       Exit(Deny(CHANGED_REASON, CHANGED_REASON));
     end;
   end;
   {$IFEND}
   Id := Length(Libs);
   SetLength(Libs, Id + 1);
-  Libs[Id].Guard := Guard;
-  Libs[Id].Retained := 0;
+  Libs[Id] := Guard;
   O := NewPlainObject(LibProto, 1);
   PushRoot(MkPtr(O));
   DefineOwn(RootAt(TempTop - 1), KLib, MkInt(Id), pfHidden);
@@ -2933,13 +2915,8 @@ begin
   Ties := nil;
   RootBufs := nil;
   FreeRoots := nil;
-  { each library closed, its dependents released (unloading it), then its owner (freeing the guard) }
-  for I := 0 to High(Libs) do
-  begin
-    Libs[I].Guard.Close;
-    for K := 1 to Libs[I].Retained do Libs[I].Guard.ReleaseDependent;
-    Libs[I].Guard.ReleaseOwner;
-  end;
+  { the libraries themselves stay loaded (TGocciaFFILibraryGuard) }
+  for I := 0 to High(Libs) do Libs[I].Free;
   Libs := nil;
   FFIObj := VUndefined; LibProto := VUndefined; PtrProto := VUndefined; NullPtr := VUndefined;
   TypeProto := VUndefined; AggProto := VUndefined; ABProto := VUndefined; AccFns := VUndefined;
