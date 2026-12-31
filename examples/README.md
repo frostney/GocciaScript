@@ -15,7 +15,6 @@ The files directly in this folder are single scripts that `GocciaRunner` runs wi
   "files": ["server.ts", "http.ts", "package.json"],
   "setup": "npm install",
   "network": "https://registry.npmjs.org/hono",
-  "systems": ["darwin", "linux"],
   "runs": [
     {
       "command": "GocciaRunner server.ts --allow-ffi",
@@ -37,7 +36,7 @@ The files directly in this folder are single scripts that `GocciaRunner` runs wi
 | `files` | Every file of the folder but `example.json`, the one to read first in front. The check runs the example in a folder that has only these |
 | `setup` | A command to give once, first. Optional |
 | `network` | A URL the example needs. When it does not answer, the check leaves the example out and says so. Optional |
-| `systems` | The systems it runs on, as Node.js names them: `darwin`, `linux`, `win32`. All when left out |
+| `page` | How the website runs it in the visitor's browser, [below](#in-the-page). Optional |
 | `runs` | The commands to give, one after another |
 
 A run has:
@@ -49,6 +48,24 @@ A run has:
 | `errors` | The lines it prints on standard error. Not compared when left out |
 | `exitCode` | `0` when left out |
 | `meanwhile` | Runs for a second terminal. The command is then one that runs until it is stopped, and these start when it has printed its `output`. It has no `errors` and no `exitCode` |
+
+### In the page
+
+The website runs the commands in the visitor's browser, one after another, each on the files the one before has left. There is a [WebAssembly build](../docs/webassembly.md) of `GocciaRunner` and `GocciaTestRunner` there, and `cat`. The visitor can change the files and the commands. Only text is kept from one command to the next, not images or other binary files. A browser cannot run `setup`: the packages of an example's `package.json` come from the website, which needs each as a dependency named `@examples/<package>`. `page` has, all optional:
+
+| Key | What it says |
+|-----|--------------|
+| `from` | The first version whose browser build runs it. Until the website has that version, it shows the recorded output and no Run button |
+| `note` | What is different in a browser, for the visitor. Markdown, with only `` `code` `` and links |
+| `instead` | Files that take the place of others there, such as `{ "tcp.ts": "tcp.page.ts" }`. They lie in the folder, and are not in `files` |
+| `shows` | A file the commands write, to show as a page. Its links to other files that were written work |
+| `requests` | Requests for a server, as buttons: `[{ "method": "POST", "path": "/hello", "body": "Ada" }]`, where `body` can be left out. The visitor can send others |
+| `visitors` | Names, such as `["Ada", "Bo"]`: each has a window with the server's page at `/`, and its WebSockets |
+
+A program that waits for others, such as a server, runs in the page by **replay**. A file in `instead` imports `events.json`, which is `[]` at first. With each event the page adds to it, and runs the first command again from its start, with `--deterministic`. The program answers with lines that the visitor does not see, `@page` and then JSON:
+
+- A server: each event is `{ "connection": 1, "bytes": "…" }`, what a client has sent, in Base64, or `null` when it hangs up. The program prints the same for what it sends. An event also has `after`, how many such lines the program had printed when the client sent it: the program gets it only after as many. `web-server/tcp.page.ts` does this.
+- A program with a window: `{ "html": "…" }` is what the window shows, and the last one counts. An element with `data-event='{ "press": 7 }'` adds that object to the events when it is clicked; a field with it adds its `value` too when that has changed.
 
 Run one example with the programs in `build/`:
 
