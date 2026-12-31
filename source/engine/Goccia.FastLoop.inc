@@ -199,7 +199,7 @@ LGetProp:
               if V = VUndefined then begin R[A] := VUndefined; Continue; end;
               if not IsObject(V) or MultiRealm then goto LBail;
               O2 := ObjOf(V);
-              if (O2^.OKind = okNative) and not StackOver(StackTop + 2) then
+              if (O2^.OKind = okNative) and not StackShort(StackTop + 2) then
               begin
                 { a built-in getter (byteLength, size): called here, its throw Execute's with the PC past this }
                 Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
@@ -215,7 +215,7 @@ LGetProp:
               if T^.IsAsync or T^.IsGenerator or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) or (T^.Lazy <> nil) then
                 goto LBail;
               Base := StackTop;
-              if StackOver(Base + T^.MaxRegs) or FramesFull then goto LBail;
+              if StackShort(Base + T^.MaxRegs) or FramesShort then goto LBail;
               Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
               VS[Base] := VB;
               if T^.MaxRegs > 1 then FillUndef(@VS[Base + 1], T^.MaxRegs - 1);
@@ -924,7 +924,7 @@ LSetPropSlow:
           T := PFuncTemplate(O^.Native);
           if not T^.FastCall then goto LBail;
           Base := Fr^.Base + A + 1;
-          if StackOver(Base + T^.MaxRegs) or FramesFull then goto LBail;
+          if StackShort(Base + T^.MaxRegs) or FramesShort then goto LBail;
           Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           R := @VS[Base];
           if not T^.IsStrict and not T^.IsArrow then
@@ -1046,7 +1046,7 @@ LSetPropSlow:
           if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[CI + 1] = GenNextFn) and not MultiRealm then
           begin
             T := PFuncTemplate(ObjOf(O^.Aux1)^.Native);
-            if StackOver(StackTop + T^.MaxRegs + 4) or FramesFull then goto LBail;
+            if StackShort(StackTop + T^.MaxRegs + 4) or FramesShort then goto LBail;
             Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
             if not XGenInline(VB, Fr^.Base + A) then goto LBail;
             Fr := FrameAt(FrameTop - 1);
@@ -1074,7 +1074,7 @@ LSetPropSlow:
         begin
           { a for-of's Kind 4 generator yields: suspended, its value in the consumer's register (as Execute) }
           if (Fr^.Kind <> 4) or MultiRealm then goto LBail;
-          PushRoot(R[PWord(PByte(IP) - 5)^]);
+          PushSpareRoot(R[PWord(PByte(IP) - 5)^]);
           J := Fr^.RetIdx;
           Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           SaveSuspension(Fr, Fr^.Tpl, R, A, Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3), Integer((PCardinal(PByte(IP) - 4)^ shr 8)));
