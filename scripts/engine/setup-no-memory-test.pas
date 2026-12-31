@@ -8,7 +8,8 @@ program SetupNoMemoryTest;
   realm's built-ins know another realm's values, and take their prototypes from the other realm, by what every realm's
   set-up makes in the same order, which a set-up that ran again must not disturb. The modules a run loads are checked in
   the same way: a load that was refused memory runs again at the next import. CI runs it with GOCCIA_GC_VERIFY=1, where
-  a collection checks the heap. It needs GOCCIA_JIT=0: a compile of the JIT that is refused memory need not end the run.
+  a collection checks the heap. With the JIT on, a refused run may also finish, with the value it has without a refusal:
+  the JIT leaves a function that it has no memory for to the interpreter. With GOCCIA_JIT=0 none may, so CI runs both.
   An argument names the one case to run. Prints "set-up without memory: ok". }
 
 {$mode delphiunicode}{$H+}
@@ -134,6 +135,9 @@ var
   Remaining, RefuseAt: Integer;
   OldManager, NewManager: TMemoryManager;
   Failures: Integer = 0;
+  { a refused run may finish (JitFinished), and how many of a case's did }
+  JitOn: Boolean;
+  Finished: Integer;
   { the files of CheckModules }
   Dir: string;
 
@@ -141,6 +145,21 @@ procedure Fail(const AMessage: UnicodeString);
 begin
   Inc(Failures);
   WriteLn(ErrOutput, 'FAIL ', AMessage);
+end;
+
+{ whether a refused run finished as one without a refusal does, which only the JIT may do }
+function JitFinished(const AGot, AExpected: UnicodeString): Boolean;
+begin
+  Result := JitOn and (AGot = AExpected);
+  if Result then Inc(Finished);
+end;
+
+{ the case's line of the output }
+procedure Report(const AName: UnicodeString; ARefusals: Integer);
+begin
+  Write(AName, ': ', ARefusals, ' refusals, ', RefuseAt, ' allocations');
+  if Finished > 0 then Write(', ', Finished, ' finished');
+  WriteLn;
 end;
 
 { an allocation of any kind: refused when its turn has come }
@@ -282,6 +301,7 @@ begin
   Listing := '[Object.getOwnPropertyNames(globalThis), Object.getOwnPropertyNames(String.prototype), typeof globalThis.caught].join();';
   RefuseAt := 1;
   Refusals := 0;
+  Finished := 0;
   Engine := nil;
   try
     Start;
@@ -292,7 +312,12 @@ begin
       Got := Run;
       if not Refused then Break;
       Inc(Refusals);
-      if Got <> '<out of memory>' then
+      if JitFinished(Got, Expected) then
+      begin
+        { the realm that the case makes is there }
+        if ACase.Name = 'a new realm' then Inc(Realms);
+      end
+      else if Got <> '<out of memory>' then
         Fail(ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
       { what a collection finds, and what a script sees }
       CollectMinor;
@@ -317,7 +342,7 @@ begin
     end;
     if Got <> Expected then Fail(ACase.Name + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
     if Refusals = 0 then Fail(ACase.Name + ': nothing was refused');
-    WriteLn(ACase.Name, ': ', Refusals, ' refusals, ', RefuseAt, ' allocations');
+    Report(ACase.Name, Refusals);
   finally
     Engine.Free;
   end;
@@ -336,6 +361,7 @@ var
 begin
   RefuseAt := 1;
   Refusals := 0;
+  Finished := 0;
   Engine := NewEngine;
   try
     Got := RunOf(Engine, HELD + SUM);
@@ -350,7 +376,7 @@ begin
       Got := RunOf(Engine, Source);
       if not Refused then Break;
       Inc(Refusals);
-      if Got <> '<out of memory>' then Fail('globals, allocation ' + N + ' refused: ' + Got);
+      if (Got <> '<out of memory>') and not JitFinished(Got, '10') then Fail('globals, allocation ' + N + ' refused: ' + Got);
       CollectMinor;
       CollectMajor;
       Got := RunOf(Engine, SUM);
@@ -358,7 +384,7 @@ begin
       Inc(RefuseAt);
     end;
     if Got <> '10' then Fail('globals after ' + IntToStr(Refusals) + ' refusals: ' + Got);
-    WriteLn('global names: ', Refusals, ' refusals');
+    Report('global names', Refusals);
   finally
     Engine.Free;
   end;
@@ -484,6 +510,7 @@ var
 begin
   RefuseAt := 1;
   Refusals := 0;
+  Finished := 0;
   while Failures <= 5 do
   begin
     Engine := NewEngine;
@@ -492,7 +519,8 @@ begin
       Got := Load;
       if not Refused then Break;
       Inc(Refusals);
-      if Got <> '<out of memory>' then Fail(ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
+      if (Got <> '<out of memory>') and not JitFinished(Got, ACase.Expected) then
+        Fail(ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
       CollectMinor;
       CollectMajor;
       { the next run finds memory for everything }
@@ -508,7 +536,7 @@ begin
     RefuseAt := NextRefusal;
   end;
   if Got <> ACase.Expected then Fail(ACase.Name + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
-  WriteLn(ACase.Name, ': ', Refusals, ' refusals, ', RefuseAt, ' allocations');
+  Report(ACase.Name, Refusals);
 end;
 
 var
@@ -525,6 +553,7 @@ var
   I: Integer;
 begin
   TestThread := GetCurrentThreadId;
+  JitOn := GetEnvironmentVariable('GOCCIA_JIT') <> '0';
   GetMemoryManager(OldManager);
   NewManager := OldManager;
   NewManager.GetMem := @CountedGetMem;

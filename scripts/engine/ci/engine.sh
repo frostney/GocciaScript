@@ -596,14 +596,18 @@ scripts/engine/unit-fpc.sh engine \
 timeout 300 "$fixture/engine/lazy-setup-test" --first-uses
 STEP
 
-# against the runner's units: their snapshot holds the host's preludes, so making a realm compiles none of them; the
-# second run is without it. The third reads a zone from a file that says something else than the engine's own data
+# against the runner's units: their snapshot holds the host's preludes, so making a realm compiles none of them; two
+# cases run again without it. The last run reads a zone from a file that says something else than the engine's own data
 step "A first use or a new realm that the system refuses memory for, at any allocation, ends the run and works in the next" <<'STEP'
 scripts/engine/unit-fpc.sh runner \
   -obuild/setup-no-memory-test scripts/engine/setup-no-memory-test.pas
-# (a compile of the JIT that is refused memory need not end the run)
+# with the JIT, where a refused run may also finish, beside the one without it, where none may
+GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test > build/setup-no-memory-jit.log 2>&1 &
+with_jit=$!
 export GOCCIA_JIT=0
 GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test
+wait "$with_jit" || { cat build/setup-no-memory-jit.log; exit 1; }
+cat build/setup-no-memory-jit.log
 for case in 'a new realm' Temporal; do
   GOCCIA_NO_SNAPSHOT=1 timeout 300 build/setup-no-memory-test "$case"
 done
