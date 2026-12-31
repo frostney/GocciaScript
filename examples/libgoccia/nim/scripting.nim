@@ -2,6 +2,8 @@
 ##
 ## Who owns what:
 ## - `Script` owns the engine and frees it when it goes out of scope. Use it on the thread that made it only.
+##   A function that you give to `define` must not use the `Script` itself: each would keep the other, and the engine
+##   would never be freed.
 ## - `Held` is a value that your program holds until the end of the scope it is in, a call's unnamed result too.
 ## - Text and errors that the library gives are copied and freed at once, in `text` and `check`.
 ## - What a callback is given belongs to the library, and is good until the callback returns.
