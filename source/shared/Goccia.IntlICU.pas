@@ -70,6 +70,11 @@ function TryICUSelectPlural(const ALocale: string; AValue: Double;
 function TryICUSelectPluralDecimal(const ALocale, AValue: string;
   const AOptions: TIntlNumberFormatOptions; APluralType: TIntlPluralType;
   out ACategory: string): Boolean;
+// The categories the locale's plural rules can select, "other" among them, in the
+// order of ICU's rules.
+function TryICUGetPluralCategories(const ALocale: string;
+  APluralType: TIntlPluralType;
+  out ACategories: Goccia.IntlTypes.TStringArray): Boolean;
 
 function TryICUGetDisplayName(const ALocale, ACode: string;
   ADisplayType: TIntlDisplayNameType; AStyle: TIntlDisplayNameStyle;
@@ -307,6 +312,14 @@ function TryICUSelectPluralDecimal(const ALocale, AValue: string;
   out ACategory: string): Boolean;
 begin
   ACategory := '';
+  Result := False;
+end;
+
+function TryICUGetPluralCategories(const ALocale: string;
+  APluralType: TIntlPluralType;
+  out ACategories: Goccia.IntlTypes.TStringArray): Boolean;
+begin
+  SetLength(ACategories, 0);
   Result := False;
 end;
 
@@ -734,6 +747,8 @@ type
   TUplrulesSelectFormatted = function(ARules: Pointer; const ANumber: Pointer;
     AKeyword: PUChar; ACapacity: LongInt;
     var AStatus: TICUErrorCode): LongInt; cdecl;
+  TUplrulesGetKeywords = function(ARules: Pointer;
+    var AStatus: TICUErrorCode): Pointer; cdecl;
   TUbrkOpen = function(AType: LongInt; const ALocale: PAnsiChar;
     const AText: PUChar; ATextLength: LongInt;
     var AStatus: TICUErrorCode): Pointer; cdecl;
@@ -870,6 +885,7 @@ type
     UplrulesClose: TUplrulesClose;
     UplrulesSelect: TUplrulesSelect;
     UplrulesSelectFormatted: TUplrulesSelectFormatted;
+    UplrulesGetKeywords: TUplrulesGetKeywords;
     UbrkOpen: TUbrkOpen;
     UbrkClose: TUbrkClose;
     UbrkNext: TUbrkNext;
@@ -1229,6 +1245,8 @@ begin
   if Assigned(S) then F.UplrulesSelect := TUplrulesSelect(S);
   S := ResolveSymbol(AHandle, 'uplrules_selectFormatted');
   if Assigned(S) then F.UplrulesSelectFormatted := TUplrulesSelectFormatted(S);
+  S := ResolveSymbol(AHandle, 'uplrules_getKeywords');
+  if Assigned(S) then F.UplrulesGetKeywords := TUplrulesGetKeywords(S);
   S := ResolveSymbol(AHandle, 'ubrk_open');
   if Assigned(S) then F.UbrkOpen := TUbrkOpen(S);
   S := ResolveSymbol(AHandle, 'ubrk_close');
@@ -4710,6 +4728,32 @@ begin
   end;
 end;
 
+{ ALocale's plural rules, which the caller closes with UplrulesClose; nil when
+  ICU cannot give them }
+function OpenICUPluralRules(const ALocale: string;
+  APluralType: TIntlPluralType): Pointer;
+var
+  Status: TICUErrorCode;
+  LocaleBytes: TBytes;
+  ICUType: LongInt;
+begin
+  Result := nil;
+  if not Assigned(IntlFunctions.UplrulesOpenForType) or
+     not Assigned(IntlFunctions.UplrulesClose) then
+    Exit;
+  if not TryEncodeASCIIBytes(ALocale, LocaleBytes) then
+    Exit;
+  if APluralType = iptOrdinal then
+    ICUType := UPLURAL_TYPE_ORDINAL
+  else
+    ICUType := UPLURAL_TYPE_CARDINAL;
+  Status := ICU_SUCCESS;
+  Result := IntlFunctions.UplrulesOpenForType(BytePointer(LocaleBytes),
+    ICUType, Status);
+  if not ICUSucceeded(Status) then
+    Result := nil;
+end;
+
 function TryICUSelectPlural(const ALocale: string; AValue: Double;
   APluralType: TIntlPluralType; out ACategory: string): Boolean;
 var
@@ -4717,8 +4761,6 @@ var
   Rules: Pointer;
   Buffer: array[0..PLURAL_KEYWORD_CAPACITY - 1] of WideChar;
   ResultLen: LongInt;
-  LocaleBytes: TBytes;
-  ICUType: LongInt;
 begin
   Result := False;
   ACategory := 'other';
@@ -4726,24 +4768,11 @@ begin
   if not EnsureLoaded then
     Exit;
 
-  if not Assigned(IntlFunctions.UplrulesOpenForType) or
-     not Assigned(IntlFunctions.UplrulesClose) or
-     not Assigned(IntlFunctions.UplrulesSelect) then
+  if not Assigned(IntlFunctions.UplrulesSelect) then
     Exit;
 
-  if not TryEncodeASCIIBytes(ALocale, LocaleBytes) then
-    Exit;
-  case APluralType of
-    iptCardinal: ICUType := UPLURAL_TYPE_CARDINAL;
-    iptOrdinal: ICUType := UPLURAL_TYPE_ORDINAL;
-  else
-    ICUType := UPLURAL_TYPE_CARDINAL;
-  end;
-
-  Status := ICU_SUCCESS;
-  Rules := IntlFunctions.UplrulesOpenForType(BytePointer(LocaleBytes),
-    ICUType, Status);
-  if not ICUSucceeded(Status) or not Assigned(Rules) then
+  Rules := OpenICUPluralRules(ALocale, APluralType);
+  if not Assigned(Rules) then
     Exit;
 
   try
@@ -4770,16 +4799,13 @@ var
   Buffer: array[0..PLURAL_KEYWORD_CAPACITY - 1] of WideChar;
   ResultLen: LongInt;
   LocaleBytes, ValueBytes: TBytes;
-  ICUType: LongInt;
   Skeleton: string;
 begin
   Result := False;
   ACategory := 'other';
   if not EnsureLoaded then
     Exit;
-  if not Assigned(IntlFunctions.UplrulesOpenForType) or
-     not Assigned(IntlFunctions.UplrulesClose) or
-     not Assigned(IntlFunctions.UplrulesSelectFormatted) or
+  if not Assigned(IntlFunctions.UplrulesSelectFormatted) or
      not Assigned(IntlFunctions.UnumfOpenForSkeletonAndLocale) or
      not Assigned(IntlFunctions.UnumfOpenResult) or
      not Assigned(IntlFunctions.UnumfFormatDecimal) or
@@ -4789,10 +4815,6 @@ begin
   if not TryEncodeASCIIBytes(ALocale, LocaleBytes) or
      not TryEncodeASCIIBytes(AValue, ValueBytes) then
     Exit;
-  if APluralType = iptOrdinal then
-    ICUType := UPLURAL_TYPE_ORDINAL
-  else
-    ICUType := UPLURAL_TYPE_CARDINAL;
 
   { the plural operands (visible fraction digits, a compact exponent) come
     from the number as the digit options round it, not from the value }
@@ -4812,9 +4834,8 @@ begin
       Length(ValueBytes) - 1, Formatted, Status);
     if not ICUSucceeded(Status) then
       Exit;
-    Rules := IntlFunctions.UplrulesOpenForType(BytePointer(LocaleBytes),
-      ICUType, Status);
-    if not ICUSucceeded(Status) or not Assigned(Rules) then
+    Rules := OpenICUPluralRules(ALocale, APluralType);
+    if not Assigned(Rules) then
       Exit;
     FillChar(Buffer, SizeOf(Buffer), 0);
     ResultLen := IntlFunctions.UplrulesSelectFormatted(Rules, Formatted,
@@ -4829,6 +4850,34 @@ begin
     if Assigned(Formatted) then
       IntlFunctions.UnumfCloseResult(Formatted);
     IntlFunctions.UnumfClose(Formatter);
+  end;
+end;
+
+function TryICUGetPluralCategories(const ALocale: string;
+  APluralType: TIntlPluralType;
+  out ACategories: Goccia.IntlTypes.TStringArray): Boolean;
+var
+  Status: TICUErrorCode;
+  Rules, Enumeration: Pointer;
+begin
+  Result := False;
+  SetLength(ACategories, 0);
+
+  if not EnsureLoaded or
+     (not Assigned(IntlFunctions.UplrulesGetKeywords)) then
+    Exit;
+
+  Rules := OpenICUPluralRules(ALocale, APluralType);
+  if not Assigned(Rules) then
+    Exit;
+  try
+    Status := ICU_SUCCESS;
+    Enumeration := IntlFunctions.UplrulesGetKeywords(Rules, Status);
+    if not ICUSucceeded(Status) or not Assigned(Enumeration) then
+      Exit;
+    Result := TryICUEnumerationToArray(Enumeration, ACategories);
+  finally
+    IntlFunctions.UplrulesClose(Rules);
   end;
 end;
 
