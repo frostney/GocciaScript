@@ -71,13 +71,15 @@ config still contributes its `deny-*` permissions.
 
 `net.fetch` subjects contain only the checked host. URL user information,
 paths, and query parameters are not included in host-authorization events.
-A `fetch` URL that `new URL()` refuses, or that `fetch` cannot request, is
-refused with the reason `fetch URL is invalid` and, as its subject, the URL's
-host when it has one, as a URL with credentials does, or else `<invalid URL>`
-([fetch](built-ins-fetch.md#fetch)). A redirect's `Location` that does not parse
-names no host, so it has no event of its own: the events are those of the hops
-before it, and the request rejects with a `TypeError`. Neither has the invalid
-final URL of an embedder's transport.
+A `fetch` URL that `new URL()` refuses, or one with credentials, port 0 or no
+host, is refused with the reason `fetch URL is invalid`. Its subject is the
+URL's host when it has one, or else `<invalid URL>`
+([fetch](built-ins-fetch.md#fetch)). One whose scheme `fetch` has no request
+for, such as `ftp:`, is judged like any other destination, and rejects with a
+`TypeError` when `net` allows its host. A redirect's `Location` that does not
+parse names no host, so it has no event of its own: the events are those of the
+hops before it, and the request rejects with a `TypeError`. Neither has the
+invalid final URL of an embedder's transport.
 Static imports inside the project, and those that reach a package by its bare
 name through a granted `node_modules` scope or stay inside it, are exempt from `read`
 ([the module graph](permissions.md#the-module-graph-exemption)) and emit
