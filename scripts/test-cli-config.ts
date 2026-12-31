@@ -194,6 +194,70 @@ console.log("deterministic config applies before runtime globals attach...");
   }
 }
 
+console.log("deterministic config takes a seed, a file's own over the root's and the command line's over both...");
+{
+  const tmp = makeTmp();
+  try {
+    const inner = join(tmp, "inner");
+    mkdirSync(inner);
+    writeFileSync(join(tmp, "goccia.toml"), "deterministic = 42\n");
+    writeFileSync(join(inner, "goccia.json"), '{"deterministic": 9007199254740991}\n');
+    for (const directory of [tmp, inner]) writeFileSync(join(directory, "test.js"), "Math.random();\n");
+    const outer = "0.7415648787718233";
+    const cases: [string[], string, string][] = [
+      [[], join(tmp, "test.js"), outer],
+      [[], join(inner, "test.js"), "0.1434526250083874"],
+      [["--deterministic"], join(inner, "test.js"), "0.8833108082136426"],
+      [["--deterministic=1"], join(inner, "test.js"), "0.5665615751722809"],
+      // the profiler's flag selects the profile without a seed of its own
+      [["--profile-deterministic", `--profile-output=${join(tmp, "profile.json")}`], join(tmp, "test.js"), outer],
+      [["--deterministic=1", "--profile-deterministic", `--profile-output=${join(tmp, "profile.json")}`], join(tmp, "test.js"), "0.5665615751722809"],
+    ];
+    for (const [args, file, expected] of cases) {
+      const run = runCwd(RUNNER, [...args, "--print", file], tmp);
+      if (run.exitCode !== 0 || !containsLine(run.combined, expected))
+        throw new Error(`${args.join(" ")} ${file} expected ${expected}, got exit ${run.exitCode}: ${run.combined}`);
+    }
+
+    // Of two configs of which one extends the other, the nearer one's value holds, in host and sandbox mode.
+    const chain = join(tmp, "chain");
+    mkdirSync(chain);
+    writeFileSync(join(chain, "test.js"), "console.log(Date.now() === 0 ? Math.random() : 'off');\n");
+    for (const [base, child, expected] of [
+      ["42", "", outer],
+      ["42", ', "deterministic": false', "off"],
+      ["42", ', "deterministic": true', "0.8833108082136426"],
+      ["42", ', "deterministic": 1', "0.5665615751722809"],
+      ["true", ', "deterministic": 42', outer],
+      ["false", ', "deterministic": 42', outer],
+    ]) {
+      writeFileSync(join(chain, "base.json"), `{"deterministic": ${base}}\n`);
+      writeFileSync(join(chain, "goccia.json"), `{"extends": "./base.json"${child}}\n`);
+      for (const mode of [["test.js"], ["--copy", `${chain}=/`, "--entry=/test.js"]]) {
+        const run = runCwd(RUNNER, mode, chain);
+        if (!containsLine(run.combined, expected))
+          throw new Error(`${child} over ${base}, ${mode.join(" ")}: expected ${expected}, got: ${run.combined}`);
+      }
+    }
+
+    for (const [value, message] of [
+      ['"42"', '"deterministic" must be true, false or a seed, got "42"'],
+      ["null", '"deterministic" must be true, false or a seed, got null'],
+      ["[42]", '"deterministic" must be true, false or a seed, got an array'],
+      ["-1", 'Invalid value for "deterministic" in '],
+      ["1.5", "1.5 (use a non-negative whole number)"],
+      ["9007199254740992", "9007199254740992 (value is too large)"],
+    ]) {
+      writeFileSync(join(inner, "goccia.json"), `{"deterministic": ${value}}\n`);
+      const run = runCwd(RUNNER, [join(inner, "test.js")], tmp, { expectFail: true });
+      if (run.exitCode !== 1 || !run.combined.includes(message))
+        throw new Error(`"deterministic": ${value} should fail with ${message}, got exit ${run.exitCode}: ${run.combined}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- host environment config ---------------------------------------------------
 
 console.log("host environment config loads a provider module before runtime globals attach...");

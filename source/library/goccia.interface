@@ -279,6 +279,12 @@ function goccia_config_set_deterministic
 config  : config
 enabled : bool
 
+function goccia_config_set_deterministic_seed
+| What Math.random of a deterministic engine starts from: 0 when this is not called, and at most 9007199254740991. The
+| same seed gives the same run on every machine, and another seed another run. It does not make an engine deterministic.
+config : config
+seed   : int64
+
 section Engines
 
 function goccia_engine_new

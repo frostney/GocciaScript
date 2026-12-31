@@ -32,6 +32,7 @@ procedure DoConfigSetConsole(const AConfig: TGocciaLibraryConfig; const AEnabled
 procedure DoConfigSetMemoryFiles(const AConfig: TGocciaLibraryConfig; const AMaxBytes: Int64;
   const AMaxEntries: Int32); forward;
 procedure DoConfigSetDeterministic(const AConfig: TGocciaLibraryConfig; const AEnabled: Boolean); forward;
+procedure DoConfigSetDeterministicSeed(const AConfig: TGocciaLibraryConfig; const ASeed: Int64); forward;
 procedure DoEngineNew(const AConfig: TGocciaLibraryConfig; out AEngine: TGocciaLibraryEngine); forward;
 procedure DoEngineFree(const AEngine: TGocciaEngineObject); forward;
 procedure DoUsesJit(const AEngine: TGocciaEngineObject; out AResult: Boolean); forward;
@@ -318,6 +319,19 @@ function GocciaConfigSetDeterministic(AConfig: TGocciaLibraryConfig; AEnabled: I
   begin
     NeedPointer(AConfig, 'config');
     DoConfigSetDeterministic(AConfig, TakeBoolean(AEnabled));
+  end;
+
+begin
+  Result := Guarded(Run, AError);
+end;
+
+function GocciaConfigSetDeterministicSeed(AConfig: TGocciaLibraryConfig; ASeed: Int64;
+  AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
+
+  procedure Run;
+  begin
+    NeedPointer(AConfig, 'config');
+    DoConfigSetDeterministicSeed(AConfig, ASeed);
   end;
 
 begin
@@ -1918,6 +1932,7 @@ exports
   GocciaConfigSetConsole name '_goccia_config_set_console',
   GocciaConfigSetMemoryFiles name '_goccia_config_set_memory_files',
   GocciaConfigSetDeterministic name '_goccia_config_set_deterministic',
+  GocciaConfigSetDeterministicSeed name '_goccia_config_set_deterministic_seed',
   GocciaEngineNew name '_goccia_engine_new',
   GocciaEngineFree name '_goccia_engine_free',
   GocciaUsesJit name '_goccia_uses_jit',
@@ -2025,6 +2040,7 @@ exports
   GocciaConfigSetConsole name 'goccia_config_set_console',
   GocciaConfigSetMemoryFiles name 'goccia_config_set_memory_files',
   GocciaConfigSetDeterministic name 'goccia_config_set_deterministic',
+  GocciaConfigSetDeterministicSeed name 'goccia_config_set_deterministic_seed',
   GocciaEngineNew name 'goccia_engine_new',
   GocciaEngineFree name 'goccia_engine_free',
   GocciaUsesJit name 'goccia_uses_jit',

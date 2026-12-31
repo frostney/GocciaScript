@@ -262,6 +262,11 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_memory_files(goccia_confi
 GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_deterministic(goccia_config *config, int32_t enabled,
     goccia_error **error);
 
+/* What Math.random of a deterministic engine starts from: 0 when this is not called, and at most 9007199254740991. The
+   same seed gives the same run on every machine, and another seed another run. It does not make an engine deterministic. */
+GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_deterministic_seed(goccia_config *config, int64_t seed,
+    goccia_error **error);
+
 /* ---- Engines ---- */
 
 /* An engine for this thread, which every later call has to come from. It copies the config; NULL is the default one. */
@@ -798,6 +803,7 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_file_list(goccia_engine engine, gocc
   X(goccia_config_set_console) \
   X(goccia_config_set_memory_files) \
   X(goccia_config_set_deterministic) \
+  X(goccia_config_set_deterministic_seed) \
   X(goccia_engine_new) \
   X(goccia_engine_free) \
   X(goccia_uses_jit) \

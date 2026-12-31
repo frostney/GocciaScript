@@ -73,6 +73,7 @@ type
     { the console writes to the standard streams }
     Console: Boolean;
     Deterministic: Boolean;
+    DeterministicSeed: Int64;
     { the script has files in memory, at most so many bytes and files and directories (0: no limit) }
     MemoryFiles: Boolean;
     MaxFileBytes: Int64;
@@ -1034,6 +1035,13 @@ begin
   TGocciaConfigObject(AConfig).Deterministic := AEnabled;
 end;
 
+procedure DoConfigSetDeterministicSeed(const AConfig: TGocciaLibraryConfig; const ASeed: Int64);
+begin
+  if (ASeed < 0) or (ASeed > TGocciaHostEnvironment.MaximumDeterministicSeed) then
+    Invalid('seed', 'is not from 0 to ' + UnicodeString(IntToStr(TGocciaHostEnvironment.MaximumDeterministicSeed)));
+  TGocciaConfigObject(AConfig).DeterministicSeed := ASeed;
+end;
+
 procedure DoConfigSetMemoryFiles(const AConfig: TGocciaLibraryConfig; const AMaxBytes: Int64;
   const AMaxEntries: Int32);
 var
@@ -1462,6 +1470,7 @@ begin
       Engine.Engine.MaxMemory := TGocciaConfigObject(AConfig).MemoryLimit;
       Engine.Engine.Capabilities := TGocciaConfigObject(AConfig).Capabilities;
       Engine.Engine.Deterministic := TGocciaConfigObject(AConfig).Deterministic;
+      Engine.Engine.DeterministicSeed := TGocciaConfigObject(AConfig).DeterministicSeed;
       Engine.ConsoleOn := TGocciaConfigObject(AConfig).Console;
       if TGocciaConfigObject(AConfig).MemoryFiles then
         GiveFiles(Engine, TGocciaConfigObject(AConfig));

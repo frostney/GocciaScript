@@ -97,6 +97,9 @@ procedure ApplySettings(const AEngine: TGocciaEngine; const ASettings: TGocciaFi
   so a runner sets its own default first. Apart from ApplySettings because a sandbox run's limits come from its
   host, not the file's settings. }
 procedure ApplyLimits(const AEngine: TGocciaEngine; const ASettings: TGocciaFileSettings);
+{ --deterministic and its seed for a file, as ResolveSeedFlagOption finds them }
+procedure ApplyDeterministic(const AEngine: TGocciaEngine; const AEngineOptions: TGocciaEngineOptions;
+  const AFileConfig: TConfigEntryArray);
 
 { a path a config names, against the config's directory (Goccia.CLI.Application's ConfigInputPath) }
 function ConfigInputPath(const AWritten, AConfigPath: string): string;
@@ -256,6 +259,15 @@ begin
   { The option's Maximum keeps the depth within Integer; a bound keeps compiled code out (Goccia.VM SetMaxFrames). }
   if ASettings.MaxStackSet then
     AEngine.MaxFrames := Integer(ASettings.MaxStack);
+end;
+
+procedure ApplyDeterministic(const AEngine: TGocciaEngine; const AEngineOptions: TGocciaEngineOptions;
+  const AFileConfig: TConfigEntryArray);
+var
+  Seed: Int64;
+begin
+  AEngine.Deterministic := ResolveSeedFlagOption(AEngineOptions.Deterministic, AFileConfig, Seed);
+  AEngine.DeterministicSeed := Seed;
 end;
 
 constructor TGocciaConsoleCapture.Create;
@@ -530,7 +542,7 @@ begin
 end;
 
 { GocciaRunner's globals (ApplyDataGlobalsToEngine): the root config's globals files, then the command line's, then
-  each --global name=value. Globals modules (a .js file's exports) are not supported yet. }
+  each --global name=value. A globals module (a .js file) gives its named exports. }
 function InjectGlobals(const AEngine: TGocciaEngine; const AConfigEntries: TConfigEntryArray;
   const AGlobalFiles, AInlineGlobals: TRepeatableOption; out AError: string): Boolean;
 var
@@ -606,8 +618,8 @@ begin
 end;
 
 { GocciaRunner's virtual modules (ApplyConfiguredVirtualModules): the root config's, the file's own config's when
-  it has another, then the command line's --modules manifests and --module definitions. JavaScript and TypeScript
-  manifests are not supported yet. A root config the application holds the text of (ARootConfigHeld: a pipe, which
+  it has another, then the command line's --modules manifests, which may be JavaScript or TypeScript modules, and
+  --module definitions. A root config the application holds the text of (ARootConfigHeld: a pipe, which
   cannot be read again) is defined from that text. }
 function DefineVirtualModules(const AEngine: TGocciaEngine; const ARootConfigPath, AFileConfigPath: string;
   const AEngineOptions: TGocciaEngineOptions; out AError: string; const ARootConfigHeld: Boolean;

@@ -150,7 +150,6 @@ type
     FCompileProfiler: TGocciaCompileProfiler;
     function JobCount(const AFileCount: Integer): Integer;
     procedure SetVirtualTimers(const AEngine: TGocciaEngine; const AFileConfig: TConfigEntryArray);
-    function SandboxDeterministic: Boolean;
     procedure ConfigureSandboxEngine(const ARun: TGocciaSandboxRun);
     function FormatSandboxFailure(const ARun: TGocciaSandboxRun; const AResult: TGocciaRunResult): string;
     function ResolveSandboxEntry(const AHost: TGocciaSandboxHost; const ARequest: TGocciaSandboxModeRequest): string;
@@ -1200,8 +1199,9 @@ begin
         Engine.OnConsole := Capture.Emit;
       end;
       Engine.FailOnUnhandledRejection := True;
-      Engine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, FileConfig) or
-        FProfileDeterministic.Present;
+      ApplyDeterministic(Engine, EngineOptions, FileConfig);
+      if FProfileDeterministic.Present then
+        Engine.Deterministic := True;
       { a file's set-up the options refuse fails that file, as GocciaRunner's per-file handler reports it }
       try
         { the audit log opens with the engine's capability set, before anything of the file runs }
@@ -1798,15 +1798,6 @@ end;
   file }
 { ---- sandbox mode ---- }
 
-{ --deterministic in sandbox mode: only the root config, already merged into the options, governs a sandbox run }
-function TGocciaRunnerApp.SandboxDeterministic: Boolean;
-var
-  EmptyConfig: TConfigEntryArray;
-begin
-  EmptyConfig := nil;
-  Result := ResolveFlagOption(EngineOptions.Deterministic, EmptyConfig);
-end;
-
 { the engine of a sandbox run (the root or a nested child), as GocciaRunner's ConfigureSandboxEngine: the root
   config's settings (a per-file config walk from a sandbox path would climb the host filesystem), the audit log
   (the root's effective capabilities, a child's decisions to the same sink), the command line's virtual modules
@@ -2165,8 +2156,9 @@ begin
     WriteLn(ErrOutput, ARequest.Notes[I]);
 
   { under --deterministic the filesystem's timestamps read the clock the engines' deterministic profile reads, set
-    before the inputs are copied in, so they carry it too }
-  if SandboxDeterministic then
+    before the inputs are copied in, so they carry it too. Only the root config, already merged into the options,
+    governs a sandbox run }
+  if EngineOptions.Deterministic.Present then
     HostClock := TGocciaHostEnvironment.DeterministicClock
   else
     HostClock := nil;
@@ -2187,7 +2179,8 @@ begin
     AddSandboxAliases(EngineOptions.Aliases, Host.Aliases);
     { filtered to net by HonoredCapabilities }
     Host.RootCapabilities := ResolveEngineCapabilities('');
-    Host.Deterministic := SandboxDeterministic;
+    Host.Deterministic := EngineOptions.Deterministic.Present;
+    Host.DeterministicSeed := EngineOptions.Deterministic.ValueOr(0);
     Host.OnConfigureEngine := ConfigureSandboxEngine;
     Host.OnFormatFailure := FormatSandboxFailure;
     { only --print reads the root run's value }
