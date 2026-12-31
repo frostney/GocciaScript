@@ -448,7 +448,7 @@ Code that worked in 0.23.0 can behave differently. Every bytecode file (`.gbc`) 
 
 ### Highlights
 
-- **A class that extends another no longer crashes the engine when it gets too many arguments.** `Reflect.construct`, or `new` through `bind` or a `Proxy`, with a list too long for what is left of the stack could crash the program, or give no error at all. The script now gets a `RangeError: Maximum call stack size exceeded`, which it can catch. The fault is in every version from 0.18.0 to 0.24.0 (#4023).
+- **A class that extends another no longer crashes the engine when it gets too many arguments.** A list too long for what is left of the stack could crash the program, or overwrite other memory without an error. It happened with `Reflect.construct`, with `new` through `bind` or a `Proxy`, and with `super(...)` to a parent that itself extends a class. The script now gets a `RangeError: Maximum call stack size exceeded`, which it can catch. The fault is in every version from 0.18.0 to 0.24.0 (#4023).
 - Nothing else changes from 0.24.0. The other changes made since then come with 0.25.0.""" },
 ]
 
