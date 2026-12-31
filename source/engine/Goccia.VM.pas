@@ -8329,14 +8329,19 @@ begin
   T := PFuncTemplate(O^.Native);
   if T^.IsArrow or (T^.IsMethod and not T^.IsClassCtor) or T^.IsGenerator or T^.IsAsync then
     Exit(ThrowTypeError('not a constructor'));
+  { the arguments go to the value stack first, rooted: the prototype's lookup, the new object and the field
+    initializer allocate (and can run code), and Args may be an unrooted buffer or a heap array's elements
+    (Reflect.construct's list), which a collection moves }
+  SavedTop := StackTop;
+  ArgBase := StackTop;
+  if StackOver(ArgBase + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  VStack[ArgBase] := VUndefined;
+  if Args <> nil then Move(Args^, VStack[ArgBase + 1], Argc * SizeOf(TValue));
+  StackTop := ArgBase + Argc + 1;
   if T^.IsDerived then
   begin
     { this is bound by super() }
-    SavedTop := StackTop;
-    ArgBase := StackTop;
     VStack[ArgBase] := VHole;
-    if Args <> nil then Move(Args^, VStack[ArgBase + 1], Argc * SizeOf(TValue));
-    StackTop := ArgBase + Argc + 1;
     if ReentryTooDeep or
        not PushBytecodeFrame(ObjOf(F), VHole, @VStack[ArgBase + 1], Argc, ArgBase, 1, NewTarget) then
     begin
@@ -8347,15 +8352,6 @@ begin
     StackTop := SavedTop;
     Exit;
   end;
-  { the arguments go to the value stack first, rooted: the prototype's lookup, the new object and the field
-    initializer allocate (and can run code), and Args may be an unrooted buffer or a heap array's elements
-    (Reflect.construct's list), which a collection moves }
-  SavedTop := StackTop;
-  ArgBase := StackTop;
-  if StackOver(ArgBase + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
-  VStack[ArgBase] := VUndefined;
-  if Args <> nil then Move(Args^, VStack[ArgBase + 1], Argc * SizeOf(TValue));
-  StackTop := ArgBase + Argc + 1;
   PushRoot(F); PushRoot(NewTarget);
   if not PrototypeForConstruct(NewTarget, Proto) then begin PopRoots(2); StackTop := SavedTop; Exit(False); end;
   if not IsObject(Proto) and not DefaultConstructProto(RootAt(TempTop - 2), RootAt(TempTop - 1), Proto) then
