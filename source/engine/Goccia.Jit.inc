@@ -2601,16 +2601,16 @@ threadvar
 
 function JitNewDefCache: PDefCache;
 begin
-  Result := AllocMem(SizeOf(TDefCache));
   if JitDefListCount >= Length(JitDefList) then SetLength(JitDefList, JitDefListCount * 2 + 64);
+  Result := AllocMem(SizeOf(TDefCache));
   JitDefList[JitDefListCount] := Result;
   Inc(JitDefListCount);
 end;
 
 function JitNewPrivCache: PPrivCache;
 begin
-  Result := AllocMem(SizeOf(TPrivCache));
   if JitPrivListCount >= Length(JitPrivList) then SetLength(JitPrivList, JitPrivListCount * 2 + 64);
+  Result := AllocMem(SizeOf(TPrivCache));
   JitPrivList[JitPrivListCount] := Result;
   Inc(JitPrivListCount);
 end;
@@ -6226,12 +6226,7 @@ begin
     begin
       MappingIndex := JitCodeMappingCount;
       MappingCapacity := Length(JitCodeMappings);
-      if MappingIndex = MappingCapacity then
-        try
-          SetLength(JitCodeMappings, MappingCapacity * 2 + 32);
-        except
-          on EOutOfMemory do Exit;
-        end;
+      if MappingIndex = MappingCapacity then SetLength(JitCodeMappings, MappingCapacity * 2 + 32);
       JitCodeMappings[MappingIndex] := Mapping;
       JitCodeMappingCount := MappingIndex + 1;
     end;
@@ -9331,7 +9326,15 @@ begin
   end;
 end;
 
-procedure JitCompile(T: PFuncTemplate);
+type
+  { what a compile hands to its template once its code is there (JitCompile frees it when it does not come to that) }
+  TJitParts = record
+    Table, Base0: PPtrUInt;
+    Info: POptInfo;
+  end;
+
+{ (Parts: nil in, and nil again once T has them) }
+procedure JitCompileParts(T: PFuncTemplate; var Parts: TJitParts); noinline;
 label LCompile;
 var PC, I, Exit0, Throw0, Target, L1, L2, L3, ProlOff, F, K, LEnter, EnterOff, ResumeOff, R, Base: Integer;
   Code: PByte; Table, Base0: PPtrUInt; D: Cardinal; Again: Boolean;
@@ -9358,8 +9361,10 @@ begin
   { the entry table, and past its CodeLen entries a bail counter (zero) for each direct step: freed with it }
   JitDirectYields(T);
   Table := GetMem((T^.CodeLen + JitDYCount) * SizeOf(PtrUInt));
+  Parts.Table := Table;
   for K := 0 to JitDYCount - 1 do Table[T^.CodeLen + K] := 0;
   Info := nil;
+  Base0 := nil;
   { (the optimizing tier keeps no instruction count or frame bound: none for a template compiled under them) }
   if (OptEnabled = 1) and not InstrCounted and (FrameLimitBase = FRAME_MAX) and not T^.Trusting and
      OptCapturesOk(T) and not T^.IsAsync and
@@ -9367,6 +9372,9 @@ begin
   begin
     New(Info);
     FillChar(Info^, SizeOf(TOptInfo), 0);
+    Parts.Info := Info;
+    Base0 := GetMem(T^.CodeLen * SizeOf(PtrUInt));
+    Parts.Base0 := Base0;
     Info^.Count := OPT_HOT;
     SetLength(Info^.Tried, T^.CodeLen + 1);
     Info^.Feedback := OTplFb(T);
@@ -9490,13 +9498,7 @@ LCompile:
     JitTakenAt[PC] := JitTaken;
     { past what JitPublish takes: the template stays interpreted (a long run-once initializer, such as a large
       literal, is not emitted to the end only to be dropped) }
-    if JitLen > JIT_MAX_CODE_BYTES then
-    begin
-      FreeMem(Table);
-      if Info <> nil then Dispose(Info);
-      JitInfo := nil;
-      Exit;
-    end;
+    if JitLen > JIT_MAX_CODE_BYTES then Exit;
   end;
   JitCurPC := -1;
   { past the end (never reached: the last instruction is a return) }
@@ -9559,9 +9561,6 @@ LCompile:
     if (R < 0) or (R > JIT_BLOCK_MAX) then
     begin
       { (never: the blocks bound it) }
-      FreeMem(Table);
-      if Info <> nil then Dispose(Info);
-      JitInfo := nil;
       Exit;
     end;
     if Target < 0 then
@@ -9614,9 +9613,6 @@ LCompile:
   if Code = nil then
   begin
     { no executable memory: the template stays interpreted, and nothing of this compile is kept }
-    FreeMem(Table);
-    if Info <> nil then Dispose(Info);
-    JitInfo := nil;
     Exit;
   end;
   {$IFDEF GOCCIA_JITSTATS}Inc(JitCompiles); Inc(JitCodeBytes, JitLen);{$ENDIF}
@@ -9630,7 +9626,6 @@ LCompile:
     (which runs uncounted only: JitBlockedNow) embeds and deopts into the baseline at any instruction, through its
     own table of every entry }
   T^.JitComplete := True;
-  if Info <> nil then Base0 := GetMem(T^.CodeLen * SizeOf(PtrUInt)) else Base0 := nil;
   for PC := 0 to T^.CodeLen - 1 do
   begin
     if JitTakenAt[PC] then
@@ -9661,6 +9656,58 @@ LCompile:
     Info^.LeadTable := Table;
     T^.Opt := Info;
   end;
+  Parts := Default(TJitParts);
+end;
+
+procedure JitAtRest; forward;
+procedure JitTablesFree; forward;
+
+threadvar { thread-scratch: the compiler's }
+  JitRefusals: Integer;   { the compiles that were refused memory since one that was not }
+
+{ the caches made since the lists had ADefs and APrivs of them, whose code was not installed }
+procedure JitDropCaches(ADefs, APrivs: Integer);
+begin
+  while JitDefListCount > ADefs do
+  begin
+    Dec(JitDefListCount);
+    FreeMem(JitDefList[JitDefListCount]);
+  end;
+  while JitPrivListCount > APrivs do
+  begin
+    Dec(JitPrivListCount);
+    FreeMem(JitPrivList[JitPrivListCount]);
+  end;
+end;
+
+procedure JitCompile(T: PFuncTemplate);
+const MAX_WAIT_DOUBLINGS = 16;
+var Parts: TJitParts; Defs, Privs: Integer;
+begin
+  Parts := Default(TJitParts);
+  Defs := JitDefListCount;
+  Privs := JitPrivListCount;
+  try
+    JitCompileParts(T, Parts);
+    if T^.JitState = 1 then JitRefusals := 0;
+  except
+    on EOutOfMemory do
+    begin
+      { a compile can do without: T runs on in the interpreter, and is tried again after JitHot entries, twice as many
+        after each further refusal. The tables that several share a length check of may differ in length now, so all
+        go }
+      JitTablesFree;
+      T^.JitState := 0;
+      T^.JitCount := Max(-MaxInt, JitHot - Int64(JitHot) shl Min(JitRefusals, MAX_WAIT_DOUBLINGS));
+      Inc(JitRefusals);
+    end;
+  end;
+  if Parts.Table = nil then Exit;
+  JitDropCaches(Defs, Privs);
+  FreeMem(Parts.Table);
+  if Parts.Base0 <> nil then FreeMem(Parts.Base0);
+  if Parts.Info <> nil then Dispose(Parts.Info);
+  JitAtRest;
 end;
 
 {$I Goccia.Opt.inc}
@@ -9714,28 +9761,29 @@ begin
   if JitHot < 1 then JitHot := 1;
 end;
 
+{ the compiler's variables as they are between two compiles }
+procedure JitAtRest;
+begin
+  JitCurPC := -1; JitPairPC := -1; JitSlowJump := -1; JitIterY := -1; JitIterOnceD := -1; JitIterClearD := -1;
+  OLeaveFbPC := -1; OLeaveNoteReg := -1;
+  JitCharging := False; JitDirect := False; JitIterQuiet := False;
+  JitUncharged := 0; JitSlowCount := 0;
+  JitSlow := nil; JitIterGen := nil; JitInfo := nil; JitYieldLiveT := nil;
+end;
+
 { the engine's first compilation: it takes part in what the thread's engines share, and the compiler's variables that
   rest at -1 are set }
 procedure JitCompilerStart; noinline;
 begin
   JitCompiled := True;
   Inc(JitEngines);
-  if JitEngines > 1 then Exit;
-  JitCurPC := -1; JitPairPC := -1; JitSlowJump := -1; JitIterY := -1; JitIterOnceD := -1; JitIterClearD := -1;
-  OLeaveFbPC := -1; OLeaveNoteReg := -1;
+  if JitEngines = 1 then JitAtRest;
 end;
 
-{ what the thread's engines share: the stubs' code and the compiler's buffers }
-procedure JitCompilerFree;
-var I: Integer;
+{ the compiler's tables, which the next compile makes anew }
+procedure JitTablesFree;
 begin
-  JitEngines := 0;
-  JitCallStub := nil; JitCallStubObj := nil; JitICGetHitCode := nil; JitKeyedGetCode := nil; JitCallPost := nil;
-  JitNewStub := nil; JitGetterStub := nil; JitGenStepStub := nil;
-  for I := 0 to JitStubMappingCount - 1 do Fpmunmap(JitStubMappings[I].Address, JitStubMappings[I].Size);
-  FillChar(JitStubMappings, SizeOf(JitStubMappings), 0);
-  JitStubMappingCount := 0;
-  JitNextCode := nil;
+  JitAtRest;
   JitCap := 0;
   JitDefCaches := nil; JitSlowList := nil; JitDefer := nil; JitDeferJumps := nil; JitYieldLiveOf := nil;
   JitDFix := nil; JitDYield := nil; JitIGFix := nil; JitIGAft := nil; JitBuf := nil; JitFixes := nil;
@@ -9758,6 +9806,20 @@ begin
   OTplLiveTryPC := nil; OTplLiveCov := nil; OWritten := nil; OInTry := nil; OInlTry := nil; OIterDone := nil; ONumUse := nil; OMap := nil;
   OUpvNode := nil; OUpvEp := nil; OUpvBlk := nil; OGuards := nil; OGuardJumps := nil; OGJ := nil; OCold := nil;
   OBranchFix := nil; OHeldTag := nil; OExitLive := nil;
+end;
+
+{ what the thread's engines share: the stubs' code and the compiler's buffers }
+procedure JitCompilerFree;
+var I: Integer;
+begin
+  JitEngines := 0;
+  JitCallStub := nil; JitCallStubObj := nil; JitICGetHitCode := nil; JitKeyedGetCode := nil; JitCallPost := nil;
+  JitNewStub := nil; JitGetterStub := nil; JitGenStepStub := nil;
+  for I := 0 to JitStubMappingCount - 1 do Fpmunmap(JitStubMappings[I].Address, JitStubMappings[I].Size);
+  FillChar(JitStubMappings, SizeOf(JitStubMappings), 0);
+  JitStubMappingCount := 0;
+  JitNextCode := nil;
+  JitTablesFree;
 end;
 
 { the engine is gone, and with the thread's last one that compiled what they share }
