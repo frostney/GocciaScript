@@ -150,7 +150,7 @@ To connect one of your own objects with an object of the script, use `goccia_att
 
 ## Threads
 
-<!-- search: multithreading, thread pool, thread-safe, finalizer, fork -->
+<!-- search: multithreading, thread pool, thread-safe, finalizer, fork, coroutine, fiber, green thread, ucontext -->
 An engine belongs to the thread that made it. A call for it from another thread returns `GOCCIA_WRONG_THREAD` and does nothing. Only these three are allowed on every thread:
 
 - `goccia_wake` ends a wait in `goccia_run_pending`.
@@ -162,6 +162,14 @@ The functions that take neither an engine nor a value, such as `goccia_free`, wo
 Engines on different threads run at the same time and share nothing. Free an engine on its own thread, before that thread ends. In a thread pool you don't choose the thread, so don't keep an engine there. Give it a thread of its own.
 
 After `fork`, the child process has none of the library's threads. Use the library in the parent only, or start a new program with `exec`.
+
+**Coroutines and fibers:** a call can also run on the stack of a coroutine or a fiber, as long as it is on the engine's thread. Three things are up to you:
+
+- **The stack** is 128 KiB or larger. Outside Windows, nobody may access the page directly below it (`mprotect` with `PROT_NONE`). Without that page, calls such as `goccia_run` and `goccia_call` return `GOCCIA_REFUSED`. The library can't always tell that the page is missing, and then a deep recursion in a script can write over other memory. On Linux, the library needs `/proc` for this.
+- **On Windows,** the stack is a fiber's. Make it with `CreateFiberEx`, which takes the full size. The size that you give `CreateFiber` is only the part that is committed at first.
+- **The order:** the calls on one thread end in the reverse order of their start. If you switch to another stack inside a callback, let every call that you start there return before the callback goes on. A callback that returns too early ends the process.
+
+The exact rules are in [the reference](libgoccia-reference.md#rules-for-every-call).
 
 ## Timers and promises
 
