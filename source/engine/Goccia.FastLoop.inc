@@ -1008,7 +1008,9 @@ LSetPropSlow:
                (PByte(PtrUInt(VB and PTR_MASK)) >= NS) and (PByte(PtrUInt(VB and PTR_MASK)) < NL) then goto LBail;
             Dec(J);
           end;
-          if (OpenCount > J) and (AsideCount > 0) then goto LBail;   { CloseUpvalsAside's }
+          { CloseUpvalsAside's. (Each upvalue aside has one of its own frame above it in OpenUpvals, so closing this
+            frame's leaves those of outer frames in place.) }
+          if (AsideCount > 0) and (PUpval(PtrOf(AsideUpvals[AsideCount - 1]))^.StackIndex >= Fr^.Base) then goto LBail;
           while OpenCount > J do
           begin
             U := PUpval(PtrOf(OpenUpvals[OpenCount - 1]));

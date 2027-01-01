@@ -2,10 +2,9 @@ program ClosureCapturesCollectionTest;
 
 { Closures over many variables, named in another order than they were declared, with a single minor collection at each
   allocation of the run in turn (GCStressAt), and the heap verified (GCVerify). The captures that lie below more than
-  64 others wait in a second list (AsideUpvals in Goccia.VM), where a collection has to find them as in the first, and
-  which is sorted into the first when the function returns or is full. Closures made before and after the large one
-  share variables with it, and write to them while their function runs and after it returned. With GOCCIA_JIT_HOT=1
-  the function is compiled. }
+  64 others wait in a second list (AsideUpvals in Goccia.VM), where a collection has to find them as in the first, until
+  the function returns. Closures made before and after the large one share variables with it, and write to them while
+  their function runs and after it returned. With GOCCIA_JIT_HOT=1 the function is compiled. }
 
 {$mode delphiunicode}{$H+}
 
