@@ -1994,9 +1994,10 @@ end;
 
 procedure TTestSandboxShell.TestADeepCopyNeedsNoMoreOfTheStack;
 const
-  { the smallest stack that the engine supports }
-  SMALL_STACK = 128 * 1024;
-  DEEP = 500;
+  { Room for the paths, which take up to 272 bytes of the stack for each level,
+    and not for a copy that calls itself, which took 464 or more. }
+  SMALL_STACK = 256 * 1024;
+  DEEP = 700;
 var
   Fs: TSandboxVirtualFileSystem;
   Shell: TSandboxShell;
