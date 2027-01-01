@@ -529,6 +529,7 @@ await section("Runners: a module read from stdin is named <stdin> in every repor
       line: 2,
       column: 6,
       fileName: "<stdin>",
+      feature: null,
     };
     for (const sourceType of [[], ["--source-type=module"]]) {
       const text = run(RUNNER, throwing, ["-", ...sourceType]);
@@ -12626,6 +12627,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
             line: null,
             column: null,
             fileName: c.relPath,
+            feature: null,
           },
           expectedErrorMessage: c.expectedErrorMessage,
         });
@@ -30325,7 +30327,7 @@ await section("Runner, TestRunner, BenchmarkRunner and REPL: an error in a globa
       return JSON.parse(stdout).files[0].error;
     };
     const place = (name: string, type: string, message: string, line: number | null, column: number | null) =>
-      ({ type, message, line, column, fileName: join(tmp, name) });
+      ({ type, message, line, column, fileName: join(tmp, name), feature: null });
     const wanted: Array<[string, unknown]> = [
       ["--globals=syntax.js", place("syntax.js", "SyntaxError", "Expected expression", 2, 22)],
       ["--globals=throws.js", place("throws.js", "Error", "from the module", 2, 7)],
@@ -30416,8 +30418,8 @@ await section("Runner, TestRunner, BenchmarkRunner and REPL: a globals or manife
     for (const [option, message] of [["--globals=bad.toml", globals("bad.toml")], ["--modules=bad.toml", manifest("bad.toml")]]) {
       const place = { line: null, column: null };
       for (const [app, entry, expected] of [
-        [RUNNER, "main.js", { type: "SyntaxError", message: message.slice("SyntaxError: ".length, -1), ...place, fileName: "main.js" }],
-        [TESTRUNNER, "main.test.js", { type: "", message: message.slice(0, -1), ...place, fileName: null }],
+        [RUNNER, "main.js", { type: "SyntaxError", message: message.slice("SyntaxError: ".length, -1), ...place, fileName: "main.js", feature: null }],
+        [TESTRUNNER, "main.test.js", { type: "", message: message.slice(0, -1), ...place, fileName: null, feature: null }],
       ] as const) {
         const got = JSON.parse(run([app, entry, option, "--output=json"]).stdout).files[0].error;
         if (!isDeepStrictEqual(got, expected))
