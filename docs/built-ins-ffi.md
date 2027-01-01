@@ -216,6 +216,8 @@ persistent.close();
 
 Callbacks may enter JavaScript only on the runtime thread that created them. A foreign-thread invocation returns the callback ABI's zero value and raises `TypeError` after the enclosing native call returns. If JavaScript throws, native code receives the zero value; later callbacks in that native call are suppressed, and the original exception is rethrown after native code returns. When the system has no memory for the callback, that ends the run in the same way, and no script can catch it. No Pascal or JavaScript exception unwinds through a native callback frame. Callback `utf8string` returns are rejected because their storage lifetime cannot be guaranteed. A callback that returns a `pointer` takes an `FFIPointer`, a [function pointer](#function-pointers), a view of native memory or `null`, and no buffer of the script's, for the same reason.
 
+Native code can call back on another stack than the one it was called on, such as a coroutine's. The engine finds where that stack ends, so a recursion in the callback ends with a `RangeError` there too. Outside Windows, the page directly below the stack has to be one that nobody may access (`PROT_NONE`). Where the engine finds none, the callback does not run, and the native call throws an `Error`. It cannot always tell; see [Embedding: Threading](embedding.md#threading).
+
 ### `stdcall` Callbacks
 
 On 32-bit Windows, the callbacks that the Windows API takes are `stdcall`: the callback removes its own arguments from the stack. An FFI callback is `cdecl` and leaves them there, unless its signature has `stdcall: true`:

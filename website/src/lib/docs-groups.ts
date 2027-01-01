@@ -366,6 +366,10 @@ const WORK: DocsGroup[] = [
         text: "Get a short overview of the values, the heap, the bytecode and the interpreter.",
       },
       {
+        path: "docs/engine/limits-in-built-ins.md",
+        text: "See how a built-in that runs for long still stops at a time limit.",
+      },
+      {
         path: "docs/bytecode-vm.md",
         text: "Read about the compiler, the instructions, the interpreter and the JIT.",
       },
