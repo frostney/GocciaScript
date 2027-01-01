@@ -647,6 +647,15 @@ const
     '        append(list, v);'#10 +
     '      }'#10 +
     '    }'#10 +
+    '    // a list''s parts without ICU'#10 +
+    '    function plainListParts(items) {'#10 +
+    '      var p = [];'#10 +
+    '      for (var i = 0; i < items.length; i++) {'#10 +
+    '        if (i > 0) append(p, ["literal", ", "]);'#10 +
+    '        append(p, ["element", items[i]]);'#10 +
+    '      }'#10 +
+    '      return p;'#10 +
+    '    }'#10 +
     '    method(ListFormatProto, "format", { format(list) {'#10 +
     '      var s = slotsOf(this, "ListFormat", "Intl.ListFormat.prototype.format");'#10 +
     '      var items = StringListFromIterable(list);'#10 +
@@ -659,7 +668,7 @@ const
     '      var items = StringListFromIterable(list);'#10 +
     '      if (items.length === 0) return [];'#10 +
     '      var p = intlOp(13, s.locale, items, s.type, s.style), out = [];'#10 +
-    '      if (p === undefined) p = [["element", listJoin(items, ", ")]];'#10 +
+    '      if (p === undefined) p = plainListParts(items);'#10 +
     '      for (var i = 0; i < p.length; i++) { var part = {}; cdp(part, "type", p[i][0]); cdp(part, "value", p[i][1]); cdp(out, i, part); }'#10 +
     '      return out;'#10 +
     '    } }.formatToParts);'#10 +
@@ -2185,7 +2194,7 @@ const
     '      }'#10 +
     '      if (strings.length === 0) return [];'#10 +
     '      var lp = intlOp(13, removeUnicodeExtension(s.locale), strings, "unit", ls), out = [], k = 0;'#10 +
-    '      if (lp === undefined) { lp = []; for (i = 0; i < strings.length; i++) { if (i > 0) append(lp, ["literal", ", "]); append(lp, ["element", strings[i]]); } }'#10 +
+    '      if (lp === undefined) lp = plainListParts(strings);'#10 +
     '      for (i = 0; i < lp.length; i++) {'#10 +
     '        if (lp[i][0] === "element") { var parts = result[k++]; for (j = 0; j < parts.length; j++) append(out, parts[j]); }'#10 +
     '        else append(out, ["literal", lp[i][1]]);'#10 +

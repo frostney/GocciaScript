@@ -73,4 +73,26 @@ describe.runIf(isIntl && typeof Intl.ListFormat !== "undefined")("Intl.ListForma
       { type: "element", value: "\u{1F600}" },
     ]);
   });
+
+  const isAvailable = (locale) => new Intl.ListFormat(locale).resolvedOptions().locale === locale;
+
+  // Chinese and narrow Japanese lists of units have no separator (#4126)
+  for (const [locale, style] of [["zh", "long"], ["zh", "narrow"], ["ja", "narrow"]]) {
+    test.runIf(isAvailable(locale))(`gives each item a part where ${locale} ${style} puts nothing between them`, () => {
+      const lf = new Intl.ListFormat(locale, { type: "unit", style });
+      expect(lf.formatToParts(["a", "b", "b"])).toEqual([
+        { type: "element", value: "a" },
+        { type: "element", value: "b" },
+        { type: "element", value: "b" },
+      ]);
+    });
+  }
+
+  test.runIf(isAvailable("zh"))("gives an empty item no part where nothing is between the items", () => {
+    const lf = new Intl.ListFormat("zh", { type: "unit" });
+    expect(lf.formatToParts(["a", "", "b"])).toEqual([
+      { type: "element", value: "a" },
+      { type: "element", value: "b" },
+    ]);
+  });
 });
