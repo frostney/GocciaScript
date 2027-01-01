@@ -1233,7 +1233,7 @@ end;
 { runs callback Id for native code: the arguments decoded from State, the callable called, its result encoded
   into State (or the hidden result); a closed callback, or one of a call whose callback already failed, returns
   the zero value }
-procedure RunCallback(Id: Integer; var State: TGocciaFFICallbackMachineState);
+procedure RunCallback(Id: Integer; var State: TGocciaFFICallbackMachineState; MayRun: Boolean);
 var Sig: TGocciaFFICompiledSignature; RP: PGocciaFFIReturnPlan; AP: PGocciaFFIArgumentPlan; Hidden, IP: Pointer;
   Data, Ret: TBytes; Base, I, J, N: Integer; Fn, R: TValue;
 begin
@@ -1249,7 +1249,7 @@ begin
     if RP^.TypeDescriptor.Size > 0 then FillChar(Hidden^, RP^.TypeDescriptor.Size, 0);
     if Sig.ABI in [fabiSysVX64, fabiWin64, fabiI386Win] then State.RetGPR[0] := NativeUInt(Hidden);
   end;
-  if Cbs[Id].Closed or ((CallDepth > 0) and CallFailed[CallDepth - 1]) then Exit;
+  if not MayRun or Cbs[Id].Closed or ((CallDepth > 0) and CallFailed[CallDepth - 1]) then Exit;
   N := Sig.ArgumentCount;
   Base := TempTop;
   try
@@ -1302,12 +1302,12 @@ begin
 end;
 
 { no Pascal exception unwinds through the native frame below }
-procedure RunCallbackGuarded(Id: Integer; var State: TGocciaFFICallbackMachineState);
+procedure RunCallbackGuarded(Id: Integer; var State: TGocciaFFICallbackMachineState; MayRun: Boolean);
 var Kept: TActivation;
 begin
   Kept := ActivationNow;
   try
-    RunCallback(Id, State);
+    RunCallback(Id, State, MayRun);
   except
     on E: Exception do
     begin
@@ -1332,17 +1332,18 @@ type
   end;
 
 { a callback that another engine's call is waiting for, as a native call of its own: its failure is not one of the call
-  that this engine may have under way further up the stack }
-procedure RunCallbackForAnother(Id: Integer; var State: TGocciaFFICallbackMachineState; out Failure: TCbFailure);
+  that this engine may have under way further up the stack. Refusal, unless empty, is why it does not run }
+procedure RunCallbackForAnother(Id: Integer; var State: TGocciaFFICallbackMachineState; const Refusal: UnicodeString;
+  out Failure: TCbFailure);
 var Outer: Integer;
 begin
   Failure := Default(TCbFailure);
   if CallDepth >= Length(CallFailed) then SetLength(CallFailed, CallDepth + 8);
-  CallFailed[CallDepth] := False;
+  CallFailed[CallDepth] := Refusal <> '';
   Inc(CallDepth);
   Outer := CallLib;
   CallLib := -1;
-  RunCallbackGuarded(Id, State);
+  RunCallbackGuarded(Id, State, Refusal = '');
   CallLib := Outer;
   Dec(CallDepth);
   { (an async function that failed answers with its promise, so what the host raised in it is all that tells) }
@@ -1350,7 +1351,8 @@ begin
   if not Failure.Failed then Exit;
   Failure.Raised := TakeHostException(Failure.RaisedAt);
   { (the entry further up the stack has a limit's end or a stop to report itself) }
-  if AbortKind <> 0 then Failure.Text := AbortErrorName + ': ' + AbortErrorMessage
+  if Refusal <> '' then Failure.Text := Refusal
+  else if AbortKind <> 0 then Failure.Text := AbortErrorName + ': ' + AbortErrorMessage
   else if Failure.Raised = nil then
   begin
     GetElemV(CallPending, MkInt(CallDepth), Pending);
@@ -1364,24 +1366,31 @@ end;
 
 { the slots' dispatch hook }
 procedure CallbackDispatch(const AContext: Pointer; var AState: TGocciaFFICallbackMachineState);
-var Engine: TEngineState; Id: Integer; Use: TEngineUse; Failure: TCbFailure;
+var Engine: TEngineState; Id: Integer; Use: TEngineUse; Failure: TCbFailure; Refusal: UnicodeString;
 begin
   { read first: the callback can close itself }
   Engine := PCbTarget(AContext)^.Engine;
   Id := PCbTarget(AContext)^.Id;
   if Engine = nil then
   begin
-    RunCallbackGuarded(Id, AState);
+    RunCallbackGuarded(Id, AState, True);
     Exit;
   end;
-  Engine.BeginUse(Use);
+  Engine.BeginUseAnywhere(Use);
+  Refusal := '';
+  if Use.WithoutEnd then Refusal := StackWithoutEndText;
   if not Use.Nested then
   begin
-    RunCallbackGuarded(Id, AState);
+    if Refusal <> '' then
+    begin
+      ThrowError('Error', Refusal);
+      CallbackFailed;
+    end;
+    RunCallbackGuarded(Id, AState, Refusal = '');
     Engine.EndUse(Use);
     Exit;
   end;
-  RunCallbackForAnother(Id, AState, Failure);
+  RunCallbackForAnother(Id, AState, Refusal, Failure);
   Engine.EndUse(Use);
   { the failure is the caller's now: a host's exception goes on, and a script's error is one of its own }
   if not Failure.Failed then Exit;

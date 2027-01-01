@@ -13,7 +13,7 @@ interface
 
 uses
   {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.InstructionBudget, Goccia.BigIntV, Goccia.Typed,
-  Goccia.TextEncoding;
+  Goccia.NativeStackBounds, Goccia.TextEncoding;
 
 const
   { the frames a thread holds: 200,000 nested calls below the entry's frame (GocciaScript's deepest --max-stack)
@@ -640,6 +640,18 @@ procedure SetMaxFrames(N: Integer);
   them is (0: Goccia.Core's NATIVE_STACK_MARGIN alone); a call or a re-entry below it throws a RangeError. Lasts until
   it is set again or the thread starts another engine, which begins without one }
 procedure SetNativeStackReserve(Bytes: PtrUInt);
+type
+  { everything that ends a recursion before the native stack does, for one stack }
+  TStackLimits = record
+    Guard: TStackGuard;
+    ReentryFloor, ReentryBackstop, CompiledFloor: PtrUInt;
+    CompiledDepth: Integer;
+    HasReentryFloor: Boolean;
+  end;
+{ the engine's limits are Stack's from now on; RestoreStackLimits puts back those that StackLimitsNow gave }
+procedure FollowNativeStack(const Stack: TNativeStack);
+function StackLimitsNow: TStackLimits;
+procedure RestoreStackLimits(const Limits: TStackLimits);
 function FrameAt(I: Integer): PFrame; inline;
 {$IFDEF CPUWASM}
 procedure GrowFrameChunk;
@@ -1137,7 +1149,7 @@ function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsErro
 implementation
 
 uses
-  {$IFDEF LINUX}Syscall, {$ENDIF}Classes, Goccia.NumericText, Goccia.NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
+  {$IFDEF LINUX}Syscall, {$ENDIF}Classes, Goccia.NumericText, Goccia.Coverage, Goccia.Error.Messages,
   Goccia.Error.OffByDefault, Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
   Goccia.LazySetup, Goccia.NumberExponentiation, Goccia.NumberRemainder,
   Goccia.NumberBits, Goccia.ThreadState, Goccia.TimingUtils;
@@ -12315,6 +12327,42 @@ procedure SetNativeStackReserve(Bytes: PtrUInt);
 begin
   StackGuardReserve(Bytes);
   FollowStackGuard;
+end;
+
+procedure FollowNativeStack(const Stack: TNativeStack);
+begin
+  UseNativeStack(Stack);
+  StackGuardFollow;
+  FollowStackGuard;
+end;
+
+function StackLimitsNow: TStackLimits;
+begin
+  Result := Default(TStackLimits);
+  Result.Guard := StackGuardNow;
+  Result.ReentryFloor := ReentryFloor;
+  Result.ReentryBackstop := ReentryBackstop;
+  Result.HasReentryFloor := ReentryFloorSet;
+  {$IFDEF GOCCIA_JIT}
+  Result.CompiledFloor := JitStackFloor;
+  Result.CompiledDepth := JitDepthMax;
+  {$ENDIF}
+end;
+
+procedure RestoreStackLimits(const Limits: TStackLimits);
+begin
+  if not StackGuardRestore(Limits.Guard) then
+  begin
+    FollowStackGuard;
+    Exit;
+  end;
+  ReentryFloor := Limits.ReentryFloor;
+  ReentryBackstop := Limits.ReentryBackstop;
+  ReentryFloorSet := Limits.HasReentryFloor;
+  {$IFDEF GOCCIA_JIT}
+  JitStackFloor := Limits.CompiledFloor;
+  JitDepthMax := Limits.CompiledDepth;
+  {$ENDIF}
 end;
 
 function JitInterpretThread(AOn: Boolean): Boolean;

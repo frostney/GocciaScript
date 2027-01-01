@@ -46,7 +46,8 @@ address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working rul
 -O3 on x86 can test a field through an address it no longer loads (0233 in 3.3.1+21); up to 3.3.1+21, a loop in a
 routine with labels can overwrite a register it still reads (0251 in 3.3.1+22); up to 3.3.1+22, a routine on Windows x64
 can change the upper half of one of `xmm6` to `xmm15`, which its C caller needs (0296 in 3.3.1+23); up to 3.3.1+23,
-setting the machine's time on Linux changes how long a wait or a time limit takes (0347 in 3.3.1+24):
+setting the machine's time on Linux changes how long a wait or a time limit takes (0347 in 3.3.1+24); up to 3.3.1+24,
+refused memory while a script is parsed can end the process with an access violation (0408 in 3.3.1+25):
 
 ```sh
 lwpt build --mode release engine             # build/engine/goccia

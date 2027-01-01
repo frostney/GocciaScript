@@ -1017,10 +1017,11 @@ end;
 
 procedure TGocciaValues.BeginUse(out AUse: TValuesUse; ARunsScript: Boolean);
 begin
-  if (ValuesNow <> Self) or FCleaning then BeginOther(AUse, ARunsScript) else StartUse(AUse, ARunsScript);
+  if (ValuesNow <> Self) or FCleaning or FState.RunsOffItsStack then BeginOther(AUse, ARunsScript)
+  else StartUse(AUse, ARunsScript);
 end;
 
-{ a use that makes its engine current }
+{ a use that makes its engine current, or runs on another stack than the engine's limits are for }
 procedure TGocciaValues.BeginOther(out AUse: TValuesUse; ARunsScript: Boolean);
 var Use: TEngineUse;
 begin
@@ -2195,9 +2196,9 @@ procedure TGocciaValues.RunCleanUps;
 var Row: Integer; CleanUp: TGocciaCleanUp; Data: Pointer; U: TEngineUse;
 begin
   if FCleaning then Exit;
+  { a clean-up may use another engine. What it is for has happened, so it runs on any stack }
+  FState.BeginUseAnywhere(U);
   FCleaning := True;
-  { a clean-up may use another engine }
-  FState.BeginUse(U);
   try
     while FDueFunction <> 0 do
     begin
@@ -2223,9 +2224,9 @@ begin
     ACleanUp(AData);
     Exit;
   end;
+  FState.BeginUseAnywhere(U);
   Was := FCleaning;
   FCleaning := True;
-  FState.BeginUse(U);
   try
     ACleanUp(AData);
   finally
