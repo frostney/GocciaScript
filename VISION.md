@@ -16,7 +16,7 @@
 
 ## Primary: an Engine for Embedding
 
-Applications embed GocciaScript to add scripting. A host can be a FreePascal application (Delphi support is planned for a later release): Lazarus programs, command-line tools, game engines. The `libgoccia` library ([#823](https://github.com/frostney/GocciaScript/issues/823)) opens the engine to hosts in other languages. Its C ABI is not stable yet; together with the Pascal API, it is the surface 1.0 keeps stable. The public API, for Pascal, C and any other binding, is what is exported; the project keeps no separate list of public and internal items.
+Applications embed GocciaScript to add scripting. A host can be a FreePascal application (Delphi support is planned for a later release): Lazarus programs, command-line tools, game engines. The `libgoccia` library opens the engine to hosts in other languages ([guide](docs/libgoccia.md)). Its C ABI is not stable yet; together with the Pascal API, it is the surface 1.0 keeps stable. The public API, for Pascal, C and any other binding, is what is exported; the project keeps no separate list of public and internal items.
 
 - **Single-binary deployment** — GocciaScript compiles into the host application with no external runtime dependencies beyond OS-provided libraries: OpenSSL for HTTPS on Linux, which the Linux host must provide (without it every HTTPS request rejects; macOS and Windows use their system TLS) and, when it is present, ICU for `Intl` and Unicode data
 - **No ambient authority** — An engine's [capability set](docs/permissions.md) is `None` by default, so beyond the files of its own project's static module graph a script reaches the filesystem, network or native FFI only through grants the host gives. The capability set governs the engine's own access; an API the host injects is host code that the engine does not check, so the host authorizes what it injects itself. The command-line hosts expose the same model as `--allow-read`, `--allow-net`, `--allow-ffi` and the other grants
@@ -104,6 +104,7 @@ Testing is where an engine meets ordinary developer work. The built-in runner th
 
 - [Language](docs/language.md) — ECMAScript support, recommended defaults, compatibility flags, and shims
 - [Embedding](docs/embedding.md) — How to embed GocciaScript in a FreePascal application
+- [Embedding with libgoccia](docs/libgoccia.md) — How to embed it in a program in C or a language that calls C
 - [Permissions](docs/permissions.md) — The capability model, grants and sandbox mode
 - [Architecture](docs/architecture.md) — Engine pipeline and main layers
 - [test262](docs/test262.md) — How conformance is measured
