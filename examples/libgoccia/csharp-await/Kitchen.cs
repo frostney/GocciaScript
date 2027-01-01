@@ -152,10 +152,16 @@ public sealed class ScriptThread : IDisposable
 public static class Program
 {
     private const string Recipes = """
-        globalThis.serve = async ({ name, minutes }) => {
-          if (!minutes) throw new RangeError(`nobody knows how to make ${name}`);
+        const kettle = Promise.withResolvers();
+        globalThis.makeTea = async ({ cups }) => {
+          if (!cups) throw new RangeError("how many cups of tea?");
+          await kettle.promise;
+          return `the tea is ready, ${cups} cups`;
+        };
+        globalThis.boilWater = async ({ minutes }) => {
           await new Promise((done) => setTimeout(done, minutes * 10));
-          return `the ${name} is ready`;
+          kettle.resolve();
+          return "the water is hot";
         };
         """;
 
@@ -164,14 +170,13 @@ public static class Program
         if (!Checkout.LibraryFits()) return 1;
         using (var kitchen = new ScriptThread("recipes.js", Recipes))
         {
-            // one engine works on both at the same time
-            var tea = kitchen.Call("serve", """{ "name": "tea", "minutes": 4 }""");
-            var toast = kitchen.Call("serve", """{ "name": "toast", "minutes": 2 }""");
-            Console.WriteLine(await await Task.WhenAny(tea, toast));
+            // the tea waits for the water, so both calls are open in the engine at the same time
+            var tea = kitchen.Call("makeTea", """{ "cups": 2 }""");
+            Console.WriteLine(await kitchen.Call("boilWater", """{ "minutes": 3 }"""));
             Console.WriteLine(await tea);
             try
             {
-                await kitchen.Call("serve", """{ "name": "soup" }""");
+                await kitchen.Call("makeTea", """{ "cups": 0 }""");
             }
             catch (ScriptException thrown)
             {

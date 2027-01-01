@@ -200,14 +200,13 @@ In C#, the code after an `await` can continue on another thread. A Tokio task ca
 ```csharp
 using (var kitchen = new ScriptThread("recipes.js", Recipes))
 {
-    // one engine works on both at the same time
-    var tea = kitchen.Call("serve", """{ "name": "tea", "minutes": 4 }""");
-    var toast = kitchen.Call("serve", """{ "name": "toast", "minutes": 2 }""");
-    Console.WriteLine(await await Task.WhenAny(tea, toast));
+    // the tea waits for the water, so both calls are open in the engine at the same time
+    var tea = kitchen.Call("makeTea", """{ "cups": 2 }""");
+    Console.WriteLine(await kitchen.Call("boilWater", """{ "minutes": 3 }"""));
     Console.WriteLine(await tea);
     try
     {
-        await kitchen.Call("serve", """{ "name": "soup" }""");
+        await kitchen.Call("makeTea", """{ "cups": 0 }""");
     }
     catch (ScriptException thrown)
     {
@@ -279,9 +278,9 @@ dotnet run --project libgoccia/examples/csharp-await
 ```
 
 ```text
-the toast is ready
-the tea is ready
-RangeError: nobody knows how to make soup
+the water is hot
+the tea is ready, 2 cups
+RangeError: how many cups of tea?
 ```
 
 Every call gets one answer: the result, the script's error, or the limit that ended it. A limit drops the work of all calls, so all of them get that answer. A call that is still open when the program disposes of `kitchen` is cancelled.
