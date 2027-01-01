@@ -80,7 +80,7 @@ The CLI tools share a two-level application class hierarchy and a declarative op
 **CLI lifecycle** (`TGocciaCLIApplication.Execute`):
 
 1. `Configure` — register option groups and tool-specific flags
-2. `ParseCommandLine` — parse `ParamStr` via virtual `Apply` dispatch; the trust modes run here and end the command
+2. `ParseCommandLine` — parse the arguments via virtual `Apply` dispatch; the trust modes run here and end the command
 3. `ValidateCommandLine` — the tool's own checks, before the shared capability and limit checks
 4. `Validate` — post-parse semantic checks (e.g., conflicting flags)
 5. `InitializeSingletons` — coverage tracker, profiler
