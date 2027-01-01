@@ -42,8 +42,8 @@ type
   public
     constructor CreateNaming(const AMessage: string;
       const APaths: array of string);
-    { the host paths that the message names }
-    property Paths: TStringArray read FPaths;
+    { the host paths that the message names; none once a caller has shown them }
+    property Paths: TStringArray read FPaths write FPaths;
   end;
 
 { Registers APath (as the option holds it) as an output a config confined to

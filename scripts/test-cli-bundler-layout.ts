@@ -230,6 +230,11 @@ export function verifyBundlerLayout(bundler = BUNDLER, runner = RUNNER): void {
     const hidden = invoke(bundler, ["a.js", "--hide-paths"], undefined, tmp);
     if (hidden.code !== 1 || hidden.output.includes(tmp) || !hidden.output.includes('Refusing to write "taken/x.gbc": '))
       throw new Error(`exit ${hidden.code}\n${hidden.output}`);
+    write(join(tmp, "b.jsx"), jsx);
+    write(join(tmp, "goccia.json"), JSON.stringify({ output: "b.gbc", "source-map": "missing/b.map" }));
+    const map = invoke(bundler, ["b.jsx", "--hide-paths"], undefined, tmp);
+    if (map.code !== 1 || !map.output.includes('Cannot write "missing/b.map": the directory "missing" does not exist'))
+      throw new Error(`exit ${map.code}\n${map.output}`);
   });
   check("output that names no usable destination is a usage error", (tmp) => {
     const first = write(join(tmp, "a.js"));

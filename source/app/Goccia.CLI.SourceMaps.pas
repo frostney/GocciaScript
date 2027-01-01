@@ -5,13 +5,15 @@ unit Goccia.CLI.SourceMaps;
 interface
 
 uses
+  Goccia.CLI.Options,
   Goccia.SourceMap;
 
-{ True when ASourceMap was written to AMapOutputPath; a write error names the
-  map as AShownMapPath (--hide-paths) }
+{ True when ASourceMap was written to AMapOutputPath; a write error shows its
+  paths as AEngineOptions.ShownPathWhen does with AHidePaths }
 function WriteSourceMapIfAvailable(const ASourceMap: TGocciaSourceMap;
-  const AMapOutputPath, AGeneratedFileName, ASourceName,
-  AShownMapPath: string): Boolean;
+  const AMapOutputPath, AGeneratedFileName, ASourceName: string;
+  const AEngineOptions: TGocciaEngineOptions;
+  const AHidePaths: Boolean): Boolean;
 
 implementation
 
@@ -19,8 +21,9 @@ uses
   SysUtils;
 
 function WriteSourceMapIfAvailable(const ASourceMap: TGocciaSourceMap;
-  const AMapOutputPath, AGeneratedFileName, ASourceName,
-  AShownMapPath: string): Boolean;
+  const AMapOutputPath, AGeneratedFileName, ASourceName: string;
+  const AEngineOptions: TGocciaEngineOptions;
+  const AHidePaths: Boolean): Boolean;
 begin
   Result := Assigned(ASourceMap);
   if not Result then
@@ -33,8 +36,7 @@ begin
   except
     on E: Exception do
     begin
-      E.Message := StringReplace(E.Message, AMapOutputPath, AShownMapPath,
-        [rfReplaceAll]);
+      AEngineOptions.ShowOutputErrorWhen(E, AMapOutputPath, AHidePaths);
       raise;
     end;
   end;

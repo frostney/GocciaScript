@@ -1022,8 +1022,7 @@ begin
     MapPath := FSourceMap.ValueOr('');
     if MapPath = '' then
       MapPath := AFileName + EXT_MAP;
-    if WriteSourceMapIfAvailable(Transformed.SourceMap, MapPath, AFileName, AFileName,
-      EngineOptions.ShownPathWhen(MapPath, AHidePaths)) and not IsJsonOutput then
+    if WriteSourceMapIfAvailable(Transformed.SourceMap, MapPath, AFileName, AFileName, EngineOptions, AHidePaths) and not IsJsonOutput then
       WriteLn(Format('  Source map written to %s', [EngineOptions.ShownPathWhen(MapPath, AHidePaths)]));
   finally
     Transformed.SourceMap.Free;

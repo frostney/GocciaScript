@@ -5,6 +5,8 @@ unit Goccia.CLI.Options;
 interface
 
 uses
+  SysUtils,
+
   CLI.Options,
 
   Goccia.Capabilities,
@@ -12,6 +14,7 @@ uses
   Goccia.CLI.ConfigFile,
   Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
+  Goccia.HostOutputFiles,
   Goccia.SourcePipeline;
 
 type
@@ -140,6 +143,11 @@ type
     function ShownPath(const APath: string): string;
     { APath hidden under DiagnosticPathRoot when AHide, as it is otherwise }
     function ShownPathWhen(const APath: string; const AHide: Boolean): string;
+    { Shows each path that AError's message names as ShownPathWhen does. Only
+      the first call for an error counts, so a file's own setting stands. }
+    procedure ShowRefusedOutputWhen(const AError: EHostOutputRefused; const AHide: Boolean);
+    { The same for any error from writing AOutputPath }
+    procedure ShowOutputErrorWhen(const AError: Exception; const AOutputPath: string; const AHide: Boolean);
     property WarningUnsupportedFeatures: TFlagOption read FWarningUnsupportedFeatures;
     property StrictTypes: TFlagOption read FStrictTypes;
     property ExperimentalAST: TFlagOption read FExperimentalAST;
@@ -296,7 +304,6 @@ implementation
 
 uses
   Classes,
-  SysUtils,
 
   Goccia.DiagnosticPaths,
   Goccia.FileUtils,
@@ -918,6 +925,24 @@ begin
     Result := HiddenDiagnosticPath(APath, FDiagnosticPathRoot)
   else
     Result := APath;
+end;
+
+procedure TGocciaEngineOptions.ShowRefusedOutputWhen(const AError: EHostOutputRefused; const AHide: Boolean);
+var
+  Path: string;
+begin
+  for Path in AError.Paths do
+    AError.Message := MessageNamingFileAs(AError.Message, Path, ShownPathWhen(Path, AHide));
+  AError.Paths := nil;
+end;
+
+procedure TGocciaEngineOptions.ShowOutputErrorWhen(const AError: Exception; const AOutputPath: string;
+  const AHide: Boolean);
+begin
+  if AError is EHostOutputRefused then
+    ShowRefusedOutputWhen(EHostOutputRefused(AError), AHide)
+  else
+    AError.Message := MessageNamingFileAs(AError.Message, AOutputPath, ShownPathWhen(AOutputPath, AHide));
 end;
 
 destructor TGocciaEngineOptions.Destroy;

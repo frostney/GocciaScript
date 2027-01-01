@@ -31,7 +31,6 @@ uses
   Goccia.CLI.Permissions,
   Goccia.CLI.SourceMaps,
   Goccia.CLI.Stdin,
-  Goccia.DiagnosticPaths,
   Goccia.FileExtensions,
   Goccia.JSX.Transformer,
   Goccia.ScriptLoader.Input,
@@ -230,7 +229,7 @@ begin
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
     WriteSourceMapIfAvailable(Transformed.SourceMap, AOutput.MapOutputPath,
-      AOutput.OutputPath, SourceName, EngineOptions.ShownPathWhen(AOutput.MapOutputPath, AHidePaths));
+      AOutput.OutputPath, SourceName, EngineOptions, AHidePaths);
   finally
     Transformed.SourceMap.Free;
     Transformed.OriginMap.Free;
@@ -242,7 +241,7 @@ procedure TBundlerApp.EmitBytecode(const ASource: TStringList; const AOutput: TB
 var
   Engine: TGocciaEngine;
   FileConfig: TConfigEntryArray;
-  FileConfigPath, Path: string;
+  FileConfigPath: string;
   NoUnsafe: TGocciaUnsafeRequests;
   Bytes: TBytes;
   R: TGocciaRunResult;
@@ -295,12 +294,7 @@ begin
   except
     on E: Exception do
     begin
-      if E is EFCreateError then
-        E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath,
-          EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide))
-      else if E is EHostOutputRefused then
-        for Path in EHostOutputRefused(E).Paths do
-          E.Message := MessageNamingFileAs(E.Message, Path, EngineOptions.ShownPathWhen(Path, Hide));
+      EngineOptions.ShowOutputErrorWhen(E, AOutput.OutputPath, Hide);
       raise;
     end;
   end;

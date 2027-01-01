@@ -2022,6 +2022,18 @@ console.log("Output paths set in a config stay inside the config's directory..."
     expectExit(missingDirectory, 1, "config output under a missing directory");
     expectIncludes(missingDirectory.combined, `the directory "${join(realpathSync(project), "missing")}" does not exist`, "config output under a missing directory");
     expectExcludes(missingDirectory.combined, "symbolic link", "config output under a missing directory");
+    // --hide-paths holds for every output a config names.
+    writeFileSync(join(project, "view.jsx"), "const h = <a>1</a>;\n");
+    for (const [key, name, args] of [
+      ["coverage-output", "cov.lcov", ["main.js", "--coverage-format=lcov"]],
+      ["log", "run.log", ["main.js"]],
+      ["source-map", "view.map", ["view.jsx"]],
+    ] as const) {
+      writeFileSync(join(project, "goccia.json"), JSON.stringify({ [key]: `missing/${name}` }));
+      const hidden = run(RUNNER, [...args, "--hide-paths"], { cwd: project });
+      expectExit(hidden, 1, `config "${key}" with --hide-paths`);
+      expectIncludes(hidden.combined, `Cannot write "missing/${name}": the directory "missing" does not exist`, `config "${key}" with --hide-paths`);
+    }
 
     // A link at the name, or a linked directory on the way, cannot carry the
     // write out.

@@ -509,7 +509,7 @@ It covers every line a run prints that names a host file:
 
 - stack traces (the `stack` a script reads and the frames printed from it), the uncaught error's `-->` location and its `Resolved to:` line, parse warnings, and parse and link errors, for the entry and for imported modules;
 - error messages and warnings that name a host file (`Cannot find module '<path>'`, a data module's parse error, a snapshot file the test runner cannot write), an absolute import specifier in a `PermissionDenied` or `Module not found` message, and a permission error's `Suggestion:` line, which names the path a grant would cover (`--allow-read=<external>/ext`, `--allow-read=src`);
-- the lines that name an input or an output: GocciaRunner's `Running script` line, the test runner's `[n/m]` progress lines, the bundler's `Compiling:` and `Compiled to` lines, the `Source map written to` line, `Path not found`, and the error for an input that cannot be read;
+- the lines that name an input or an output: GocciaRunner's `Running script` line, the test runner's `[n/m]` progress lines, the bundler's `Compiling:` and `Compiled to` lines, the `Source map written to` line, `Path not found`, and the errors for an input that cannot be read and for an output named in a config that cannot be written;
 - the JSON reports' file names (`--output=json`'s `error.fileName` and `files[].fileName`, the test runner's per-file `fileName` and the file named in its `failedTests`, and the file the benchmark runner's reports name in every format).
 
 The code frame is still read from the real file. A name that is not a host file, such as `<stdin>` or a virtual module's address, is shown as it is.
