@@ -253,6 +253,7 @@ When in doubt: preserve pipeline separation; consolidate **policy and mechanical
 - [Bytecode VM](bytecode-vm.md) — Compiler, instructions, register VM
 - [Core patterns](core-patterns.md) — Recurring implementation patterns
 - [Engine](engine/README.md) and [Engine design](engine/design.md) — The engine's status, build, hosts and design
+- [Limits inside built-ins](engine/limits-in-built-ins.md) — How native code that runs for long keeps to a run's limits
 - [GocciaScript Context](../CONTEXT.md) — Canonical project terminology
 - [Build System](build-system.md)
 - [Architecture Decision Records](adr/)
