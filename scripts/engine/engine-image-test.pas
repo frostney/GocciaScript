@@ -64,6 +64,21 @@ begin
   EngineDone;
 end;
 
+var
+  { a number that reads as an address in the first arena by chance: no build's memory hangs on it }
+  Chance: PtrUInt;
+
+function BuildChance(Data: Pointer; var Err: UnicodeString): Boolean;
+var P: Pointer;
+begin
+  EngineInit;
+  P := GetMem(64);
+  { the warm-up is call 1, outside every arena }
+  if InterLockedIncrement(PLongInt(Data)^) = 2 then Chance := PtrUInt(P);
+  FreeMem(P);
+  Result := True;
+end;
+
 { a build that fails after the warm-up (the first build of a capture), with a reason made as it fails }
 function BuildFailing(Data: Pointer; var Err: UnicodeString): Boolean;
 var N: LongInt;
@@ -852,6 +867,13 @@ begin
       Image.Free;
     end;
     Leaked := nil;
+    Calls := 0;
+    Image := TEngineImage.Create(@BuildChance, @TeardownBare, @Calls);
+    try
+      if not Image.Available then Fail('a number that reads as an address refused an image: ' + Image.Reason);
+    finally
+      Image.Free;
+    end;
   end;
   {$ENDIF}
   { a capture whose build fails is refused with the build's reason, and gives its arena back }
