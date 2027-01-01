@@ -7668,8 +7668,8 @@ await section("Runner: under --virtual-timers a failed hook's timers move no clo
       'console.log(log.join(" "), passed, suiteErrors, Date.now());',
     ];
 
-    // With no teardown the failed hook's timers go at once: none fires, none moves the clock, and the timers of the
-    // hook before it and of the next suite fire in the order they are due.
+    // With no teardown the failed hook's timers go at once: none fires, and none moves the clock. The timer of the hook
+    // before it runs as its suite ends (ADR 0433), and the next suite's then fire in the order they are due.
     expectOutput("a failed hook without a teardown", "drop.mjs", [
       ...start,
       'describe("fails", () => {',
@@ -7693,7 +7693,7 @@ await section("Runner: under --virtual-timers a failed hook's timers move no clo
       "  });",
       "});",
       ...end,
-    ], "first@15 kept@30 second@30 third@30 next@110 1 1 1110");
+    ], "kept@30 first@35 second@50 third@50 next@130 1 1 1130");
 
     // A teardown that waits for an earlier hook's timer finds the time that timer took.
     expectOutput("a teardown that waits after a failed hook", "teardown.mjs", [
