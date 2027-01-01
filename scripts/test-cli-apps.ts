@@ -8960,6 +8960,17 @@ await section("Coverage: Istanbul's ignore comments...", async () => {
       branches: [],
     });
 
+    console.log("Loader: coverage finds a function's name after any white space or line end...");
+    expectShape("The functions' names", await report("names.js", [
+      "(function\u00a0a() {})();",
+      "(function // the name is on the next line\u2028b() {})();",
+      "(function <!-- so is this one\u2029c() {})();",
+    ], "--compat-annex-b"), {
+      statements: ["1:0-1:20 x1", "2:0-3:10 x1", "4:0-5:10 x1"],
+      functions: ["a 1:10-1:11 x1", "b 3:0-3:1 x1", "c 5:0-5:1 x1"],
+      branches: [],
+    });
+
     console.log("Loader: coverage of a JSX file reads its ignore comments...");
     expectShape("The ignore comments of a JSX file", await report("hints.jsx", [
       "const createElement = (...parts) => parts, on = 1;",

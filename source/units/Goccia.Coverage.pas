@@ -289,6 +289,8 @@ uses
   SysUtils,
 
   Goccia.FileUtils,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
   Goccia.ThreadState;
 
 
@@ -415,7 +417,8 @@ end;
 function IsIdentifierChar(const AChar: Char): Boolean;
 begin
   Result := ((AChar >= '0') and (AChar <= '9')) or ((AChar >= 'A') and (AChar <= 'Z')) or
-    ((AChar >= 'a') and (AChar <= 'z')) or (AChar = '_') or (AChar = '$') or (Ord(AChar) >= $80);
+    ((AChar >= 'a') and (AChar <= 'z')) or (AChar = '_') or (AChar = '$') or
+    ((Ord(AChar) >= $80) and not IsECMAScriptWhitespaceCodePoint(Ord(AChar)));
 end;
 
 { the offset (0-based) after the whitespace and comments that start at AOffset, which is before or after a word of a
@@ -426,7 +429,7 @@ var
 
   procedure SkipLine;
   begin
-    while (Result < Length_) and not ((ASource[Result + 1] = #10) or (ASource[Result + 1] = #13)) do Inc(Result);
+    while (Result < Length_) and not IsSourceLineTerminator(ASource[Result + 1]) do Inc(Result);
   end;
 
 begin
@@ -435,7 +438,6 @@ begin
   while Result < Length_ do
   begin
     case ASource[Result + 1] of
-      ' ', #9, #10, #13: Inc(Result);
       '<', '-': SkipLine;
       '/':
         if (Result + 1 < Length_) and (ASource[Result + 2] = '/') then
@@ -449,7 +451,8 @@ begin
         end
         else Exit;
     else
-      Exit;
+      if not IsECMAScriptWhitespaceCodePoint(Ord(ASource[Result + 1])) then Exit;
+      Inc(Result);
     end;
   end;
 end;
