@@ -4116,20 +4116,23 @@ type
   PStretch = ^TStretch;
 
 procedure FindStretch(S: PStretch; Number: PtrUInt);
-var I, Count: Integer; From: PtrUInt;
+var I, Count: Integer; First: PtrUInt;
 begin
   S^.Number := Number;
   S^.Pages[0] := nil;
   S^.Pages[1] := nil;
   Count := 0;
-  From := Number shl STRETCH_BITS;
   for I := 0 to PageCount - 1 do
-    if (PtrUInt(Pages[I]^.Base) < From + PAGE_SIZE) and (PtrUInt(Pages[I]^.Base) + PAGE_SIZE > From) then
+  begin
+    First := PtrUInt(Pages[I]^.Base);
+    { the stretch the page starts in, or the one it ends in }
+    if (First shr STRETCH_BITS = Number) or ((First + PAGE_SIZE - 1) shr STRETCH_BITS = Number) then
     begin
       S^.Pages[Count] := Pages[I];
       Inc(Count);
       if Count = 2 then Exit;
     end;
+  end;
 end;
 
 function InPage(P: PPage; B: PByte): Boolean; inline;
