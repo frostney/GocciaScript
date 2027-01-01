@@ -128,7 +128,10 @@ uses
 
 const
   SLOT_SHIFT = 35;                      { arenas 32 GiB apart: an address's bits below 35 are the same in every one }
-  REGION_BASE = PtrUInt(1) shl 44;
+  { the upper half of an arena's address has several bits set, far apart: a round one is what two small numbers beside
+    each other read as, such as two masks of the RTL heap's free blocks, and a global that changes to one refuses the
+    image (GlobalPointingInto) }
+  REGION_BASE = PtrUInt($1D68) shl 32;
   ARENA_BYTES = PtrUInt(256) shl 20;    { what one arena maps (address space only, until touched) }
   MAX_SLOTS = 256;
   HDR = 16;                             { a block's header: its size, then whether it is live }
@@ -657,7 +660,8 @@ type
   TGlobalScan = record
     Before: PGlobalCopy;
     Lo, Hi: PtrUInt;
-    Found: TArray<PtrUInt>;
+    Hits: Integer;
+    First: PtrUInt;
   end;
   PGlobalScan = ^TGlobalScan;
 
@@ -685,8 +689,8 @@ begin
         W := Seg^.Base[J];
         if (W <> Seg^.Copy[J]) and (W >= Scan^.Lo) and (W < Scan^.Hi) then
         begin
-          SetLength(Scan^.Found, Length(Scan^.Found) + 1);
-          Scan^.Found[High(Scan^.Found)] := PtrUInt(@Seg^.Base[J]);
+          if Scan^.Hits = 0 then Scan^.First := PtrUInt(@Seg^.Base[J]);
+          Inc(Scan^.Hits);
         end;
       end;
       Break;
@@ -695,34 +699,21 @@ begin
   Result := 0;
 end;
 
-{ the globals the builds changed to an address in [Lo, Hi). Only a changed word counts: the program's constant tables
-  hold words that read as arena addresses by chance (two 32-bit code points near U+1000 make one), and a build that
-  wrote no global left none pointing at its memory. The copy's addresses are read again only for the modules still
-  loaded (ScanModule) }
-function GlobalsPointingInto(const Before: TGlobalCopy; Lo, Hi: PtrUInt): TArray<PtrUInt>;
+{ the first global the builds changed to an address in [Lo, Hi), 0 for none. Only a changed word counts: the
+  program's constant tables hold words that read as arena addresses by chance (two 32-bit code points near U+1D68
+  make one), and a build that wrote no global left none pointing at its memory. The copy's addresses are read again
+  only for the modules still loaded (ScanModule) }
+function GlobalPointingInto(const Before: TGlobalCopy; Lo, Hi: PtrUInt; out Hits: Integer): PtrUInt;
 var Scan: TGlobalScan;
 begin
   Scan.Before := @Before;
   Scan.Lo := Lo;
   Scan.Hi := Hi;
-  Scan.Found := nil;
+  Scan.Hits := 0;
+  Scan.First := 0;
   dl_iterate_phdr(@ScanModule, @Scan);
-  Result := Scan.Found;
-end;
-
-{ the words of A that B has too }
-function InBoth(const A, B: TArray<PtrUInt>): TArray<PtrUInt>;
-var I, J: Integer;
-begin
-  Result := nil;
-  for I := 0 to High(A) do
-    for J := 0 to High(B) do
-      if A[I] = B[J] then
-      begin
-        SetLength(Result, Length(Result) + 1);
-        Result[High(Result)] := A[I];
-        Break;
-      end;
+  Hits := Scan.Hits;
+  Result := Scan.First;
 end;
 {$ENDIF}
 
@@ -923,9 +914,9 @@ var
   Len, J, X, C: PtrInt;
   Msg: UnicodeString;
   Started: Int64;
+  Hits: Integer;
   {$IFDEF LINUX}
   Globals: TGlobalCopy;
-  Leaks: TArray<PtrUInt>;
   {$ENDIF}
   procedure Refuse(const Why: UnicodeString);
   begin
@@ -984,7 +975,6 @@ begin
     end;
     {$IFDEF LINUX}
     Globals := CopyGlobals;
-    Leaks := nil;
     {$ENDIF}
     for K := 0 to 2 do
     begin
@@ -1008,14 +998,6 @@ begin
         Refuse(T[K].Err);
         Break;
       end;
-      {$IFDEF LINUX}
-      { a global that holds a build's memory points into each build's arena once that build is made. One that does so
-        for a single arena holds a number that reads as an address by chance, as the RTL heap's map of its free blocks
-        can. Memory that a single build keeps is refused below: its blocks differ from the others' }
-      W0 := PtrUInt(SlotBase(T[K].Slot));
-      if K = 0 then Leaks := GlobalsPointingInto(Globals, W0, W0 + Slots[T[K].Slot].Top)
-      else if Leaks <> nil then Leaks := InBoth(Leaks, GlobalsPointingInto(Globals, W0, W0 + Slots[T[K].Slot].Top));
-      {$ENDIF}
       if T[K].Overflow > 0 then Refuse('engine image: the engine''s set-up outgrew its arena');
       if T[K].ForeignFrees > 0 then
         Refuse(UnicodeString(Format('engine image: the engine''s set-up freed %d blocks it did not allocate (state '
@@ -1044,9 +1026,17 @@ begin
         Refuse('engine image: the builds left their nurseries differently');
     end;
     {$IFDEF LINUX}
-    if Leaks <> nil then
-      Refuse(UnicodeString(Format('engine image: %d word(s) of the program''s globals were set to point into the engine''s '
-        + 'memory (the first at $%s)', [Length(Leaks), HexStr(Leaks[0], 16)])));
+    if FReason = '' then
+      for K := 0 to 2 do
+      begin
+        W0 := GlobalPointingInto(Globals, PtrUInt(B0[K]), PtrUInt(B0[K]) + FUsed, Hits);
+        if W0 <> 0 then
+        begin
+          Refuse(UnicodeString(Format('engine image: %d word(s) of the program''s globals were set to point into the engine''s '
+            + 'memory (the first at $%s)', [Hits, HexStr(W0, 16)])));
+          Break;
+        end;
+      end;
     {$ENDIF}
     if FReason = '' then
     begin

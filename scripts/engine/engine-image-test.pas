@@ -64,26 +64,12 @@ begin
   EngineDone;
 end;
 
-var
-  { a number that reads as an address in the first arena by chance: no build's memory hangs on it }
-  Chance: PtrUInt;
-
-function BuildChance(Data: Pointer; var Err: UnicodeString): Boolean;
-var P: Pointer;
+{ a build whose first capture alone leaves a global pointing at memory every build has }
+function BuildAlias(Data: Pointer; var Err: UnicodeString): Boolean;
 begin
   EngineInit;
-  P := GetMem(64);
   { the warm-up is call 1, outside every arena }
-  if InterLockedIncrement(PLongInt(Data)^) = 2 then Chance := PtrUInt(P);
-  FreeMem(P);
-  Result := True;
-end;
-
-{ a build whose first capture alone leaves a global pointing at its memory }
-function BuildLeakyOnce(Data: Pointer; var Err: UnicodeString): Boolean;
-begin
-  EngineInit;
-  if InterLockedIncrement(PLongInt(Data)^) = 2 then Leaked := GetMem(64);
+  if InterLockedIncrement(PLongInt(Data)^) = 2 then Leaked := NurseryStart;
   Result := True;
 end;
 
@@ -876,20 +862,14 @@ begin
     end;
     Leaked := nil;
     Calls := 0;
-    Image := TEngineImage.Create(@BuildLeakyOnce, @TeardownBare, @Calls);
+    Image := TEngineImage.Create(@BuildAlias, @TeardownBare, @Calls);
     try
-      if Image.Available then Fail('an image was taken whose first build alone left a global pointing at its memory');
+      if Image.Available then Fail('an image was taken whose first build alone left a global pointing at its memory')
+      else if Pos('globals', Image.Reason) = 0 then Fail('alias image refused for another reason: ' + Image.Reason);
     finally
       Image.Free;
     end;
     Leaked := nil;
-    Calls := 0;
-    Image := TEngineImage.Create(@BuildChance, @TeardownBare, @Calls);
-    try
-      if not Image.Available then Fail('a number that reads as an address refused an image: ' + Image.Reason);
-    finally
-      Image.Free;
-    end;
   end;
   {$ENDIF}
   { a capture whose build fails is refused with the build's reason, and gives its arena back }
