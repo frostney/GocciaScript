@@ -3053,7 +3053,7 @@ end;
 function DoubleToDecimal(const AValue: Double): string;
 begin
   // ToString drops the sign of negative zero
-  if (AValue = 0) and (DoubleToBits(AValue) <> 0) then
+  if IsNegativeZero(AValue) then
     Exit('-0');
   Result := NumberToString(AValue);
 end;
