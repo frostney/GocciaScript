@@ -2863,7 +2863,9 @@ begin
   end
   else
   begin
-    P := Candidate(P);
+    I := P;
+    P := Candidate(I);
+    Dec(FPollLeft, (P - I) shr SCAN_STEP_SHIFT);
     if P <= Len then Result := Run(0, @FSlots[0], P, 0, nil, False, True);
   end;
   if FErr <> 0 then Result := False;

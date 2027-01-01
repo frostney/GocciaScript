@@ -4,8 +4,8 @@ features: [RegExp, Goccia]
 ---*/
 
 // A lazy loop such as [^;]*? tries what follows it before each character. Where the next character is none that can
-// follow, the matcher goes past it without trying, several code units at a time and, in a long text, in parts of about
-// 21,800 code units.
+// follow, the matcher goes past it without trying, several code units at a time and, in a long text, in parts of at
+// most 65,536 code units.
 
 const LENGTHS = Array.from({ length: 26 }, (_, i) => i);
 const text = (length, fill = "x") => fill.repeat(length);
@@ -78,7 +78,7 @@ test("a unicode loop passes whole characters", () => {
 });
 
 test("a loop over a long text ends where it has to", () => {
-  for (const length of [21843, 21844, 21845, 21846, 43690, 100000]) {
+  for (const length of [65520, 65533, 65534, 65535, 65536, 65537, 65538, 131072, 200000]) {
     const body = text(length);
     expect(/a[^;]*?b/.exec("a" + body + "bb")[0].length).toBe(length + 2);
     expect(/a(.*?)from/.exec("a" + body + "fromfrom")[1].length).toBe(length);
