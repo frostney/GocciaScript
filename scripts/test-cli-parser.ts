@@ -1106,7 +1106,6 @@ console.log("A skipped statement is read as the parser reads it...");
     const errors = [
       ["super.x outside a method", "() => super.x"],
       ["a cover initialized name", "[{ y = 1 }]"],
-      ["new import()", 'new import("x")'],
       ["a second constructor", "class { constructor() {} constructor() {} }"],
       ["arguments in a class field", "class { x = arguments; }"],
       ["a reserved word as a name", "() => { yield; }"],
@@ -9520,6 +9519,30 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       line: 1,
       column: 18,
     },
+    // A '<<' in a computed key's type arguments, and an operator in the key or
+    // after it whose '>' ends a list: the error names the token that cannot be
+    // read, not an index in the parser's tokens (#3828).
+    {
+      desc: "an object type that ends after a '<<' in a computed key's type arguments",
+      source: "(a:{[C<{[1]:A<<}]<>=})=>1;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "a '<<' in the type arguments of a typeof that a '>>=' ends in a computed key",
+      source: "type T={[C<typeof f<any<<C>>=]:1};\n",
+      message: 'Unexpected ">>=" in expression',
+      line: 1,
+      column: 27,
+    },
+    {
+      desc: "an empty type parameter list after a computed key that holds a '<<'",
+      source: "x as {[C<A.B<C<<1>>`x`]<>=};\n",
+      message: "A type parameter list cannot be empty",
+      line: 1,
+      column: 25,
+    },
   ] as const;
 
   const tmp = mkdtemp("goccia-expr-in-type-syntax-");
@@ -16786,6 +16809,16 @@ console.log('A "/" after an unparenthesized new expression divides...');
       column: 8,
     },
   );
+  refused(
+    "optional chaining after a non-null assertion in an unparenthesized new expression",
+    `${header}const box = { Ten };\nnew box!?.Ten();\n`,
+    [],
+    {
+      message: "Optional chaining is not allowed in an unparenthesized new expression",
+      line: 3,
+      column: 9,
+    },
+  );
 }
 
 // -- An arrow function after await needs parentheses ----------------------------
@@ -16842,6 +16875,55 @@ console.log("An arrow function after await needs parentheses...");
     ["--source-type=script"]);
   if (script.exitCode !== 0 || normalizeLineEndings(script.json.output) !== "true true\n")
     throw new Error(`await < 3 in a script should compare, got ${JSON.stringify(script.json)}`);
+}
+
+// -- An arrow function after new needs parentheses ------------------------------
+
+console.log("An arrow function after new needs parentheses...");
+{
+  // ES2026 §13.3: `new` takes a MemberExpression or a NewExpression, and an
+  // arrow function is neither. V8 and TypeScript refuse each of these too.
+  const message = "An arrow function or yield expression must be parenthesized to be an operand";
+  for (const [desc, operand] of [
+    ["an arrow function", "(x) => 5"],
+    ["an arrow function without parameters", "() => {}"],
+    ["an arrow function before a call's parentheses", "(x) => {}()"],
+    ["an arrow function before a member", "() => {}.name"],
+    ["an async arrow function", "async () => {}"],
+    ["an async arrow function with a bare parameter", "async x => {}"],
+    ["a generic arrow function", "<T,>(x: T): T => x"],
+    ["a generic async arrow function", "async <T,>(x: T) => x"],
+  ] as const) {
+    refused(`${desc} after new`, `const h = () => new ${operand};\n`, [], { message, line: 1, column: 21 });
+    refused(`${desc} after new new`, `new new ${operand};\n`, [], { message, line: 1, column: 9 });
+  }
+  // `new x` is a whole expression here, so the "=>" after it does not fit.
+  refused("an arrow function with a bare parameter after new", "const a = new x => 5;\n", [],
+    { message: 'Expected ";" after variable declaration', line: 1, column: 17 });
+  const valid = runLoaderJson(`try { new ((x) => 5); } catch (e) { console.log(e.name); }
+const async = class { constructor(x) { this.x = x; } };
+console.log(new async((x) => 5).x(), new ((() => async)())(2).x);
+`, []);
+  if (valid.exitCode !== 0 || normalizeLineEndings(valid.json.output) !== "TypeError\n5 2\n")
+    throw new Error(`a parenthesized arrow function after new should parse, got ${JSON.stringify(valid.json)}`);
+}
+
+// -- Strict code names no function expression let ---------------------------------
+
+console.log("Strict code names no function expression let...");
+{
+  // ES2026 §13.1.1. Non-strict code may: tests/language/non-strict-mode/let-parameter-names.js.
+  for (const head of ["function", "function*", "async function", "async function*"]) {
+    const column = 13 + head.length;
+    const strictHead = { message: 'Expected "(" before function parameters', line: 1, column };
+    const source = `const f = (${head} let() {});\n`;
+    refused(`${head} let in strict code`, source, ["--compat-function"], strictHead);
+    refused(`${head} let in a module`, source,
+      ["--compat-function", "--compat-non-strict-mode", "--source-type=module"], strictHead);
+    refused(`${head} let whose body makes it strict`, `const f = (${head} let() { "use strict"; });\n`,
+      ["--compat-function", "--compat-non-strict-mode", "--source-type=script"],
+      { message: "Unexpected strict mode reserved word 'let' as a function name", line: 1, column });
+  }
 }
 
 // -- Compiler early SyntaxErrors carry source positions -------------------------
@@ -17313,6 +17395,13 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     {
       desc: "new with import().member()",
       source: "const a = 1;\nnew import('./a.js').foo();\n",
+      messageIncludes: "Cannot use new with import",
+      line: 2,
+      column: 5,
+    },
+    {
+      desc: "new with import() as a template's tag",
+      source: "const a = 1;\nnew import('./a.js')`t`;\n",
       messageIncludes: "Cannot use new with import",
       line: 2,
       column: 5,

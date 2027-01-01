@@ -2969,7 +2969,7 @@ static goccia_status keep(goccia_engine engine, struct kept *kept, const char *t
       return GOCCIA_OK;
     }
     /* what fits after it is no answer to the refusal: a value in its error, one that the script never sees, and a
-       smaller charge. How much room is left differs from system to system */
+       smaller charge (keep_until_the_limit leaves room for them, since a refused value counts as a refusal) */
     lib.goccia_error_value(*error, &thrown);
     if (lib.goccia_new_bytes(engine, (const uint8_t *)text, 100, &note, NULL) == GOCCIA_OK) {
       if (lib.goccia_set(engine, thrown, SIZED("note"), note, NULL) == GOCCIA_OK) kept->notes++;
@@ -3111,6 +3111,7 @@ static void keep_until_the_limit(const char *source, const char *call, void (*se
   sprintf(once, "%s(line)", call);
   set(engine, &kept);
   WORKS(goccia_held_count, engine, &held);
+  expect(engine, GOCCIA_OK, "globalThis.room = 'x'.repeat(20000); 1", "1");
   expect(engine, GOCCIA_OK, source, "RangeError true 100");
   if (kept.refused != GOCCIA_THROWN) fail("the refused charge returned %d", kept.refused);
   if (kept.bytes < 8 << 20 || kept.bytes > 16 << 20)
@@ -3121,6 +3122,11 @@ static void keep_until_the_limit(const char *source, const char *call, void (*se
   outcome = run(engine, once, strlen(once));
   if (outcome.status != GOCCIA_THROWN) fail("the refusal that nothing caught gave %d", outcome.status);
   free(outcome.text);
+  /* the lines leave from no room to a whole line's, which depends on what else the heap holds. Small charges take it,
+     and the script gives 20 KB back: too little for a line, enough for the values that `keep` makes at each refusal */
+  for (i = 0; lib.goccia_charge_host_memory(engine, 1000, NULL) == GOCCIA_OK; i++)
+    if (i == 200) fail("small charges fit after a line's was refused");
+  expect(engine, GOCCIA_OK, "room = undefined; 1", "1");
   /* each counts once: the eighth in a row ends the script */
   sprintf(again, "count = 0; while (count < 7) try { %s } catch { count++ } count", once);
   expect(engine, GOCCIA_OK, again, "7");
