@@ -5,6 +5,8 @@ features: [Intl]
 
 const isIntl = typeof Intl !== "undefined";
 const hasFullICU = isIntl && new Intl.NumberFormat("en-US").format(NaN) === "NaN";
+// without ICU a number has no locale's format
+const hasLocaleFormats = isIntl && new Intl.NumberFormat("en-US").format(1234) === "1,234";
 
 describe.runIf(isIntl)("Intl.NumberFormat.prototype.format", () => {
   test("format is an accessor property on the prototype", () => {
@@ -339,7 +341,7 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.format", () => {
     ["et", "(1234,50\u00A0$)"],
   ]) {
     const isAvailable = new Intl.NumberFormat(locale).resolvedOptions().locale === locale;
-    test.runIf(hasFullICU && isAvailable)(`currencySign accounting follows the locale: ${locale} gives ${text}`, () => {
+    test.runIf(hasLocaleFormats && isAvailable)(`currencySign accounting follows the locale: ${locale} gives ${text}`, () => {
       const nf = new Intl.NumberFormat(locale, { style: "currency", currency: "USD", currencySign: "accounting" });
       expect(nf.format(-1234.5)).toBe(text);
     });
@@ -352,10 +354,15 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.format", () => {
     ["negative", ["($987.00)", "$0.00", "$0.00", "$987.00"]],
     ["never", ["$987.00", "$0.00", "$0.00", "$987.00"]],
   ]) {
-    test.runIf(hasFullICU)(`currencySign accounting works with signDisplay ${signDisplay}`, () => {
+    test.runIf(hasLocaleFormats)(`currencySign accounting works with signDisplay ${signDisplay}`, () => {
       const options = { style: "currency", currency: "USD", currencySign: "accounting", signDisplay };
       const nf = new Intl.NumberFormat("en-US", options);
       expect([-987, -0.0001, 0, 987].map((value) => nf.format(value))).toEqual(texts);
     });
   }
+
+  test.runIf(!hasLocaleFormats)("currencySign accounting without ICU gives a plain number", () => {
+    const nf = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", currencySign: "accounting" });
+    expect(nf.format(-1234.5)).toBe("-1234.5");
+  });
 });

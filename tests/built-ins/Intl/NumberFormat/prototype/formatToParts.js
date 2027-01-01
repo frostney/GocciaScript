@@ -5,6 +5,8 @@ features: [Intl]
 
 const isIntl = typeof Intl !== "undefined";
 const hasFullICU = isIntl && new Intl.NumberFormat("en-US").format(NaN) === "NaN";
+// without ICU a number has no locale's format
+const hasLocaleFormats = isIntl && new Intl.NumberFormat("en-US").format(1234) === "1,234";
 
 const partsString = (parts) => {
   return parts.map((part) => part.value).join("");
@@ -33,13 +35,13 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatToParts", () => {
   // ar and he begin with a mark for the writing direction and not with the sign (#4130)
   for (const locale of ["en-US", "de", "sv", "ar", "ar-EG", "he", "et", "fa"]) {
     const isAvailable = new Intl.NumberFormat(locale).resolvedOptions().locale === locale;
-    test.runIf(hasFullICU && isAvailable)(`the parts of a negative accounting amount are the text of format: ${locale}`, () => {
+    test.runIf(hasLocaleFormats && isAvailable)(`the parts of a negative accounting amount are the text of format: ${locale}`, () => {
       const nf = new Intl.NumberFormat(locale, { style: "currency", currency: "USD", currencySign: "accounting" });
       expect(partsString(nf.formatToParts(-1234.5))).toBe(nf.format(-1234.5));
     });
   }
 
-  test.runIf(hasFullICU)("the brackets of a negative accounting amount are literals", () => {
+  test.runIf(hasLocaleFormats)("the brackets of a negative accounting amount are literals", () => {
     const nf = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", currencySign: "accounting" });
     expect(nf.formatToParts(-987)).toEqual([
       { type: "literal", value: "(" },
@@ -49,5 +51,10 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatToParts", () => {
       { type: "fraction", value: "00" },
       { type: "literal", value: ")" },
     ]);
+  });
+
+  test.runIf(!hasLocaleFormats)("the parts of a negative accounting amount without ICU are the text of format", () => {
+    const nf = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", currencySign: "accounting" });
+    expect(partsString(nf.formatToParts(-1234.5))).toBe("-1234.5");
   });
 });
