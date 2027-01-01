@@ -12,7 +12,8 @@ const
   // What a native stack keeps free for the error path once a check refuses to
   // go deeper (Goccia.StackLimit explains how the engine uses it).
   NATIVE_STACK_RESERVE = 256 * 1024;
-  // What a pass over a syntax tree keeps free (NativeStackWalkLimit).
+  // What a pass over a syntax tree and the sandbox's shell keep free
+  // (NativeStackWalkLimit).
   NATIVE_STACK_WALK_RESERVE = 64 * 1024;
 
 type
@@ -67,10 +68,11 @@ function NativeStackLimit: NativeUInt;
 // keeps less than the full reserve, or less than the engine's full margin
 // where an engine set it (SetNativeStackLimit).
 function NativeStackIsSmall: Boolean;
-// The lowest address a pass over a syntax tree may reach. Such a pass runs no
-// script, so it may use most of what NativeStackLimit keeps for one. It keeps
-// NATIVE_STACK_WALK_RESERVE, or an eighth of a stack smaller than eight of
-// them, and what an exception takes. 0 when the bounds of the stack cannot be
+// The lowest address a pass over a syntax tree, or the sandbox's shell, may
+// reach. Neither check guards a script's calls, so they may use most of what
+// NativeStackLimit keeps for those. They leave NATIVE_STACK_WALK_RESERVE, or
+// an eighth of a stack smaller than eight of them, and what an exception
+// takes. 0 when the bounds of the stack cannot be
 // found, and where calls use a stack of the host's that the program cannot see.
 function NativeStackWalkLimit: NativeUInt;
 // Whether more than a quarter of that native stack is used.
