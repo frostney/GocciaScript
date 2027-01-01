@@ -10,12 +10,16 @@ uses
 function CanonicalizeUnicodeLocaleId(const ATag: string): string;
 { the machine's locale }
 function DefaultLocale: string;
-{ [[AvailableLocales]]: ICU's locales, canonicalized, the CLDR regional ones and the default, read once per process.
+{ [[AvailableLocales]]: ICU's locales, canonicalized, each with a script and a region without its script too, and the
+  default, read once per process.
   Without ICU no locale is available. IsAvailableLocale takes a canonical tag without a Unicode extension; without
   AWithMachineLocale, for an engine whose default is another, a locale only the machine's setting names is not
   available. }
 function HasAvailableLocales: Boolean;
 function IsAvailableLocale(const ATag: string; const AWithMachineLocale: Boolean): Boolean;
+{ the tag ICU lists the available locale ATag by: sr-Latn-ME for sr-ME, which ICU lists with its scripts only. Most are
+  listed by their own tag, and a tag that is not available is returned as it is. }
+function ListedLocale(const ATag: string): string;
 
 implementation
 
@@ -29,24 +33,15 @@ uses
   Goccia.OrderedStringMap;
 
 type
-  { canonical tags; the value is False for one that is there only as the machine's locale }
-  TLocaleSet = TOrderedStringMap<Boolean>;
+  { canonical tags, each with the tag ICU lists it by: '' for one that is there only as the machine's locale }
+  TLocaleSet = TOrderedStringMap<string>;
 
 var
   AvailableLocalesCache: TLazyPublishedCache<TLocaleSet>;
 
 const
-  CLDR_REGIONAL_AVAILABLE_LOCALES: array[0..8] of string = (
-    'ar-Latn',
-    'de-DE',
-    'en-GB',
-    'en-IN',
-    'en-US',
-    'fr-FR',
-    'pt-PT',
-    'zh-Hant-TW',
-    'zh-TW'
-  );
+  { available although ICU does not list it }
+  UNLISTED_AVAILABLE_LOCALE = 'ar-Latn';
 
 // ECMA-402 ES2026 §9.2.3 LookupMatchingLocaleByPrefix(availableLocales, requestedLocales)
 function LocaleWithoutUnicodeExtension(const AParsed: TBcp47Tag): string; overload;
@@ -83,11 +78,30 @@ begin
   Result := LocaleWithoutUnicodeExtension(Parsed);
 end;
 
+{ The language and region of a canonical tag of a language, a script and a
+  region, or '' for any other tag. }
+function LanguageAndRegion(const ATag: string): string;
+const
+  SCRIPT_LENGTH = 4;
+var
+  Script, Region: Integer;
+begin
+  Script := Pos('-', ATag) + 1;
+  Region := Script + SCRIPT_LENGTH + 1;
+  // what follows a script of a tag without extensions is a region, of at most
+  // three characters, or a variant, which has more
+  if (Script > 1) and (Length(ATag) >= Region + 1) and
+     (Length(ATag) <= Region + 2) and (ATag[Region - 1] = '-') then
+    Result := Copy(ATag, 1, Script - 1) + Copy(ATag, Region)
+  else
+    Result := '';
+end;
+
 function LoadAvailableLocales(const AKey: string;
   out ALocales: TLocaleSet): Boolean;
 var
   Available: Goccia.IntlTypes.TStringArray;
-  Canonical: string;
+  Canonical, WithoutScript, Listed, Likely: string;
   I: Integer;
 begin
   ALocales := TLocaleSet.Create;
@@ -99,15 +113,24 @@ begin
       // becomes en-US-u-va-posix, which is en-US once the extension goes
       Canonical := LocaleWithoutUnicodeExtension(
         CanonicalizeUnicodeLocaleId(Available[I]));
-      if Canonical <> '' then
-        ALocales.Add(Canonical, True);
+      if Canonical = '' then
+        Continue;
+      ALocales.Add(Canonical, Canonical);
+      // ECMA-402 ES2026 §9.1: a locale with a language, a script and a region
+      // is available without the script too. It is then the one with its likely
+      // script, when ICU lists it with several
+      WithoutScript := LanguageAndRegion(Canonical);
+      if (WithoutScript <> '') and
+         (not ALocales.TryGetValue(WithoutScript, Listed) or
+          (Listed <> WithoutScript) and
+          TryICUMaximizeLocale(WithoutScript, Likely) and
+          (Likely = Canonical)) then
+        ALocales.Add(WithoutScript, Canonical);
     end;
-    for I := Low(CLDR_REGIONAL_AVAILABLE_LOCALES) to
-      High(CLDR_REGIONAL_AVAILABLE_LOCALES) do
-      ALocales.Add(CLDR_REGIONAL_AVAILABLE_LOCALES[I], True);
+    ALocales.Add(UNLISTED_AVAILABLE_LOCALE, UNLISTED_AVAILABLE_LOCALE);
     Canonical := DefaultLocale;
     if not ALocales.ContainsKey(Canonical) then
-      ALocales.Add(Canonical, False);
+      ALocales.Add(Canonical, '');
   end;
   // The set is authoritative even when empty: if ICU is unavailable the engine
   // resolves against an empty set and does not retry, so the load always
@@ -123,11 +146,19 @@ end;
 
 function IsAvailableLocale(const ATag: string; const AWithMachineLocale: Boolean): Boolean;
 var
-  FromICU: Boolean;
+  Listed: string;
 begin
   AvailableLocalesCache.Ensure('', @LoadAvailableLocales);
-  Result := AvailableLocalesCache.Data.TryGetValue(ATag, FromICU) and
-    (AWithMachineLocale or FromICU);
+  Result := AvailableLocalesCache.Data.TryGetValue(ATag, Listed) and
+    (AWithMachineLocale or (Listed <> ''));
+end;
+
+function ListedLocale(const ATag: string): string;
+begin
+  AvailableLocalesCache.Ensure('', @LoadAvailableLocales);
+  if not AvailableLocalesCache.Data.TryGetValue(ATag, Result) or
+     (Result = '') then
+    Result := ATag;
 end;
 
 function SplitBySeparator(const AValue: string; const ASeparator: Char): Goccia.IntlTypes.TStringArray;

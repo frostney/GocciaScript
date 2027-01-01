@@ -39,4 +39,17 @@ describe.runIf(isIntl)("Intl constructor supportedLocalesOf", () => {
       expect(constructor.supportedLocalesOf(requested)).toEqual(["en", "ar-EG", "zh-Hant-TW", "es-419"]);
     }
   });
+
+  // ICU lists these only with a script, such as zh-Hant-HK
+  test("finds a language with a region that ICU has with its script", () => {
+    if (!hasFullICU) return;
+    const requested = ["zh-HK", "zh-CN", "sr-ME", "sr-BA", "pa-PK", "uz-AF", "shi-MA", "ff-GN"];
+    for (const constructor of constructors) {
+      expect(constructor.supportedLocalesOf([...requested, "zh-DE"])).toEqual([...requested, "zh-DE"]);
+      const options = constructor === Intl.DisplayNames ? { type: "region" } : undefined;
+      for (const locale of requested) {
+        expect(new constructor(locale, options).resolvedOptions().locale).toBe(locale);
+      }
+    }
+  });
 });

@@ -624,6 +624,7 @@ begin
       else if TryICUFormatDateTimeRange(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
         DTOpts(Args[3]), S) then Res := UStr(Refused, S);
     32: Res := MkBool((Argc >= 2) and IsObject(Args[2]) and (ObjOf(Args[2])^.OKind = okDate));
+    33: Res := UStr(Refused, ListedLocale(SArg(Args, Argc, 2)));
     23:
       if TryGetLocaleTimeZones(SArg(Args, Argc, 2), A) then Res := StrArray(Refused, A);
     24:
