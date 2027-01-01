@@ -407,6 +407,8 @@ procedure WaitForRunEvent(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
 
 const
   SHostRunCancelled = 'Execution was cancelled by the host';
+  { the end of a script that an exception of the host's went through }
+  SHostCallbackRaised = 'A host callback raised an exception';
 
 { a run's deadline is kept by a thread that sleeps until it (TLimitTimer), and one whose run has ended waits for the
   next run instead of ending with it. Not on macOS, where each holds a file descriptor (its kqueue) }
@@ -534,7 +536,8 @@ function CameFromHost(AException: TObject): Boolean;
 procedure ForgetHostException;
 { frees it, for an engine that ends }
 procedure DropHostException;
-{ Goccia.Modules': what the exception cut short, while it is still held }
+{ Goccia.Modules': what the exception cut short, while it is still held. It raises nothing itself, or the exception would
+  stay and meet a later entry }
 var HostExceptionLeaves: procedure = nil;
 { records the host's cancellation (AbortKind 4, SHostRunCancelled) without throwing, unless an abort is recorded: a
   run a request cancelled after its last check discards its work under it, so that what the discard reports (an audit
@@ -2859,7 +2862,7 @@ begin
   HostExceptionAddr := AAddr;
   HostException := AException;
   HostExceptionAborts := AbortKind = 0;
-  HostAbort('A host callback raised an exception');
+  HostAbort(SHostCallbackRaised);
 end;
 
 function HostExceptionHeld: Boolean;

@@ -27,12 +27,13 @@ know another realm's objects.
   intrinsics, and the properties it declared on objects of its own.
 - A function whose code could not be compiled or read is left as it was, and its next call tries again.
 - A realm that the system has no memory for is dropped whole, which itself asks for none, and the run ends as out of
-  memory. A switch between two
-  realms that exist asks for no memory, so a finished realm always reaches the host that asked for it.
+  memory. A switch between two realms that exist asks for no memory, so a finished realm always reaches the host that
+  asked for it.
 - A module whose load, link or evaluation the shortage ended counts as not loaded: its next import starts again
   from its file. So does a module that waited for such a module, and the rest of a body with top-level `await` does not
   run. What a script itself waits for in the work that ended stays pending, as any promise nobody settles.
   Telling which modules these are takes memory. When that is refused too, the next entry finishes it before it starts.
+  An exception of the host's that ended the work still reaches the host then, once.
 - What the engine shares between runs changes only once the memory for it is there: a table that grows is built beside
   the one in use, a hidden class is made known last, and a system library counts as tried only after the attempt.
 - A rejection that the host is to be told of stays on the engine's list until its reason has a handle. One that there

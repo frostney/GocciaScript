@@ -215,8 +215,10 @@ procedure SupersedeCutShortModules;
   evaluation started after EvalMark and was running then, for those whose evaluation went on in the job it ended, and
   for all that wait for one of them. None of their bodies goes on, and a promise of their evaluation stays pending }
 procedure SupersedeStoppedModules(EvalMark: Int64);
-{ what the system had no memory for in one of these three, done before the next entry takes its marks: they ask for it
-  after a run that ended, possibly because there was none }
+{ what the system had no memory for in one of these three, which they ask for after a run that ended, possibly because
+  there was none. They do not raise that, so that the run still ends with what ended it. The next entry does it before
+  it takes its marks, or, where the run goes on after an exception of the host's, its next import or evaluation of a
+  module. This one raises it when memory is refused again, with the roots as they were }
 procedure FinishSupersede;
 { the file eligible for a code frame at Path, if a guest module loaded after Mark records came from it }
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
@@ -3529,6 +3531,8 @@ begin
     Exit;
   end;
   if M.Status = msEvaluating then Exit;
+  { an evaluation that an exception of the host's ends is marked without asking for memory (SupersedeCutShort) }
+  if not RootInReach(M, RS - 1) then SetRoot(M, RS - 1, VUndefined);
   M.Status := msEvaluating;
   Inc(EvalStarts);
   M.EvalStart := EvalStarts;
@@ -3604,6 +3608,13 @@ end;
 function EvaluateModule(M: TModRec; P: TValue = VUndefined): TValue;
 var Stack: TList<TModRec>; Index, I: Integer;
 begin
+  if SupersedeDue <> [] then
+  begin
+    PushRoot(P);
+    FinishSupersede;
+    P := RootAt(TempTop - 1);
+    PopRoots(1);
+  end;
   if (M.Status in [msEvaluatingAsync, msEvaluated]) and (M.CycleRoot <> nil) then M := M.CycleRoot;
   if HasCap(M) then Exit(GetRoot(M, rCap));
   Stack := TList<TModRec>.Create;
@@ -4608,6 +4619,7 @@ var P, S, W, Keys, V, F: TValue; I, N, Flags, Rec: Integer; R: PValueArray; ATyp
 begin
   PushRoot(Opts);
   PushRoot(Spec);
+  FinishSupersede;
   P := NewPendingPromise;
   Spec := RootAt(TempTop - 1); Opts := RootAt(TempTop - 2);
   PopRoots(2);
@@ -5136,6 +5148,15 @@ begin
   M.Cut := True;
 end;
 
+{ whether SupersedeCut marked a record that SupersedeWithThem has not come to its end with }
+function AnyCut: Boolean;
+var M: TModRec;
+begin
+  for M in Mods do
+    if M.Cut then Exit(True);
+  Result := False;
+end;
+
 { (ReactionStopped) the record whose evaluation the job was to go on with, if any }
 procedure MarkStopped(Target: TValue);
 var I: Integer; M: TModRec;
@@ -5187,11 +5208,16 @@ begin
     for I := 0 to Mods.Count - 1 do
     begin
       M := Mods[I];
-      { (evaluated with its promise pending: the exception came in between. Cut: this went only so far before) }
-      if M.Stopped or M.Cut or ((M.Status = msEvaluating) and (M.EvalStart > EvalMark)) or
+      { (evaluated with its promise pending: the exception came in between) }
+      if M.Stopped or ((M.Status = msEvaluating) and (M.EvalStart > EvalMark)) or
         ((M.Status = msEvaluated) and CapPending(M)) then L.Add(M);
     end;
-    if L.Items.Count = 0 then Exit;
+    if L.Items.Count = 0 then
+    begin
+      { a clean-up that was refused memory had marked all of its records: it goes on from there }
+      if AnyCut then SupersedeWithThem;
+      Exit;
+    end;
     Next := 0;
     AddWaiting;
     { an async cycle goes as a whole }
@@ -5258,18 +5284,15 @@ end;
 procedure SupersedeCutShort;
 var I: Integer; M: TModRec; Any: Boolean;
 begin
-  { a body with top-level await, whose promise stays pending, and the modules that wait for it. Stopped until all of
-    them are rejected, for FinishSupersede }
+  { a body with top-level await, whose promise stays pending, and the modules that wait for it. None of this asks for
+    memory (InnerEval), so all of them are marked while the exception is held }
   for I := 0 to Mods.Count - 1 do
   begin
     M := Mods[I];
-    if (M.Status <> msEvaluatingAsync) or not RootInReach(M, rBody) or not IsObject(GetRoot(M, rBody)) or
-      not PromiseCutShort(GetRoot(M, rBody)) then Continue;
-    M.Stopped := True;
-    AsyncRejected(M, VUndefined);
-    M.Stopped := False;
+    if (M.Status = msEvaluatingAsync) and IsObject(GetRoot(M, rBody)) and PromiseCutShort(GetRoot(M, rBody)) then
+      AsyncRejected(M, VUndefined);
   end;
-  Any := False;
+  Any := AnyCut;
   for I := 0 to Mods.Count - 1 do
   begin
     M := Mods[I];
@@ -5278,7 +5301,7 @@ begin
   if not Any then Exit;
   ReachAllRoots;
   { what a deferred namespace that is still held throws from now on }
-  PushRoot(MakeError(ErrorProto, HostAbortMessage));
+  PushRoot(MakeError(ErrorProto, SHostCallbackRaised));
   for I := 0 to Mods.Count - 1 do
   begin
     M := Mods[I];
@@ -5299,38 +5322,50 @@ begin
 end;
 
 procedure FinishSupersede;
+var Base: Integer;
 begin
   if SupersedeDue = [] then Exit;
-  if Mods <> nil then
-  begin
-    if skCutShort in SupersedeDue then SupersedeCutShort;
-    if skAborted in SupersedeDue then SupersedeAborted(SupersedeDueRecords, SupersedeDueEvals)
-    else SupersedeStopped(SupersedeDueEvals);
+  Base := TempTop;
+  try
+    if Mods <> nil then
+    begin
+      if skCutShort in SupersedeDue then SupersedeCutShort;
+      Exclude(SupersedeDue, skCutShort);
+      if skAborted in SupersedeDue then SupersedeAborted(SupersedeDueRecords, SupersedeDueEvals)
+      else if skStopped in SupersedeDue then SupersedeStopped(SupersedeDueEvals);
+    end;
+    SupersedeDue := [];
+  finally
+    PopRoots(TempTop - Base);
   end;
-  SupersedeDue := [];
+end;
+
+{ the clean-up of Kind, or what the system has memory for of it: the rest stays due }
+procedure SupersedeNow(Kind: TSupersedeKind; RecordMark: Integer; EvalMark: Int64);
+begin
+  if Mods = nil then Exit;
+  BeginSupersede(Kind, RecordMark, EvalMark);
+  try
+    FinishSupersede;
+  except
+    on EOutOfMemory do;
+  end;
 end;
 
 procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
 begin
-  if Mods = nil then Exit;
-  BeginSupersede(skAborted, RecordMark, EvalMark);
-  FinishSupersede;
+  SupersedeNow(skAborted, RecordMark, EvalMark);
 end;
 
 procedure SupersedeStoppedModules(EvalMark: Int64);
 begin
-  if Mods = nil then Exit;
-  BeginSupersede(skStopped, High(Integer), EvalMark);
-  FinishSupersede;
+  SupersedeNow(skStopped, High(Integer), EvalMark);
 end;
 
 procedure SupersedeCutShortModules;
 begin
-  if Mods = nil then Exit;
   { the run may go on, and what it evaluates has not stopped }
-  BeginSupersede(skCutShort, High(Integer), High(Int64));
-  SupersedeCutShort;
-  Exclude(SupersedeDue, skCutShort);
+  SupersedeNow(skCutShort, High(Integer), High(Int64));
 end;
 
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
