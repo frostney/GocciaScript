@@ -68,12 +68,13 @@ Exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#ex
 | `1` | The file did not run or failed: a syntax error (`parse error: ...` on stdout), an early error the compiler finds (`compile error: ...`), an uncaught exception (`Uncaught ...`), a spent limit (`Fatal error: ...`), a file that is not there, or an invalid option value (`Invalid value for --<option>: ...` on stderr); under `--test` too, a source too long to compile and a memory limit the engine's set-up does not fit under |
 | `2` | The command line could not be run: no file, an unknown option, a value on a boolean flag, a missing option value, an empty or a second file argument, a file name or working directory that is not UTF-8 |
 | `4` | `--test`: the test host's own set-up failed (`__GOCCIATEST__ setup error: ...`), before the file ran |
-| `9` | `GOCCIA_WATCHDOG=N`: the development watchdog ended a run that went on for more than N seconds |
+| `9` | `GOCCIA_WATCHDOG=N`: the development watchdog ended a run that went on for more than N seconds, after printing the run's frames to stderr (`watchdog: N frames`, then each function's name and line, innermost first); a value of N that is not a whole number of seconds is an invalid option value |
 | `70` | An engine fault: the engine found its own state broken (`Engine fault: ...` on stderr), or under `GOCCIA_ARTIFACT_ROUNDTRIP=1` a bytecode file it wrote did not read back (`artifact round trip: ...`) |
 | other | An exception that nothing handled, such as the runtime's `217` |
 
-Without `--max-memory`, or with `0`, the heap ceiling is the default, as for `GocciaRunner`, and the option wins over a
-test file's `max-memory`; `--max-instructions=0` and `--timeout=0` set no limit, `--max-stack=0` the VM's own bound.
+Without `--max-memory` the heap ceiling is the default, as for `GocciaRunner`; under `--test`, a positive `max-memory`
+in the file's `goccia.json` applies instead, and `--max-memory=0` takes the default over it. `--max-instructions=0` and
+`--timeout=0` set no limit, `--max-stack=0` the VM's own bound.
 
 The `engine` entry brings the Pascal include of each JS prelude in `source/generated` up to date, then builds in two stages:
 the first binary compiles the preludes and writes their bytecode, the second embeds it. It always compiles
@@ -118,20 +119,19 @@ generator or async callee, and another realm's function keep their frames
 ### Execution limits
 
 The host takes GocciaRunner's limits: `--timeout=` (500ms, 5s, 2m or milliseconds), `--max-instructions=N`,
-`--max-stack=N` (nested calls below the entry's frame; 0 or none is the VM's bound of 200,000) and
-`--max-memory=`. A spent timeout or
-instruction budget aborts the run: every taken backward jump and every call checks it, no `catch` or `finally`
-runs and no further job runs, and the host prints `Fatal error: file timed out after Nms` or `Fatal error:
-Execution exceeded instruction limit of N` and exits 1. A timer thread interrupts the engine thread by setting
-its `Interrupt` and dropping its frame bound to 0, which the existing frame check of each call sees, so calls pay
-nothing extra (a host without threads polls the deadline from the instruction counter instead:
+`--max-stack=N` (nested calls below the entry's frame; 0 or none is the VM's bound of 200,000) and `--max-memory=`. A
+spent timeout or instruction budget aborts the run: every taken backward jump and every call checks it, no `catch` or
+`finally` runs and no further job runs, and the host prints `Fatal error: file timed out after Nms` or `Fatal error:
+Execution exceeded instruction limit of N` and exits 1. A timer thread interrupts the engine thread by setting its
+`Interrupt` and dropping its frame bound to 0, which the existing frame check of each call sees, so calls pay nothing
+extra (a host without threads polls the deadline from the instruction counter instead:
 [WebAssembly](../webassembly.md)). Under an instruction budget `Execute` counts every instruction itself and skips
 `FastLoop` (on a host without threads it enters a copy of `FastLoop` that counts); the count is exact and the same on
-every run. Compiled code keeps every one of these limits: it charges its
-instructions per block as the interpreter would, so the count is the same with the JIT on and off, polls the
-interrupt at its back edges and checks the thread's frame bound at its calls ([ADR 0276](../adr/0276-compiled-code-keeps-a-runs-limits.md)).
-The optimizing tier keeps no count or frame bound: a counted or frame-bounded run never enters it, and on an engine
-that installed one of its regions such a run is interpreted.
+every run. Compiled code keeps every one of these limits: it charges its instructions per block as the interpreter
+would, so the count is the same with the JIT on and off, polls the interrupt at its back edges and checks the thread's
+frame bound at its calls ([ADR 0276](../adr/0276-compiled-code-keeps-a-runs-limits.md)). The optimizing tier keeps no
+count or frame bound: a counted or frame-bounded run never enters it, and on an engine that installed one of its regions
+such a run is interpreted.
 
 With `--test` the four limits come from the command line (a `goccia.json` gives only `max-memory`, and no timeout is set
 by default) and bound the file as GocciaTestRunner's do: the host gives them to its engine, whose `Run` arms them and
@@ -213,10 +213,10 @@ code stops when that thread fires, except at a compile it starts (the `Function`
 (`LimitTimerHoldBackMs` in `Goccia.VM`, a setting for tests that only a host's own code sets: no command line
 option or environment variable reaches it). The compile stops once the deadline has passed or the host's
 abort handle has asked: it records the abort as a back edge does (`RecordAbort`, the host's request first) and raises
-`ECompileStopped`; the compile frees the tree it built (the function templates it registered stay until the engine is
-destroyed) and the host prints the same `Fatal error: file timed out after Nms`, or reports the host's cancellation. A
-deadline that passes after the compile is taken at the run's first call. The instruction budget does not count the
-compile.
+`ECompileStopped`; the compile frees the tree and the function templates it made, as every failed compile does, and the
+host prints the same `Fatal error: file timed out after Nms`, or reports the host's cancellation. A lazy function whose
+compile fails on its source throws that error again at each call without compiling; one a limit stopped compiles again.
+A deadline that passes after the compile is taken at the run's first call; the instruction budget does not count it.
 
 The memory limit is always in force: `--max-memory`, else half of the memory available to the process (a Linux
 cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than 8/17 of the room (a little under half) that old space and the charged bytes leave below it, fitted again as either grows, so the collection that

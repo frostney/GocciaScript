@@ -316,7 +316,10 @@ threadvar
   Interrupt: LongInt;
   Aborting: Boolean;
   AbortKind: Integer;
-  NurseryStart, NurseryTop, NurseryLimit: PByte;
+  { NurseryLimit is the bound the allocations keep to, which a memory limit lowers (NurseryFitCeiling); NurseryEnd is
+    the end of the nursery's memory, whatever the bound is. No cell is between the two, but the address of a cell a
+    collection moved can be }
+  NurseryStart, NurseryTop, NurseryLimit, NurseryEnd: PByte;
   GCRootScanner: procedure;   { VM visits its roots with GCVisit }
   GCMinorCount, GCMajorCount: Integer;
   GCEpoch: Integer;   { collections of either kind (GCEpochNow) }
@@ -587,6 +590,9 @@ function GCSurvives(var P: Pointer): Boolean;
 function GCInMinor: Boolean;
 procedure WriteBarrier(Container: PCell; V: TValue); inline;
 procedure Remember(Container: PCell);
+{ WriteBarrier's: Remember for Container, an old cell, which gets V, a pointer into the nursery. Under --gc-verify a
+  V at or past the nursery's top leads to no cell: a cell a collection moved, kept across it by native code (#2830) }
+procedure RememberStored(Container: PCell; V: TValue);
 
 { temp roots for native code: push values that must survive allocation }
 threadvar
@@ -1597,6 +1603,10 @@ threadvar
   RememberedList: array of PCell;
   RememberedTop: Integer;
   InMinor: Boolean;
+  { --gc-verify, during a minor collection: a bit for each 8 bytes of the nursery's used part, set where a cell starts
+    (MarkNurseryStarts), and whether it describes the collection running now }
+  NurseryStarts: array of Byte;
+  NurseryStartsMapped: Boolean;
   { when the system refuses a collection memory (ADR 0439): a cell reached was not listed in GrayStack or EphKeys, so
     marking looks at every cell that lives; cells stayed in the nursery; and the next minor collection looks at every
     old cell, since not each that points into the nursery is on RememberedList }
@@ -1689,6 +1699,7 @@ begin
   NurseryStart := GetMem(NurseryBytes);
   NurseryTop := NurseryStart;
   NurseryLimit := NurseryStart + NurseryBytes;
+  NurseryEnd := NurseryLimit;
   C := 0;
   for I := 0 to High(ClassOf) do
   begin
@@ -1906,6 +1917,13 @@ begin
   Result := (PByte(P) >= NurseryStart) and (PByte(P) < NurseryLimit);
 end;
 
+{ P is in the nursery's memory, below its bound or past it (NurseryEnd): where the barrier and --gc-verify look, so that
+  a moved cell's address is not taken for old space once the bound is below it }
+function InNursery(P: Pointer): Boolean; inline;
+begin
+  Result := (PByte(P) >= NurseryStart) and (PByte(P) < NurseryEnd);
+end;
+
 function GCIsYoung(P: Pointer): Boolean; noinline;
 var Lo, Hi: PByte;
 begin
@@ -1932,7 +1950,7 @@ begin
   end;
 end;
 
-procedure Remember(Container: PCell);
+procedure RememberCell(Container: PCell); inline;
 begin
   Container^.Flags := Container^.Flags or cfRemembered;
   if (RememberedTop >= Length(RememberedList)) and not GrowRemembered then Exit;
@@ -1940,11 +1958,36 @@ begin
   Inc(RememberedTop);
 end;
 
+procedure Remember(Container: PCell);
+begin
+  RememberCell(Container);
+end;
+
+{ cold: a value stored through the write barrier that points into the nursery past its used part }
+procedure ReportStaleStore(Container: PCell; V: TValue); noinline;
+begin
+  {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
+  BeginEngineCheckReport;
+  Write(ErrOutput, 'write barrier (minor ', GCMinorCount, '): cell ', IntToHex(PtrUInt(Container), 16), ' kind ',
+    Container^.Kind, ' flags ', Container^.Flags);
+  if Container^.Kind = ckObject then Write(ErrOutput, ' okind ', PObj(Container)^.OKind);
+  WriteLn(ErrOutput, ' gets ', IntToHex(V, 16), ', a stale nursery pointer: the nursery''s used part ends at ',
+    IntToHex(PtrUInt(NurseryTop), 16));
+  StopOnEngineCheck('write barrier');
+  {$POP}
+end;
+
+procedure RememberStored(Container: PCell; V: TValue);
+begin
+  if GCVerify and (PByte(PtrUInt(V and PTR_MASK)) >= NurseryTop) then ReportStaleStore(Container, V);
+  RememberCell(Container);
+end;
+
 procedure WriteBarrier(Container: PCell; V: TValue); inline;
 begin
   if ((Container^.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-     IsYoung(Pointer(PtrUInt(V and PTR_MASK))) then
-    Remember(Container);
+     InNursery(Pointer(PtrUInt(V and PTR_MASK))) then
+    RememberStored(Container, V);
 end;
 
 procedure NoteEphKey(P: Pointer); noinline;
@@ -2122,17 +2165,134 @@ begin
   Result := Q = P;
 end;
 
-{ cold (its strings would give ScanCell an exception frame): an object whose Aux points nowhere valid }
-procedure ReportBadScan(O: PObj); noinline;
+{ --gc-verify: whether P, a pointer into the nursery, is where a cell starts in its used part. A minor collection
+  copies cells to old space, so the starts that MarkNurseryStarts mapped hold until it ends. Without a map (a major
+  collection, which finds the nursery empty but for what a collection left there for lack of memory; no memory for the
+  map) only the used part's end is known }
+function NurseryStartAt(P: PByte): Boolean;
+var N: PtrUInt;
+begin
+  if (P < NurseryStart) or (P >= NurseryTop) or ((PtrUInt(P - NurseryStart) and 7) <> 0) then Exit(False);
+  if not NurseryStartsMapped then Exit(True);
+  N := PtrUInt(P - NurseryStart) shr 3;
+  Result := (NurseryStarts[N shr 3] and (1 shl (N and 7))) <> 0;
+end;
+
+{ cold (its strings would give the checks an exception frame): a nursery pointer the collection was about to follow
+  that leads to no cell; Field is the field's name and Index its index (-1: none) }
+procedure ReportStaleField(C: PCell; const Field: string; Index: Integer; V: QWord; const Where: string); noinline;
 begin
   {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
   BeginEngineCheckReport;
-  Write(ErrOutput, 'scan: object ', IntToHex(PtrUInt(O), 16), ' okind ', O^.OKind, ' oflags ', O^.OFlags,
-    ' aux1 ', IntToHex(O^.Aux1, 16), ' aux2 ', IntToHex(O^.Aux2, 16), ' not a nursery cell');
-  if (O^.OKind = 2) and Assigned(GCDescribeNative) then Write(ErrOutput, ' fn ', GCDescribeNative(O^.Native));
-  WriteLn(ErrOutput, ' minor ', GCMinorCount);
+  Write(ErrOutput, 'scan (', Where, ', minor ', GCMinorCount, '): cell ', IntToHex(PtrUInt(C), 16), ' kind ', C^.Kind,
+    ' flags ', C^.Flags);
+  if C^.Kind = ckObject then
+  begin
+    Write(ErrOutput, ' okind ', PObj(C)^.OKind, ' oflags ', PObj(C)^.OFlags);
+    if (PObj(C)^.OKind = 2) and Assigned(GCDescribeNative) then Write(ErrOutput, ' fn ', GCDescribeNative(PObj(C)^.Native));
+  end;
+  Write(ErrOutput, ' field ', Field);
+  if Index >= 0 then Write(ErrOutput, '[', Index, ']');
+  WriteLn(ErrOutput, ' = ', IntToHex(V, 16), ', a stale nursery pointer: no cell starts there');
   StopOnEngineCheck('collector scan');
   {$POP}
+end;
+
+{ --gc-verify: every nursery pointer ScanCell is about to follow in C leads to the start of a cell in the nursery's
+  used part. Without the test, the copy of a moved cell's address reads a header no cell has (the emptied nursery
+  is filled with $DB) and faults, or moves whatever cell starts there now (#2830) }
+procedure CheckScanFields(C: PCell; const Where: string);
+var I: Integer; O: PObj; VA: PValueArray; S: PStr;
+  procedure TestP(P: Pointer; const Field: string; Index: Integer);
+  begin
+    if InNursery(P) and not NurseryStartAt(P) then ReportStaleField(C, Field, Index, PtrUInt(P), Where);
+  end;
+  procedure TestV(V: TValue; const Field: string; Index: Integer);
+  begin
+    if (V shr 48) = TAG_PTR_HI then TestP(Pointer(PtrUInt(V and PTR_MASK)), Field, Index);
+  end;
+begin
+  { the fields ScanCell visits in a minor collection, kind by kind }
+  case C^.Kind of
+    ckString:
+      begin
+        S := PStr(C);
+        if (S^.Atom <> nil) and (S^.Atom <> Pointer(S)) then TestP(S^.Atom, 'atom', -1);
+        if (S^.Hdr.Flags and cfBuffered) <> 0 then TestP(PPointer(@S^.Chars[0])^, 'strbuf', -1);
+      end;
+    ckValueArray:
+      begin
+        VA := PValueArray(C);
+        for I := 0 to Integer(VA^.Len) - 1 do TestV(VA^.Data[I], 'data', I);
+      end;
+    ckUpval: TestV(PUpval(C)^.Value, 'value', -1);
+    ckAccessor:
+      begin
+        TestV(PAccessor(C)^.Getter, 'getter', -1);
+        TestV(PAccessor(C)^.Setter, 'setter', -1);
+      end;
+    ckSymbol: TestV(PValue(PByte(C) + 8)^, 'description', -1);
+    ckObject:
+      begin
+        O := PObj(C);
+        TestP(O^.Elements, 'elements', -1);
+        TestP(O^.Overflow, 'overflow', -1);
+        TestV(O^.Aux1, 'aux1', -1);
+        TestV(O^.Aux2, 'aux2', -1);
+        for I := 0 to Min(O^.InlineCap, O^.Shape^.Count) - 1 do TestV(O^.Slots[I], 'slot', I);
+      end;
+  end;
+end;
+
+{ cold: a cell in the nursery whose header no cell has }
+procedure ReportBadNurseryCell(C: PCell); noinline;
+begin
+  {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
+  BeginEngineCheckReport;
+  WriteLn(ErrOutput, 'nursery (minor ', GCMinorCount, '): cell ', IntToHex(PtrUInt(C), 16), ' at offset ',
+    PtrUInt(PByte(C) - NurseryStart), ' of ', PtrUInt(NurseryTop - NurseryStart), ' has size ', C^.Size, ' kind ',
+    C^.Kind);
+  StopOnEngineCheck('nursery walk');
+  {$POP}
+end;
+
+const
+  { the highest cell kind (ckStrBuf) }
+  MAX_CELL_KIND = 11;
+
+{ --gc-verify, as a minor collection starts: walks the nursery's used part cell by cell, testing each header, and
+  sets NurseryStarts where each cell starts, but for what a collection that was refused memory left of a dead or moved
+  cell (KeptYoungEnds: kind ckFree, or ckForward when that collection ran without --gc-verify). Refused memory itself,
+  it leaves the collection without the map }
+procedure MarkNurseryStarts;
+var Q, Top: PByte; C: PCell; N, Bytes: PtrUInt;
+begin
+  Top := NurseryTop;
+  Bytes := (PtrUInt(Top - NurseryStart) shr 3 + 7) shr 3;
+  if PtrUInt(Length(NurseryStarts)) < Bytes then
+    try
+      SetLength(NurseryStarts, Bytes);
+    except
+      on EOutOfMemory do Exit;
+    end;
+  if Bytes > 0 then FillChar(NurseryStarts[0], Bytes, 0);
+  Q := NurseryStart;
+  while Q < Top do
+  begin
+    C := PCell(Q);
+    if (C^.Size < 16) or ((C^.Size and 7) <> 0) or (PtrUInt(C^.Size) > PtrUInt(Top - Q)) or (C^.Kind > MAX_CELL_KIND) then
+    begin
+      ReportBadNurseryCell(C);
+      Exit;
+    end;
+    if C^.Kind >= ckString then
+    begin
+      N := PtrUInt(Q - NurseryStart) shr 3;
+      NurseryStarts[N shr 3] := NurseryStarts[N shr 3] or (1 shl (N and 7));
+    end;
+    Inc(Q, C^.Size);
+  end;
+  NurseryStartsMapped := True;
 end;
 
 procedure ScanCell(C: PCell);
@@ -2165,7 +2325,6 @@ begin
     ckObject:
       begin
         O := PObj(C);
-        if GCVerify and InMinor and (not NurseryCellOK(O^.Aux2) or not NurseryCellOK(O^.Aux1)) then ReportBadScan(O);
         GCVisitPtr(Pointer(O^.Elements));
         GCVisitPtr(Pointer(O^.Overflow));
         GCVisit(O^.Aux1);
@@ -2183,9 +2342,24 @@ begin
   end;
 end;
 
+{ DrainListed in a minor collection under --gc-verify: each cell's nursery pointers tested before ScanCell follows
+  them }
+procedure DrainChecked; noinline;
+var C: PCell;
+begin
+  while GrayTop > 0 do
+  begin
+    Dec(GrayTop);
+    C := PCell(GrayStack[GrayTop]);
+    CheckScanFields(C, 'copied cell');
+    ScanCell(C);
+  end;
+end;
+
 procedure DrainListed; inline;
 var C: PCell;
 begin
+  if GCVerify and InMinor then DrainChecked;
   while GrayTop > 0 do
   begin
     Dec(GrayTop);
@@ -2202,6 +2376,8 @@ procedure ScanUnlisted; noinline;
   begin
     if InMinor then C^.Flags := C^.Flags and not cfRemembered
     else if (C^.Flags and cfMark) = 0 then Exit;
+    { (under --gc-verify its pointers are tested first, as DrainChecked tests those of a cell the collection copied) }
+    if GCVerify and InMinor then CheckScanFields(C, 'old or kept cell');
     ScanCell(C);
     DrainListed;
   end;
@@ -2468,6 +2644,20 @@ begin
   NurseryLimit := Lim;
 end;
 
+{ a minor collection starts under --gc-verify: every old cell pointing into the nursery is remembered (VerifyHeap
+  'barrier'), unless the system refused memory to remember it, and the nursery's cells are walked (MarkNurseryStarts).
+  Then each nursery pointer is tested before the collection follows it: the remembered cells' fields here, the roots as
+  they are visited (Goccia.VM ScanRoots, the shapes: CheckRoot), the fields of each cell the collection copies
+  (DrainChecked), and those of every old cell when it looks at them all (ScanUnlisted). The entries of weak
+  collections, weak references and finalization registries that their hooks visit are not tested (#2830) }
+procedure CheckMinorStart; noinline;
+var I: Integer;
+begin
+  if not ScanOldNext then VerifyHeap('barrier');
+  MarkNurseryStarts;
+  for I := 0 to RememberedTop - 1 do CheckScanFields(RememberedList[I], 'remembered cell');
+end;
+
 { the end of a minor collection that the system refused memory: the cells that stayed in the nursery are ordinary young
   ones again, and nothing takes the place of the others until a collection moves all that live. Old cells may point to
   them }
@@ -2505,8 +2695,7 @@ begin
   ChargePending := False;
   Inc(GCMinorCount);
   Inc(GCEpoch);
-  { every old cell pointing into the nursery is remembered }
-  if GCVerify and not ScanOldNext then VerifyHeap('barrier');
+  if GCVerify then CheckMinorStart;
   InMinor := True;
   GrayTop := 0;
   { (DrainGray looks at every old cell then) }
@@ -2531,6 +2720,7 @@ begin
   if Assigned(GCWeakRefHook) then GCWeakRefHook;
   RunGCFinalizeHooks;
   InMinor := False;
+  NurseryStartsMapped := False;
   { the survivors, in their size classes, can take more than the nursery held }
   if GCOldBytes > GCPeakBytes then GCPeakBytes := GCOldBytes;
   if YoungKept then
@@ -4427,7 +4617,7 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge; Barrier, Kept: Boolean;
   function Valid(B: PByte): Boolean;
   var Number: PtrUInt; S: PStretch; J: Integer;
   begin
-    if (B >= NurseryStart) and (B < NurseryTop) then Exit(True);
+    if InNursery(B) then Exit(B < NurseryTop);
     Number := PtrUInt(B) shr STRETCH_BITS;
     S := @Known[Number and (STRETCHES - 1)];
     if S^.Number <> Number then FindStretch(S, Number);
@@ -4440,7 +4630,7 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge; Barrier, Kept: Boolean;
   begin
     if Ptr = nil then Exit;
     B := Ptr;
-    if (B >= NurseryStart) and (B < NurseryLimit) and not Kept then Bad(C, Name, Index, ' (nursery)', PtrUInt(Ptr));
+    if InNursery(B) and not Kept then Bad(C, Name, Index, ' (nursery)', PtrUInt(Ptr));
     if Barrier then Exit;
     if not Valid(B) then Bad(C, Name, Index, ' (invalid)', PtrUInt(Ptr));
     if (PCell(Ptr)^.Kind = ckFree) or (PCell(Ptr)^.Kind = ckForward) then Bad(C, Name, Index, ' (freed)', PtrUInt(Ptr));
@@ -4510,7 +4700,7 @@ var I: Integer;
 begin
 
   for I := 0 to ShapeCount - 1 do
-    if ((AllShapes[I]^.Proto shr 48) = TAG_PTR_HI) and IsYoung(PtrOf(AllShapes[I]^.Proto)) then
+    if ((AllShapes[I]^.Proto shr 48) = TAG_PTR_HI) and InNursery(PtrOf(AllShapes[I]^.Proto)) then
     begin
       {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
       BeginEngineCheckReport;
@@ -4524,20 +4714,27 @@ function ValidPtr(P: Pointer): Boolean;
 var I: Integer; B: PByte;
 begin
   B := P;
-  if (B >= NurseryStart) and (B < NurseryTop) then Exit(True);
+  if InNursery(B) then Exit(B < NurseryTop);
   for I := 0 to PageCount - 1 do
     if InPage(Pages[I], B) then Exit(StartsCell(Pages[I], B));
   Result := (PtrUInt(P) and 7) = 0;   { permanent or large: at least aligned }
 end;
 
+{ a root's pointer: into the nursery, where a cell starts in its used part (NurseryStartAt); elsewhere, ValidPtr's }
 procedure CheckRoot(const V: TValue; const Where: string; I: Integer);
+var P: PByte; OK: Boolean;
 begin
-  if ((V shr 48) = TAG_PTR_HI) and not ValidPtr(Pointer(PtrUInt(V and PTR_MASK))) then
+  if (V shr 48) <> TAG_PTR_HI then Exit;
+  P := PByte(PtrUInt(V and PTR_MASK));
+  if InNursery(P) then OK := NurseryStartAt(P) else OK := ValidPtr(P);
+  if not OK then
   begin
     {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
     BeginEngineCheckReport;
-    WriteLn(ErrOutput, 'bad pointer ', IntToHex(V, 16), ' at ', Where, ' ', I, ' minor ', GCMinorCount, ' major ', GCMajorCount,
+    Write(ErrOutput, 'bad pointer ', IntToHex(V, 16), ' at ', Where, ' ', I, ' minor ', GCMinorCount, ' major ', GCMajorCount,
       ' nursery ', IntToHex(PtrUInt(NurseryStart), 16));
+    if InNursery(P) then Write(ErrOutput, ', a stale nursery pointer: no cell starts there');
+    WriteLn(ErrOutput);
     StopOnEngineCheck('root pointer');
     {$POP}
   end;
@@ -5835,7 +6032,7 @@ begin
   for I := 0 to High(CurPage) do CurPage[I] := nil;
   for I := 0 to High(FreeLists) do FreeLists[I] := nil;
   if NurseryStart <> nil then FreeMem(NurseryStart);
-  NurseryStart := nil; NurseryTop := nil; NurseryLimit := nil;
+  NurseryStart := nil; NurseryTop := nil; NurseryLimit := nil; NurseryEnd := nil;
   for I := 0 to High(AtomTable) do if AtomTable[I] <> nil then FreeMem(AtomTable[I]);
   AtomTable := nil; AtomCount := 0; AtomMask := 0;
   FillChar(CharAtoms, SizeOf(CharAtoms), 0);
@@ -5862,6 +6059,7 @@ begin
   SmallIntAtoms := nil;
   GrayStack := nil; GrayTop := 0; RememberedList := nil; RememberedTop := 0; ScanOldNext := False;
   EphKeys := nil; EphKeyTop := 0; EphKeysLost := False;
+  NurseryStarts := nil; NurseryStartsMapped := False;
   {$IFDEF CPUWASM}
   if TempRoots <> nil then FreeMem(TempRoots);
   TempCap := 0;
@@ -5894,6 +6092,7 @@ begin
   GrayStack := nil;
   EphKeys := nil;
   RememberedList := nil;
+  NurseryStarts := nil;
   AtomTable := nil;
   KeyAtoms := nil;
   PermanentCells := nil;
