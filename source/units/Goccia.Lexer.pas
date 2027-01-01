@@ -139,6 +139,7 @@ type
     function ScanNextTokenUntimed(const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken;
     procedure RecordComment(const AKind: TGocciaCommentKind;
       const AStartOffset, AEndOffset: Integer);
+    function TokenHolds(const AOffset: Integer): Boolean;
 
     function IsAtEnd: Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function Advance: Char; {$IFDEF FPC}inline;{$ENDIF}
@@ -246,7 +247,10 @@ type
     function ScanNextToken(const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken;
     { Off by default. A speculative parse can re-lex the same span, so the
       recorded set is de-duplicated and ordered by start offset on the way
-      out rather than on the way in. }
+      out rather than on the way in. It can also read a `/` under the other
+      goal and then take a part of a regular expression, a string or a
+      template for a comment: those are left out, which takes the tokens of
+      the finished parse. }
     function TakeComments: TGocciaCommentSpanArray;
     // The comments among them that leave code out of the coverage.
     function TakeCoverageHints: TGocciaCoverageHints;
@@ -1250,9 +1254,28 @@ begin
   Inc(FCommentCount);
 end;
 
+{ Whether a token of the finished parse holds AOffset. }
+function TGocciaLexer.TokenHolds(const AOffset: Integer): Boolean;
+var
+  First, Limit, Middle: Integer;
+begin
+  { the first token that ends after AOffset }
+  First := 0;
+  Limit := FTokens.Count;
+  while First < Limit do
+  begin
+    Middle := (First + Limit) div 2;
+    if FTokens[Middle].EndOffset <= AOffset then
+      First := Middle + 1
+    else
+      Limit := Middle;
+  end;
+  Result := (First < FTokens.Count) and (FTokens[First].StartOffset <= AOffset);
+end;
+
 function TGocciaLexer.TakeComments: TGocciaCommentSpanArray;
 var
-  I, J, Count: Integer;
+  I, J, Count, CommentEnd: Integer;
   Pivot: TGocciaCommentSpan;
 begin
   SetLength(Result, FCommentCount);
@@ -1274,11 +1297,15 @@ begin
     Result[J + 1] := Pivot;
   end;
 
-  Count := 1;
-  for I := 1 to High(Result) do
-    if Result[I].StartOffset <> Result[Count - 1].StartOffset then
+  { A comment starts in no other comment and in no token. }
+  Count := 0;
+  CommentEnd := 0;
+  for I := 0 to High(Result) do
+    if (Result[I].StartOffset >= CommentEnd) and
+       not TokenHolds(Result[I].StartOffset) then
     begin
       Result[Count] := Result[I];
+      CommentEnd := Result[I].EndOffset;
       Inc(Count);
     end;
   SetLength(Result, Count);

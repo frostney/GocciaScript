@@ -8958,6 +8958,42 @@ await section("Coverage: Istanbul's ignore comments...", async () => {
       branches: ["binary-expr 2:57-2:59 x1, 2:63-2:69 x1"],
     });
 
+    // To see whether `match (...)` starts a match expression, the parser first reads `/ /` as a regular expression.
+    console.log("Loader: coverage takes no part of a regular expression for an ignore comment...");
+    expectShape("The comments in regular expressions", await report("in-regexp.js", [
+      "const match = (value) => value;",
+      "const lengths = [",
+      "  match(1 / /[/* istanbul ignore file */]/.source.length),",
+      "  match(1 / /[// istanbul ignore file]/.source.length), /* istanbul ignore next */ match(() => 1),",
+      "  match(`${1 / /[/* istanbul ignore file */]/.source.length}`),",
+      "];",
+    ]), {
+      statements: ["1:14-1:30 x1", "1:25-1:30 x4", "2:16-6:1 x1", "4:95-4:96 x0"],
+      functions: ["(anonymous_0) 1:14-1:15 x4", "(anonymous_1) 4:89-4:90 x0"],
+      branches: [],
+    });
+
+    // A Script runs the declaration without its `export`.
+    for (const sourceType of ["module", "script"]) {
+      console.log(`Loader: coverage reads an ignore comment at an export of a ${sourceType}...`);
+      expectShape(`The comments at the exports of a ${sourceType}`, await report(`exports-${sourceType}.js`, [
+        "/* istanbul ignore next */ export const value = (() => 1)();",
+        "export /* istanbul ignore next */ const own = (() => 2)();",
+        "/* istanbul ignore next */ export const { part = (() => 3)() } = {};",
+        "/* istanbul ignore next */ export function skipped() { return 4; }",
+        "/* istanbul ignore next */ export class Box { size() { return 5; } }",
+        "/* istanbul ignore next */ export /* istanbul ignore if */ const both = (() => 6)();",
+        "/* istanbul ignore if */ export const kept = (() => 7)();",
+        "export const /* istanbul ignore next */ left = (() => 8)(), right = (() => 9)();",
+        "/* istanbul ignore next */ export { kept as other };",
+        "value;",
+      ], `--source-type=${sourceType}`), {
+        statements: ["7:45-7:56 x1", "7:52-7:53 x1", "8:68-8:79 x1", "8:75-8:76 x1", "10:0-10:6 x1"],
+        functions: ["(anonymous_0) 7:46-7:47 x1", "(anonymous_1) 8:69-8:70 x1"],
+        branches: [],
+      });
+    }
+
     console.log("Loader: coverage reads an ignore comment in an HTML-like comment...");
     expectShape("The HTML-like ignore comments", await report("html-like.js", [
       "const on = 1; <!-- istanbul ignore next",
@@ -9011,9 +9047,9 @@ await section("Coverage: Istanbul's ignore comments...", async () => {
     });
     for (const [binary, files] of [[RUNNER, sources], [TESTRUNNER, tests]] as [string, string[]][]) {
       for (const jobs of [1, 3]) {
-        const jsonPath = join(tmp, "whole.json");
+        const jsonPath = join(tmp, `whole-${basename(binary)}-${jobs}.json`);
         // whole.js is named on the command line too: that alone gives a file a record.
-        await $`${binary} ${files} ${join(tmp, "whole.js")} --jobs=${jobs} --coverage --coverage-format=json --coverage-output=${jsonPath}`.quiet().nothrow();
+        await $`${binary} ${files} ${join(tmp, "whole.js")} --jobs=${jobs} --coverage --coverage-format=json --coverage-output=${jsonPath}`.quiet();
         const names = Object.keys(JSON.parse(readFileSync(jsonPath, "utf-8"))).map((key) => basename(key)).sort();
         expectShape(`The files of ${basename(binary)} --jobs=${jobs}`, names, files.map((file) => basename(file)));
       }

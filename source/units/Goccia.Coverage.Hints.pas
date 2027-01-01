@@ -34,6 +34,12 @@ type
 function ReadCoverageHint(const ASource: string; const AStart, AEnd: Integer;
   out AKind: TGocciaCoverageHintKind): Boolean; overload;
 
+{ Gives an `ignore next` at AFrom to what starts at ATo, with nothing but
+  comments and one keyword between: the declaration of an `export` that a
+  Script drops. }
+procedure MoveIgnoreNext(const AHints: TGocciaCoverageHints;
+  const AFrom, ATo: Integer);
+
 implementation
 
 uses
@@ -93,6 +99,30 @@ begin
       AKind := Kind;
       Exit(AtWordEnd);
     end;
+end;
+
+procedure MoveIgnoreNext(const AHints: TGocciaCoverageHints;
+  const AFrom, ATo: Integer);
+var
+  First, Limit, Middle: Integer;
+begin
+  First := 0;
+  Limit := Length(AHints.Items);
+  while First < Limit do
+  begin
+    Middle := (First + Limit) div 2;
+    if AHints.Items[Middle].Offset < AFrom then
+      First := Middle + 1
+    else
+      Limit := Middle;
+  end;
+  if (First = Length(AHints.Items)) or (AHints.Items[First].Offset <> AFrom) or
+     (AHints.Items[First].Kind <> chkNext) then
+    Exit;
+  AHints.Items[First].Offset := ATo;
+  { a hint of the declaration's own, which would count instead }
+  if (First < High(AHints.Items)) and (AHints.Items[First + 1].Offset = ATo) then
+    AHints.Items[First + 1].Kind := chkNext;
 end;
 
 end.

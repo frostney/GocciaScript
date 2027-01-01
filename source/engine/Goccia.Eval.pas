@@ -84,7 +84,7 @@ threadvar
 implementation
 
 uses
-  Classes, Goccia.TimingUtils, Goccia.TextSemantics, Goccia.OrderedStringMap, Goccia.Modules.Phases, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
+  Classes, Goccia.TimingUtils, Goccia.TextSemantics, Goccia.OrderedStringMap, Goccia.Modules.Phases, Goccia.Coverage.Hints, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
   Goccia.PreParse, Goccia.Lazy, Goccia.Snapshot, Goccia.Artifact, Goccia.Profiler.Compile, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
   Goccia.ThreadState, Goccia.Error.Messages, Goccia.NativeStackBounds;
 
@@ -450,7 +450,11 @@ begin
         Prog.Body.Delete(I);
         Continue;
       end;
-      if D <> nil then Prog.Body[I] := D;
+      if D <> nil then
+      begin
+        MoveIgnoreNext(Prog.CoverageHints, N.Span.StartOffset, D.Span.StartOffset);
+        Prog.Body[I] := D;
+      end;
     end;
   finally
     Prog.Body.OwnsObjects := True;
