@@ -3,6 +3,7 @@ program Goccia.UnicodeStringList.Test;
 {$I Goccia.inc}
 
 uses
+  Math,
   SysUtils,
 
   TestingPascalLibrary,
@@ -11,13 +12,14 @@ uses
   Goccia.UnicodeStringList;
 
 const
-  { Names in the timed test: a scan of every earlier name per name took
-    about 0.5 s here to keep this many unique, and four times as long for
-    twice as many. }
-  UNIQUE_NAME_COUNT = 20000;
-  UNIQUE_NAME_TRIALS = 3;
-  UNIQUE_DOUBLING_PERCENT = 250;
-  UNIQUE_SLACK_NANOSECONDS = 20 * 1000 * 1000;
+  { The timed test keeps the long list's names unique against a batch of as
+    many short lists as the bound: ten times the names may take thirty times
+    as long. }
+  UNIQUE_SHORT_COUNT = 2000;
+  UNIQUE_LONG_COUNT = 20000;
+  UNIQUE_BOUND = 30;
+  UNIQUE_ROUNDS = 3;
+  UNIQUE_LONG_TRIES = 3;
 
 type
   TUnicodeStringListTests = class(TTestSuite)
@@ -183,55 +185,64 @@ begin
 end;
 
 { Keeping a list unique by testing each name before adding it, as the
-  binding-name collectors do: twice the names may take at most 2.5 times as
-  long (plus the slack), where a scan per name takes four times as long. }
+  binding-name collectors do. One long list is compared with a batch of short
+  ones, the fastest of each over the rounds. The two are of similar length on
+  purpose, as in tests/built-ins/RegExp/compile-cost.js (#3905): a busy machine
+  can stop every long stretch and spare a short one, and then no number of
+  trials brings their ratio back. The long list takes about a third of the
+  batch, so where the batch gets through undisturbed it does too. With a scan
+  per name it takes about three times the batch. }
 procedure TUnicodeStringListTests.TestKeepingNamesUniqueIsLinear;
 
-  function UniqueNanoseconds(const ACount: Integer): Int64;
+  function UniqueNanoseconds(const ACount, ALists: Integer): Int64;
   var
     List: TUnicodeStringList;
     Name: UnicodeString;
-    I: Integer;
+    I, J: Integer;
     Start: Int64;
   begin
-    List := TUnicodeStringList.Create;
-    try
-      Start := GetNanoseconds;
-      for I := 0 to ACount - 1 do
-      begin
-        Name := 'n' + IntToStr(I);
-        if not List.HasString(Name) then
-          List.Add(Name);
+    Start := GetNanoseconds;
+    for J := 1 to ALists do
+    begin
+      List := TUnicodeStringList.Create;
+      try
+        for I := 0 to ACount - 1 do
+        begin
+          Name := 'n' + IntToStr(I);
+          if not List.HasString(Name) then
+            List.Add(Name);
+        end;
+        if List.Count <> ACount then
+          Fail(Format('%d unique names gave a list of %d',
+            [ACount, List.Count]));
+      finally
+        List.Free;
       end;
-      Result := GetNanoseconds - Start;
-      Expect<Integer>(List.Count).ToBe(ACount);
-    finally
-      List.Free;
     end;
+    Result := GetNanoseconds - Start;
   end;
 
 var
-  Shorter, Longer, Elapsed: Int64;
-  Trial: Integer;
+  Batch, Long: Int64;
+  Round, Attempt: Integer;
 begin
-  Shorter := High(Int64);
-  Longer := High(Int64);
-  for Trial := 1 to UNIQUE_NAME_TRIALS do
+  Batch := High(Int64);
+  Long := High(Int64);
+  for Round := 1 to UNIQUE_ROUNDS do
   begin
-    Elapsed := UniqueNanoseconds(UNIQUE_NAME_COUNT);
-    if Elapsed < Shorter then
-      Shorter := Elapsed;
-    Elapsed := UniqueNanoseconds(2 * UNIQUE_NAME_COUNT);
-    if Elapsed < Longer then
-      Longer := Elapsed;
+    Batch := Min(Batch, UniqueNanoseconds(UNIQUE_SHORT_COUNT, UNIQUE_BOUND));
+    for Attempt := 1 to UNIQUE_LONG_TRIES do
+    begin
+      Long := Min(Long, UniqueNanoseconds(UNIQUE_LONG_COUNT, 1));
+      if Long < Batch then
+        Break;
+    end;
   end;
-  if Longer > Shorter * UNIQUE_DOUBLING_PERCENT div 100 +
-     UNIQUE_SLACK_NANOSECONDS then
-    Fail(Format('%d unique names took %d ms against %d ms for %d', [
-      2 * UNIQUE_NAME_COUNT, Longer div 1000000, Shorter div 1000000,
-      UNIQUE_NAME_COUNT]));
-  Expect<Boolean>(Longer <= Shorter * UNIQUE_DOUBLING_PERCENT div 100 +
-    UNIQUE_SLACK_NANOSECONDS).ToBe(True);
+  if Long >= Batch then
+    Fail(Format('%d unique names took %d us against %d us for %d times %d', [
+      UNIQUE_LONG_COUNT, Long div 1000, Batch div 1000, UNIQUE_BOUND,
+      UNIQUE_SHORT_COUNT]));
+  Expect<Boolean>(Long < Batch).ToBe(True);
 end;
 
 begin
