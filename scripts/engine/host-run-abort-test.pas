@@ -163,8 +163,9 @@ begin
 end;
 
 { searchesUntilStopped(): the interrupt set after one search of a pattern, how many more searches go through before one
-  sees it (at most 8, the first count for searches that match, the second for searches that find nothing). Each takes
-  20,000 to 40,000 steps of the matcher, less than one look }
+  sees it (at most 8). The first count is for searches that match, the second for searches that find nothing: each takes
+  20,000 to 40,000 steps of the matcher, less than one look. The others are for a single skip to the next start
+  position over three million code units, by a text, by a set of characters and by lines, which looks on its way }
 function SearchesUntilStopped(AArgs: PValue; AArgc: Integer; var AResult: TValue): Boolean;
 
   function Count(const APattern: UnicodeString; const AText: UnicodeString; AMatches: Boolean): Integer;
@@ -185,7 +186,10 @@ function SearchesUntilStopped(AArgs: PValue; AArgc: Integer; var AResult: TValue
 
 begin
   AResult := StrFromUnicode(IntToStr(Count('(?:a|x)*b', StringOfChar(WideChar('a'), 10000) + 'b', True)) + ' ' +
-    IntToStr(Count('a[bc]', StringOfChar(WideChar('a'), 10000), False)));
+    IntToStr(Count('a[bc]', StringOfChar(WideChar('a'), 10000), False)) + ' ' +
+    IntToStr(Count('bc', StringOfChar(WideChar('a'), 3000000), False)) + ' ' +
+    IntToStr(Count('[b-h]', StringOfChar(WideChar('a'), 3000000), False)) + ' ' +
+    IntToStr(Count('(?m:^)b', StringOfChar(WideChar('a'), 3000000), False)));
   Result := True;
 end;
 
@@ -248,16 +252,22 @@ end;
 { the matches of a loop such as split's share one countdown to the matcher's next look (#3408): with the interrupt set,
   a few searches go through, each shorter than the 65,536 steps between two looks, and then one stops }
 procedure CheckMatchesShareCountdown(AEngine: TGocciaEngine);
-var RunResult: TGocciaRunResult; Space: Integer;
+var RunResult: TGocciaRunResult; Counts: TStringList;
 begin
   Check(InjectGlobalBinding('searchesUntilStopped', NewNativeFunction(@SearchesUntilStopped, 'searchesUntilStopped', 0)),
     'could not install searchesUntilStopped');
   RunResult := AEngine.Run('shared-countdown.js', 'searchesUntilStopped();');
   Check(RunResult.Ok, 'the searches failed: ' + RunResult.ErrorMessage);
-  Space := Pos(' ', RunResult.ResultText);
-  Check((StrToIntDef(Copy(RunResult.ResultText, 1, Space - 1), 8) <= 3) and
-    (StrToIntDef(Copy(RunResult.ResultText, Space + 1), 8) <= 3),
-    'searches went on after the interrupt (matching, failing): ' + RunResult.ResultText);
+  Counts := TStringList.Create;
+  try
+    Counts.Delimiter := ' ';
+    Counts.DelimitedText := UTF8Encode(RunResult.ResultText);
+    Check((Counts.Count = 5) and (StrToIntDef(Counts[0], 8) <= 3) and (StrToIntDef(Counts[1], 8) <= 3) and
+      (Counts[2] = '0') and (Counts[3] = '0') and (Counts[4] = '0'),
+      'searches went on after the interrupt (matching, failing, a skip by a text, a set, lines): ' + RunResult.ResultText);
+  finally
+    Counts.Free;
+  end;
 end;
 
 { A request while the completion value converts: the run is cancelled and has no value. }

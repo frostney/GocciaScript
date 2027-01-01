@@ -294,10 +294,14 @@ and the pattern's next searches ([ADR 0325](../adr/0325-the-searches-of-one-patt
 So the short searches of a loop over matches look as often as one long search. A back reference counts toward it three
 steps per code unit it compares, and each write of all the capture slots (two per group) a step per four slots: an
 attempt's clearing, a choice point's save and restore, a lookaround's copy in and out. So a pattern of thousands of
-groups looks as often as one of a few. The skip to the next start position that can match does not look: it reads the input once at most, about
-40 ms per 50 million code units on a desktop Mac. So `/(?:a|x)*b/.test(("a".repeat(20000) + "c").repeat(40))`, which ran
+groups looks as often as one of a few. The skip to the next start position that can match looks every 1,048,576 code
+units it reads, and brings the matcher's next look a step closer per 16 ([ADR
+0447](../adr/0447-a-regular-expression-search-scans-for-its-next-start-and-a-lazy-loop-for.md)). So `/(?:a|x)*b/.test(("a".repeat(20000) + "c").repeat(40))`, which ran
 18 s under `--timeout=100`, ends within a few milliseconds of it. The step limit is apart and unchanged: it counts per
-start position, and `Maximum regular expression step count exceeded` comes for the same patterns and inputs as before.
+start position.
+The matcher works out from a pattern what it can go past without trying, and reads that four code units at a time: a
+search the positions that cannot start a match (under `m`, `^` goes from line to line), and a lazy loop over one
+character, such as `[^;]*?`, the characters that what follows it cannot start with.
 
 The native loops over a search's matches look at all the limits every 1,024 matches, behind a countdown. These are
 `match` with a global pattern, `replace` and `replaceAll` with a pattern or a string, and `split` with a pattern. A
