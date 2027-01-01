@@ -1883,7 +1883,7 @@ end;
   throw, try, if, for, for-in, for-of, while, do-while, switch, with, a labeled statement); declarations, blocks
   and the empty statement are not, and a declarator's initializer is (CompileVarDecl) }
 procedure TCompiler.CovStatement(S: TGocciaASTNode);
-var I, Start: Integer; Sp: TGocciaSourceSpan; Starts: array of Integer; Counted: Boolean;
+var I, Start: Integer; Sp: TGocciaSourceSpan; Counted: Boolean;
 begin
   if not CovOn then Exit;
   Sp := S.Span;
@@ -1900,19 +1900,12 @@ begin
     for I := 0 to High(CovDirectives) do
       if CovDirectives[I] = S then Exit;
   { the labels, outermost first: each is a LabeledStatement that runs through its body }
-  if (S is TGocciaStatement) and (TGocciaStatement(S).LabelCount > 0) then
-  begin
-    SetLength(Starts, TGocciaStatement(S).LabelCount);
-    Start := Sp.StartOffset;
-    for I := 0 to High(Starts) do
+  if S is TGocciaStatement then
+    for I := TGocciaStatement(S).LabelCount - 1 downto 0 do
     begin
-      Starts[I] := CoverageLabelStart(Sp, Start);
-      if Starts[I] < 0 then Starts[I] := Start;
-      Start := Starts[I];
+      Start := TGocciaStatement(S).LabelOffsets[I];
+      if CovOnAt(Start) then CovCount(CoverageLocOfOffsets(Sp, Start, Sp.EndOffset), 0, 0);
     end;
-    for I := High(Starts) downto 0 do
-      if CovOnAt(Starts[I]) then CovCount(CoverageLocOfOffsets(Sp, Starts[I], Sp.EndOffset), 0, 0);
-  end;
   if Counted and CovOnAt(Sp.StartOffset) then CovCount(CoverageLocOfSpan(Sp), 0, 0);
 end;
 
@@ -10150,7 +10143,7 @@ begin
           { an accessor's own "use strict" directive (10.2.1.1: its code is strict mode code) }
           if HasUseStrictDirective(TGocciaGetterExpression(P.Accessor).Body) then PendingStrict := 1;
           NextSloppyEval := deuSloppyDirectEval in TGocciaGetterExpression(P.Accessor).DirectEvalUsage;
-          if CompileCoverage then CovFunctionNote(P.Accessor.Span, CoverageAccessorStart(P.Accessor.Span, P.Accessor.Span.StartOffset, 'get'), '');
+          if CompileCoverage then CovFunctionNote(P.Accessor.Span, P.StartOffset, '');
           T := Returning(TGocciaGetterExpression(P.Accessor).ReturnType).CompileFunction('get ' + P.StaticKey, NoParams, TGocciaGetterExpression(P.Accessor).Body,
             False, True, False, False, False, False);
           T^.SourceRange := TGocciaGetterExpression(P.Accessor).SourceRange;
@@ -10162,7 +10155,7 @@ begin
           ObjLiteralMethod := True;
           if HasUseStrictDirective(TGocciaSetterExpression(P.Accessor).Body) then PendingStrict := 1;
           NextSloppyEval := deuSloppyDirectEval in TGocciaSetterExpression(P.Accessor).DirectEvalUsage;
-          if CompileCoverage then CovFunctionNote(P.Accessor.Span, CoverageAccessorStart(P.Accessor.Span, P.Accessor.Span.StartOffset, 'set'), '');
+          if CompileCoverage then CovFunctionNote(P.Accessor.Span, P.StartOffset, '');
           T := CompileFunction('set ' + P.StaticKey, TGocciaSetterExpression(P.Accessor).Parameters,
             TGocciaSetterExpression(P.Accessor).Body, False, True, False, False, False, False);
           T^.SourceRange := TGocciaSetterExpression(P.Accessor).SourceRange;
@@ -10178,7 +10171,7 @@ begin
             ObjLiteralMethod := True;
             if HasUseStrictDirective(TGocciaGetterExpression(Pair.Value).Body) then PendingStrict := 1;
             NextSloppyEval := deuSloppyDirectEval in TGocciaGetterExpression(Pair.Value).DirectEvalUsage;
-            if CompileCoverage then CovFunctionNote(Pair.Value.Span, CoverageAccessorStart(Pair.Value.Span, Pair.Value.Span.StartOffset, 'get'), '');
+            if CompileCoverage then CovFunctionNote(Pair.Value.Span, P.StartOffset, '');
             T := Returning(TGocciaGetterExpression(Pair.Value).ReturnType).CompileFunction('get', NoParams, TGocciaGetterExpression(Pair.Value).Body,
               False, True, False, False, False, False);
             T^.SourceRange := TGocciaGetterExpression(Pair.Value).SourceRange;
@@ -10191,7 +10184,7 @@ begin
             ObjLiteralMethod := True;
             if HasUseStrictDirective(TGocciaSetterExpression(Pair.Value).Body) then PendingStrict := 1;
             NextSloppyEval := deuSloppyDirectEval in TGocciaSetterExpression(Pair.Value).DirectEvalUsage;
-            if CompileCoverage then CovFunctionNote(Pair.Value.Span, CoverageAccessorStart(Pair.Value.Span, Pair.Value.Span.StartOffset, 'set'), '');
+            if CompileCoverage then CovFunctionNote(Pair.Value.Span, P.StartOffset, '');
             T := CompileFunction('set', TGocciaSetterExpression(Pair.Value).Parameters,
               TGocciaSetterExpression(Pair.Value).Body, False, True, False, False, False, False);
             T^.SourceRange := TGocciaSetterExpression(Pair.Value).SourceRange;

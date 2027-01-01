@@ -196,9 +196,8 @@ type
       together dominate the per-hit cost of a coverage run. }
     FLastLookupPath: string;
     FLastLookupFile: TGocciaFileCoverage;
-    { Raw spellings of files that are engine code, not user source (the
-      bootstrap shims), and the record their hits go to instead, which is in
-      no report. }
+    { Canonical report keys of the files that are left out, and the record
+      their hits go to instead, which is in no report. }
     FExcludedFiles: TGocciaCoveragePathMap;
     FDiscardedFile: TGocciaFileCoverage;
     { AFilePath must already be canonical. }
@@ -214,7 +213,7 @@ type
 
     { Make sure the file has a record, so a report lists it even when it has no statements. }
     procedure RegisterSourceFile(const AFilePath: string);
-    { Leave the file named AFilePath, exactly as the VM reports it, out of
+    { Leave the file named AFilePath out of
       every report: its hits are recorded nowhere, and a record it has goes.
       For engine code that runs as bytecode, such as a bootstrap shim, and
       for a file whose `istanbul ignore file` comment asks for it. }
@@ -275,20 +274,6 @@ function CoverageLocKey(const ALoc: TGocciaCoverageLoc): string;
 function CoverageLocOfSpan(const ASpan: TGocciaSourceSpan): TGocciaCoverageLoc;
 function CoverageLocOfOffsets(const ASpan: TGocciaSourceSpan;
   const AStartOffset, AEndOffset: Integer): TGocciaCoverageLoc;
-
-{ Whether a colon is what comes before AOffset: whether the pattern there has a key, as the
-  second of `a = 1, key: b = 2` has. }
-function CoverageFollowsColon(const ASpan: TGocciaSourceSpan; const AOffset: Integer): Boolean;
-
-{ The offset where the label ahead of the statement at AOffset starts (`outer:` in `outer: for (...)`), or -1 when
-  no label precedes it. Coverage works from a statement's span, which starts after its labels, so it finds each
-  label's start in the source text. }
-function CoverageLabelStart(const ASpan: TGocciaSourceSpan; const AOffset: Integer): Integer;
-
-{ The offset of the `get` or `set` keyword that ends just before AOffset (an accessor's span starts at its name), or
-  AOffset when no such keyword precedes it. }
-function CoverageAccessorStart(const ASpan: TGocciaSourceSpan; const AOffset: Integer;
-  const AKeyword: string): Integer;
 
 { The offset where the identifier of the function whose node starts at AStartOffset begins (after `export`,
   `default`, `async`, `function` and `*`), or -1 when the name is not there. }
@@ -430,11 +415,6 @@ begin
     ((AChar >= 'a') and (AChar <= 'z')) or (AChar = '_') or (AChar = '$') or (Ord(AChar) >= $80);
 end;
 
-function IsSpaceChar(const AChar: Char): Boolean;
-begin
-  Result := (AChar = ' ') or (AChar = #9) or (AChar = #10) or (AChar = #13);
-end;
-
 { the offset (0-based) after the whitespace and comments that start at AOffset }
 function SkipTrivia(const ASource: string; const AOffset: Integer): Integer;
 var
@@ -463,114 +443,6 @@ begin
       Exit;
     end;
   end;
-end;
-
-{ the 1-based index of the last character before I's whitespace and comments, scanning back from I: a block
-  comment is skipped whole, and a line comment when the scan steps back over the line break that ends it (the
-  first // on that line outside a string starts it); 0 at the start of the source }
-function BackOverTrivia(const ASource: string; I: Integer): Integer;
-var
-  LineStart, J: Integer;
-  Quote: Char;
-begin
-  while I > 0 do
-  begin
-    if ASource[I] = #10 then
-    begin
-      { the line before this break: a // in it starts a comment to its end }
-      LineStart := I - 1;
-      while (LineStart > 0) and (ASource[LineStart] <> #10) do Dec(LineStart);
-      Inc(LineStart);
-      Quote := #0;
-      J := LineStart;
-      while J < I - 1 do
-      begin
-        if Quote <> #0 then
-        begin
-          if ASource[J] = '\' then Inc(J)
-          else if ASource[J] = Quote then Quote := #0;
-        end
-        else if (ASource[J] = '"') or (ASource[J] = '''') or (ASource[J] = '`') then Quote := ASource[J]
-        else if (ASource[J] = '/') and (ASource[J + 1] = '/') then Break;
-        Inc(J);
-      end;
-      if J < I - 1 then I := J - 1
-      else Dec(I);
-    end
-    else if IsSpaceChar(ASource[I]) then Dec(I)
-    else if (I > 1) and (ASource[I] = '/') and (ASource[I - 1] = '*') then
-    begin
-      J := I - 2;
-      while (J > 1) and not ((ASource[J - 1] = '/') and (ASource[J] = '*')) do Dec(J);
-      if J <= 1 then Exit(I);
-      I := J - 2;
-    end
-    else Break;
-  end;
-  Result := I;
-end;
-
-function CoverageFollowsColon(const ASpan: TGocciaSourceSpan; const AOffset: Integer): Boolean;
-var
-  Source: string;
-  I: Integer;
-begin
-  Source := ASpan.Source;
-  I := BackOverTrivia(Source, AOffset);
-  Result := (I > 0) and (Source[I] = ':');
-end;
-
-function CoverageLabelStart(const ASpan: TGocciaSourceSpan; const AOffset: Integer): Integer;
-var
-  Source: string;
-  I, Stop: Integer;
-begin
-  Result := -1;
-  if ASpan.Coordinates = nil then Exit;
-  Source := ASpan.Source;
-  I := AOffset;
-  if I > Length(Source) then Exit;
-  { back over whitespace and comments to the colon }
-  I := BackOverTrivia(Source, I);
-  if (I <= 0) or (Source[I] <> ':') then Exit;
-  I := BackOverTrivia(Source, I - 1);
-  Stop := I;
-  while (I > 0) and IsIdentifierChar(Source[I]) do Dec(I);
-  if I = Stop then Exit;
-  Result := I;
-end;
-
-function CoverageAccessorStart(const ASpan: TGocciaSourceSpan; const AOffset: Integer;
-  const AKeyword: string): Integer;
-var
-  Source: string;
-  I, Depth: Integer;
-begin
-  Result := AOffset;
-  if ASpan.Coordinates = nil then Exit;
-  Source := ASpan.Source;
-  I := AOffset;
-  if I > Length(Source) then Exit;
-  { a computed key's span starts at its closing bracket }
-  if (I < Length(Source)) and (Source[I + 1] = ']') then Inc(I);
-  I := BackOverTrivia(Source, I);
-  { a computed key: back over its brackets }
-  if (I > 0) and (Source[I] = ']') then
-  begin
-    Depth := 0;
-    while I > 0 do
-    begin
-      if Source[I] = ']' then Inc(Depth)
-      else if Source[I] = '[' then Dec(Depth);
-      Dec(I);
-      if Depth = 0 then Break;
-    end;
-    I := BackOverTrivia(Source, I);
-  end;
-  if I < Length(AKeyword) then Exit;
-  if Copy(Source, I - Length(AKeyword) + 1, Length(AKeyword)) <> AKeyword then Exit;
-  if (I - Length(AKeyword) > 0) and IsIdentifierChar(Source[I - Length(AKeyword)]) then Exit;
-  Result := I - Length(AKeyword);
 end;
 
 function CoverageFunctionNameStart(const ASpan: TGocciaSourceSpan;
@@ -1088,17 +960,20 @@ end;
 
 function TGocciaCoverageTracker.FileFor(
   const AFilePath: string): TGocciaFileCoverage;
+var
+  Canonical: string;
 begin
   if Assigned(FLastLookupFile) and (AFilePath = FLastLookupPath) then
     Exit(FLastLookupFile);
-  if (FExcludedFiles.Count > 0) and FExcludedFiles.ContainsKey(AFilePath) then
+  Canonical := CanonicalizePath(AFilePath);
+  if FExcludedFiles.ContainsKey(Canonical) then
   begin
     if not Assigned(FDiscardedFile) then
       FDiscardedFile := TGocciaFileCoverage.Create(AFilePath);
     Result := FDiscardedFile;
   end
   else
-    Result := GetOrCreateFile(CanonicalizePath(AFilePath));
+    Result := GetOrCreateFile(Canonical);
   FLastLookupPath := AFilePath;
   FLastLookupFile := Result;
 end;
@@ -1108,11 +983,11 @@ var
   Canonical: string;
   Recorded: TGocciaFileCoverage;
 begin
-  if FExcludedFiles.ContainsKey(AFilePath) then
-    Exit;
-  FExcludedFiles.Add(AFilePath, AFilePath);
-  FLastLookupFile := nil;
   Canonical := CanonicalizePath(AFilePath);
+  if FExcludedFiles.ContainsKey(Canonical) then
+    Exit;
+  FExcludedFiles.Add(Canonical, Canonical);
+  FLastLookupFile := nil;
   if FFiles.TryGetValue(Canonical, Recorded) then
   begin
     FFiles.Remove(Canonical);
@@ -1191,7 +1066,7 @@ var
 begin
   if (ASource = nil) or (ASource.Files = nil) then Exit;
 
-  { a file left out on one thread has no record here either, such as the one a runner makes before it starts a file }
+  { a file left out on one thread has no record here, whichever tracker it comes from and in whatever order }
   IterState := 0;
   while ASource.FExcludedFiles.GetNextEntry(IterState, Key, ResolvedPath) do
     ExcludeFile(Key);
@@ -1199,6 +1074,8 @@ begin
   IterState := 0;
   while ASource.Files.GetNextEntry(IterState, Key, SrcFile) do
   begin
+    if FExcludedFiles.ContainsKey(Key) then
+      Continue;
     DstFile := GetOrCreateFile(Key);
 
     { sites are matched by location: each thread registered them in its own order, so an index means

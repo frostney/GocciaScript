@@ -12,10 +12,12 @@ interface
 type
   TGocciaCoverageHintKind = (chkNext, chkIf, chkElse, chkFile);
 
-  { A hint before a token: Offset is the token's, 0-based. Of the hints
-    between two tokens the last one counts. }
+  { A hint before a token: Offset is the token's, 0-based, and CommentsStart
+    that of the first comment before it. Of the hints between two tokens the
+    last one counts. }
   TGocciaCoverageHint = record
     Kind: TGocciaCoverageHintKind;
+    CommentsStart: Integer;
     Offset: Integer;
   end;
 

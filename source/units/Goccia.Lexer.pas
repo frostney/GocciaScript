@@ -326,6 +326,7 @@ const
   // starts small and doubles.
   SPLIT_INITIAL_CAPACITY = 4;
   KEPT_INITIAL_CAPACITY = 8;
+  HINT_INITIAL_CAPACITY = 4;
   KEPT_CAPACITY_GROWTH = 2;
   SPLIT_CAPACITY_GROWTH = 2;
 
@@ -1307,8 +1308,11 @@ begin
   Comments := TakeComments;
   Count := 0;
   Pending := False;
+  Next := -1;
   for I := 0 to High(Comments) do
   begin
+    if Comments[I].StartOffset <> Next then
+      Hint.CommentsStart := Comments[I].StartOffset;
     if ReadCoverageHint(FSource, Comments[I], Kind) then
       if Kind = chkFile then
         Result.IgnoreFile := True
@@ -1317,17 +1321,16 @@ begin
         Hint.Kind := Kind;
         Pending := True;
       end;
-    if not Pending then
-      Continue;
     Next := Comments[I].EndOffset;
     while (Next < Length(FSource)) and
       IsECMAScriptWhitespaceCodePoint(Ord(FSource[Next + 1])) do
       Inc(Next);
-    if (I < High(Comments)) and (Comments[I + 1].StartOffset = Next) then
+    if not Pending or
+       ((I < High(Comments)) and (Comments[I + 1].StartOffset = Next)) then
       Continue;
     Hint.Offset := Next;
     if Count = Length(Result.Items) then
-      SetLength(Result.Items, Count * 2 + 4);
+      SetLength(Result.Items, Count * 2 + HINT_INITIAL_CAPACITY);
     Result.Items[Count] := Hint;
     Inc(Count);
     Pending := False;

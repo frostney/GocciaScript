@@ -8895,14 +8895,17 @@ await section("Coverage: Istanbul's ignore comments...", async () => {
       "const bare = (/* istanbul ignore next */ p = on && 1, q = 2) => p + q;",                   // 15
       "bare(1);",                                                                                 // 16
       "const later = /* istanbul ignore next */ () => on;",                                       // 17
+      "for (const /* istanbul ignore next */ [item = on && 1] of [[]]) item;",                    // 18
+      "for (/* istanbul ignore next */ const { item = on && 1 } of [{}]) item;",                  // 19
     ]), {
       statements: ["1:11-1:12 x1", "5:0-5:18 x1", "7:0-7:32 x1", "7:10-7:15 x1", "9:0-9:13 x1", "9:8-9:13 x1",
         "10:15-10:60 x1", "11:15-11:58 x1", "12:0-12:85 x1", "12:22-12:27 x0", "12:78-12:83 x1", "13:72-13:81 x0",
-        "14:57-14:64 x1", "15:13-15:69 x1", "15:64-15:69 x1", "16:0-16:8 x1", "17:41-17:49 x1"],
+        "14:57-14:64 x1", "15:13-15:69 x1", "15:64-15:69 x1", "16:0-16:8 x1", "17:41-17:49 x1", "18:0-18:69 x1",
+        "18:64-18:69 x1", "19:0-19:71 x1", "19:66-19:71 x1"],
       functions: ["(anonymous_0) 13:62-13:63 x0", "(anonymous_1) 15:13-15:14 x1"],
       branches: ["if - x1", "if 7:0-7:32 x1", "if 9:0-9:13 x1", "binary-expr 10:15-10:17 x1, 10:56-10:60 x0",
-        "cond-expr 11:54-11:58 x0", "switch 12:14-12:27 x0, 12:69-12:83 x1", "binary-expr 14:57-14:59 x1, 14:63-14:64 x1",
-        "default-arg 15:58-15:59 x1"],
+        "cond-expr 11:54-11:58 x0", "switch 12:14-12:27 x0, 12:69-12:83 x1",
+        "binary-expr 14:57-14:59 x1, 14:63-14:64 x1", "default-arg 15:58-15:59 x1"],
     });
 
     // A comment goes to the outermost node that starts right after it. It counts for nothing when the instrumenter
@@ -8918,12 +8921,28 @@ await section("Coverage: Istanbul's ignore comments...", async () => {
       "/* istanbul ignore nextly */",
       "value;",
       "named: var later = /* istanbul ignore next */ () => on;",
+      "`${(() => { named: // istanbul ignore if: this is no if statement",
+      "  for (const item of [on]) item; return 1; })()}`;",
+      "`${({ get // istanbul ignore if: this is no if statement",
+      "  half() { return on / 2; } }).half}`;",
     ]), {
       statements: ["1:11-1:12 x1", "1:19-1:27 x1", "1:26-1:27 x2", "2:0-2:43 x1", "3:41-3:48 x1", "4:103-4:105 x1",
-        "6:0-6:14 x1", "6:8-6:14 x1", "8:0-8:6 x1", "9:0-9:55 x1", "9:46-9:54 x1", "9:52-9:54 x0"],
-      functions: ["(anonymous_0) 1:19-1:20 x2", "(anonymous_1) 9:46-9:47 x0"],
+        "6:0-6:14 x1", "6:8-6:14 x1", "8:0-8:6 x1", "9:0-9:55 x1", "9:46-9:54 x1", "9:52-9:54 x0", "10:0-11:50 x1",
+        "10:12-11:32 x1", "11:2-11:32 x1", "11:27-11:32 x1", "11:33-11:42 x1",
+        "12:0-13:38 x1", "13:11-13:25 x1"],
+      functions: ["(anonymous_0) 1:19-1:20 x2", "(anonymous_1) 9:46-9:47 x0", "(anonymous_2) 10:4-10:5 x1",
+        "(anonymous_3) 12:6-12:7 x1"],
       branches: ["binary-expr 2:33-2:35 x1, 2:39-2:40 x0", "binary-expr 3:41-3:43 x1, 3:47-3:48 x0",
         "default-arg 4:43-4:50 x1", "binary-expr 4:43-4:45 x1, 4:49-4:50 x0", "if 6:0-6:14 x1"],
+    });
+
+    expectShape("The comment before an exported class's superclass", await report("exported-class.js", [
+      "const on = 0;",
+      "export default class extends (/* istanbul ignore next */ on || Object) {}",
+    ]), {
+      statements: ["1:11-1:12 x1"],
+      functions: [],
+      branches: ["binary-expr 2:57-2:59 x1, 2:63-2:69 x1"],
     });
 
     console.log("Loader: coverage of a JSX file reads its ignore comments...");

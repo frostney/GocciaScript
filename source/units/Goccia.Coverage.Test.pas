@@ -314,7 +314,6 @@ begin
   end;
 end;
 
-{ Compiling a site again (the code of a finally block runs through two paths) must count into the same statement. }
 procedure TTestCoverage.TestExcludingAFileDropsItsRecord;
 var
   Tracker: TGocciaCoverageTracker;
@@ -325,6 +324,7 @@ begin
     Tracker.ExcludeFile(WORKER_FILE);
     Tracker.RecordStatementHit(WORKER_FILE, 0);
     Tracker.RegisterSourceFile(WORKER_FILE);
+    Tracker.RegisterSourceFile(ExpandFileName(WORKER_FILE));
     Expect<Boolean>(Assigned(Tracker.GetFileCoverage(WORKER_FILE))).ToBe(False);
   finally
     Tracker.Free;
@@ -333,22 +333,29 @@ end;
 
 procedure TTestCoverage.TestMergeDropsAFileThatTheSourceExcludes;
 var
-  Merged, Worker: TGocciaCoverageTracker;
+  Merged, Worker, Other: TGocciaCoverageTracker;
 begin
   Merged := TGocciaCoverageTracker.Create;
   Worker := TGocciaCoverageTracker.Create;
+  Other := TGocciaCoverageTracker.Create;
   try
     { A runner registers each file it is given before a worker reads it. }
     Merged.RegisterSourceFile(WORKER_FILE);
     Worker.ExcludeFile(WORKER_FILE);
     Merged.MergeFrom(Worker);
     Expect<Boolean>(Assigned(Merged.GetFileCoverage(WORKER_FILE))).ToBe(False);
+    { Another worker can have the record of a file that it did not read. }
+    Other.RegisterSourceFile(WORKER_FILE);
+    Merged.MergeFrom(Other);
+    Expect<Boolean>(Assigned(Merged.GetFileCoverage(WORKER_FILE))).ToBe(False);
   finally
+    Other.Free;
     Worker.Free;
     Merged.Free;
   end;
 end;
 
+{ Compiling a site again (the code of a finally block runs through two paths) must count into the same statement. }
 procedure TTestCoverage.TestRegisteringASiteTwiceReturnsOneIndex;
 var
   FileCov: TGocciaFileCoverage;

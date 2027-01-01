@@ -55,9 +55,9 @@ uses
 
   Goccia.AST.Expressions,
   Goccia.AST.Statements,
-  Goccia.Coverage,
   Goccia.NativeStackBounds,
   Goccia.SourceSpan,
+  Goccia.TextSemantics,
   Goccia.Token;
 
 type
@@ -93,6 +93,8 @@ type
     FHints: TGocciaCoverageHints;
     FOwners: array of THintOwner;
     FStackFloor: PtrUInt;
+    function FirstHintFrom(const AOffset: Integer): Integer;
+    function HintFollowsColon(const AOffset: Integer): Boolean;
     procedure Give(const AFrom, ATo: Integer; const AOwner: THintOwner);
     procedure GiveToPart(const AStart, AEnd: Integer; const AIsVisited: Boolean);
     procedure GiveToNobody(const AFrom, ATo: Integer);
@@ -100,6 +102,7 @@ type
     procedure PushFrame(const ANode: TGocciaASTNode; const AStart, AEnd: Integer);
     procedure PopFrame;
     procedure GiveLabelHints(const AStatement: TGocciaStatement);
+    procedure GiveLoopHeadHints(const ALoop: TGocciaASTNode);
     procedure VisitDeclarator(const AStart: Integer;
       const APattern: TGocciaASTNode; const AInitializer: TGocciaExpression;
       const ACounterIsHoisted: Boolean);
@@ -118,6 +121,8 @@ type
 
 const
   LOGICAL_OPERATORS = [gttAnd, gttOr, gttNullishCoalescing];
+  INITIAL_FRAME_CAPACITY = 64;
+  INITIAL_RANGE_CAPACITY = 8;
 
 { THintResolver }
 
@@ -132,10 +137,43 @@ begin
     FOwners[I] := Default(THintOwner);
   FCoordinates := AProgram.Body[0].Span.Coordinates;
   FStackFloor := NativeStackWalkLimit;
-  SetLength(FFrames, 64);
+  SetLength(FFrames, INITIAL_FRAME_CAPACITY);
   FDepth := 0;
   PushFrame(AProgram, 0, 0);
   AProgram.ForEachChild(Self);
+end;
+
+{ The index of the first hint at AOffset or after it. }
+function THintResolver.FirstHintFrom(const AOffset: Integer): Integer;
+var
+  Limit, Middle: Integer;
+begin
+  Result := 0;
+  Limit := Length(FHints.Items);
+  while Result < Limit do
+  begin
+    Middle := (Result + Limit) div 2;
+    if FHints.Items[Middle].Offset < AOffset then
+      Result := Middle + 1
+    else
+      Limit := Middle;
+  end;
+end;
+
+{ Whether a hint at AOffset is after a colon, as in `key: a = 1`. }
+function THintResolver.HintFollowsColon(const AOffset: Integer): Boolean;
+var
+  Index, Last: Integer;
+begin
+  Index := FirstHintFrom(AOffset);
+  if (Index = Length(FHints.Items)) or
+     (FHints.Items[Index].Offset <> AOffset) then
+    Exit(False);
+  Last := FHints.Items[Index].CommentsStart;
+  while (Last > 0) and
+    IsECMAScriptWhitespaceCodePoint(Ord(FCoordinates.Text[Last])) do
+    Dec(Last);
+  Result := (Last > 0) and (FCoordinates.Text[Last] = ':');
 end;
 
 { The hints from AFrom through ATo are AOwner's. An outer node is given its
@@ -143,23 +181,13 @@ end;
 procedure THintResolver.Give(const AFrom, ATo: Integer;
   const AOwner: THintOwner);
 var
-  Low_, High_, Middle: Integer;
+  I: Integer;
 begin
-  Low_ := 0;
-  High_ := Length(FHints.Items);
-  while Low_ < High_ do
+  I := FirstHintFrom(AFrom);
+  while (I < Length(FHints.Items)) and (FHints.Items[I].Offset <= ATo) do
   begin
-    Middle := (Low_ + High_) div 2;
-    if FHints.Items[Middle].Offset < AFrom then
-      Low_ := Middle + 1
-    else
-      High_ := Middle;
-  end;
-  while (Low_ < Length(FHints.Items)) and
-    (FHints.Items[Low_].Offset <= ATo) do
-  begin
-    FOwners[Low_] := AOwner;
-    Inc(Low_);
+    FOwners[I] := AOwner;
+    Inc(I);
   end;
 end;
 
@@ -214,6 +242,33 @@ var
 begin
   for I := 0 to AStatement.LabelCount - 1 do
     GiveToPart(AStatement.LabelOffsets[I], AStatement.Span.EndOffset, True);
+end;
+
+{ The pattern that a loop's head declares is a declarator in a declaration for
+  Babel. The tree has neither. Only the declaration's keyword has a hint that
+  counts before the pattern: one before `await` or `(` is in front of no
+  node. A head that declares a name alone has nothing to leave out. }
+procedure THintResolver.GiveLoopHeadHints(const ALoop: TGocciaASTNode);
+var
+  Pattern: TGocciaDestructuringPattern;
+  I, Start: Integer;
+begin
+  if ALoop is TGocciaForInStatement then
+    Pattern := TGocciaForInStatement(ALoop).BindingPattern
+  else
+    Pattern := TGocciaForOfStatement(ALoop).BindingPattern;
+  if not Assigned(Pattern) then
+    Exit;
+  GiveToPart(Pattern.Span.StartOffset, Pattern.Span.EndOffset, True);
+  I := FirstHintFrom(ALoop.Span.StartOffset + 1);
+  while (I < Length(FHints.Items)) and
+    (FHints.Items[I].Offset < Pattern.Span.StartOffset) do
+  begin
+    Start := FHints.Items[I].Offset;
+    if FCoordinates.Text[Start + 1] in ['c', 'l', 'v'] then
+      GiveToPart(Start, Pattern.Span.EndOffset, True);
+    Inc(I);
+  end;
 end;
 
 { A function that a declarator names keeps its hint where the instrumenter
@@ -279,8 +334,7 @@ begin
       // The `a = 1` of `{ a = 1 }` is a property and its pattern: a hint is
       // the property's, which the instrumenter does not visit.
       if (Properties[I].Pattern is TGocciaAssignmentDestructuringPattern) and
-         not CoverageFollowsColon(Properties[I].Pattern.Span,
-           FFrames[FDepth - 1].ChildStart) then
+         not HintFollowsColon(FFrames[FDepth - 1].ChildStart) then
         LoseChildHints;
     end;
     Exit;
@@ -294,7 +348,10 @@ begin
     ANode.ForEachChild(Self);
     { The value of a default. }
     if ANode is TGocciaAssignmentDestructuringPattern then
-      LoseChildHints;
+      LoseChildHints
+    else if (ANode is TGocciaForInStatement) or
+            (ANode is TGocciaForOfStatement) then
+      GiveLoopHeadHints(ANode);
     Exit;
   end;
   Hoisted := CounterIsHoisted(ANode);
@@ -329,16 +386,27 @@ begin
     not Assigned(Parent.Node) and (Parent.PartKind = apkStaticBlock));
 end;
 
+{ The class that ANode declares under AParent, or nil. `export default class` is
+  a declaration for Babel and an expression in the tree. }
+function DeclaredClass(
+  const ANode, AParent: TGocciaASTNode): TGocciaClassDefinition;
+begin
+  if ANode is TGocciaClassDeclaration then
+    Exit(TGocciaClassDeclaration(ANode).ClassDefinition);
+  if (ANode is TGocciaClassExpression) and
+     (AParent is TGocciaExportDefaultDeclaration) and
+     TGocciaExportDefaultDeclaration(AParent).IsDirectDeclaration then
+    Exit(TGocciaClassExpression(ANode).ClassDefinition);
+  Result := nil;
+end;
+
 { Whether the instrumenter's visitor has an entry for nodes of ANode's type. }
 function THintResolver.IsVisited(const ANode: TGocciaASTNode): Boolean;
 begin
   if ANode is TGocciaBinaryExpression then
     Exit(TGocciaBinaryExpression(ANode).Operator in LOGICAL_OPERATORS);
   if ANode is TGocciaClassExpression then
-    { `export default class` is a declaration. }
-    Exit((FFrames[FDepth - 1].Node is TGocciaExportDefaultDeclaration) and
-      TGocciaExportDefaultDeclaration(FFrames[FDepth - 1].Node)
-        .IsDirectDeclaration);
+    Exit(Assigned(DeclaredClass(ANode, FFrames[FDepth - 1].Node)));
   Result := (ANode is TGocciaStatement) or
     (ANode is TGocciaCaseClause) or
     (ANode is TGocciaFunctionExpression) or
@@ -366,6 +434,7 @@ var
   Frame: TFrame;
   HintStart, NodeEnd: Integer;
   Owner: THintOwner;
+  Declared: TGocciaClassDefinition;
 begin
   if not Assigned(ANode) then
     Exit;
@@ -421,10 +490,14 @@ begin
       if NodeEnd > EndOffset then
         EndOffset := NodeEnd;
     end;
-    { A class expression's superclass has no counter put around it. }
-    if (Node is TGocciaClassDeclaration) and
-       (TGocciaClassDeclaration(Node).ClassDefinition.SuperClassExpression =
-        ANode) then
+  end;
+
+  { A class expression's superclass has no counter put around it. }
+  if FDepth > 1 then
+  begin
+    Declared := DeclaredClass(FFrames[FDepth - 1].Node,
+      FFrames[FDepth - 2].Node);
+    if Assigned(Declared) and (Declared.SuperClassExpression = ANode) then
       LoseChildHints;
   end;
 end;
@@ -494,7 +567,7 @@ var
   procedure Ignore(const AStart, AEnd: Integer);
   begin
     if Count = Length(FRanges) then
-      SetLength(FRanges, Count * 2 + 8);
+      SetLength(FRanges, Count * 2 + INITIAL_RANGE_CAPACITY);
     FRanges[Count].StartOffset := AStart;
     FRanges[Count].EndOffset := AEnd;
     Inc(Count);
@@ -578,21 +651,21 @@ end;
 
 function TGocciaCoverageIgnoredCode.Ignores(const AOffset: Integer): Boolean;
 var
-  Low_, High_, Middle: Integer;
+  Index, Limit, Middle: Integer;
 begin
   { The first range that ends after AOffset. }
-  Low_ := 0;
-  High_ := Length(FRanges);
-  while Low_ < High_ do
+  Index := 0;
+  Limit := Length(FRanges);
+  while Index < Limit do
   begin
-    Middle := (Low_ + High_) div 2;
+    Middle := (Index + Limit) div 2;
     if FRanges[Middle].EndOffset <= AOffset then
-      Low_ := Middle + 1
+      Index := Middle + 1
     else
-      High_ := Middle;
+      Limit := Middle;
   end;
-  Result := (Low_ < Length(FRanges)) and
-    (FRanges[Low_].StartOffset <= AOffset);
+  Result := (Index < Length(FRanges)) and
+    (FRanges[Index].StartOffset <= AOffset);
 end;
 
 function TGocciaCoverageIgnoredCode.HasHint(const ANode: TGocciaASTNode;
