@@ -820,6 +820,8 @@ end;
 type
   TFdLibmReductionTests = class(TTestSuite)
   private
+    procedure CheckBits(const AName: string; AValue: Double;
+      AExpected: UInt64);
     procedure TestHardestReduction;
   public
     procedure SetupTests; override;
@@ -831,6 +833,13 @@ begin
     TestHardestReduction);
 end;
 
+procedure TFdLibmReductionTests.CheckBits(const AName: string; AValue: Double;
+  AExpected: UInt64);
+begin
+  Expect<string>(AName + ' ' + IntToHex(DoubleToBits(AValue), 16)).ToBe(
+    AName + ' ' + IntToHex(AExpected, 16));
+end;
+
 { No Double beyond pi/4 lies nearer to a multiple of pi/2: it is 4.7e-19 away.
   The expected values are the nearest Doubles to the true ones. }
 procedure TFdLibmReductionTests.TestHardestReduction;
@@ -840,12 +849,12 @@ begin
   { 6381956970095103 * 2^797 = 5.319372648326541e+255, in bits because FPC
     3.3.1+25 reads the decimal as the Double below it }
   X := BitsToDouble($7506AC5B262CA1FF);
-  Expect<UInt64>(DoubleToBits(FdlibmSin(X))).ToBe($3FF0000000000000);
-  Expect<UInt64>(DoubleToBits(FdlibmCos(X))).ToBe(UInt64($BC214AE72E6BA22F));
-  Expect<UInt64>(DoubleToBits(FdlibmTan(X))).ToBe(UInt64($C3BD9BA9A7975636));
-  Expect<UInt64>(DoubleToBits(FdlibmSin(-X))).ToBe(UInt64($BFF0000000000000));
-  Expect<UInt64>(DoubleToBits(FdlibmCos(-X))).ToBe(UInt64($BC214AE72E6BA22F));
-  Expect<UInt64>(DoubleToBits(FdlibmTan(-X))).ToBe($43BD9BA9A7975636);
+  CheckBits('sin(x)', FdlibmSin(X), $3FF0000000000000);
+  CheckBits('cos(x)', FdlibmCos(X), UInt64($BC214AE72E6BA22F));
+  CheckBits('tan(x)', FdlibmTan(X), UInt64($C3BD9BA9A7975636));
+  CheckBits('sin(-x)', FdlibmSin(-X), UInt64($BFF0000000000000));
+  CheckBits('cos(-x)', FdlibmCos(-X), UInt64($BC214AE72E6BA22F));
+  CheckBits('tan(-x)', FdlibmTan(-X), $43BD9BA9A7975636);
 end;
 
 begin
