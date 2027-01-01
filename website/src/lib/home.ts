@@ -1,9 +1,7 @@
 // The words and the code of the home page, shared by the page and its Markdown
-// alternate. The texts have their code and their links in them
-// (inline-text.ts). Every example printed what is shown here when it ran on
-// 0.23.0, but the seed and the error for `==` are from 0.25.0; for an error,
-// the page has its first line, and the runner may add a suggestion and the
-// place in the code. The Pascal samples are parts of one program.
+// alternate. The texts have their code and their links in them (inline-text.ts). Every example printed what is shown here when it ran on 0.23.0,
+// but the error for `==` has the words it got in 0.25.0; for an error, the page has its first line, and the runner may add a suggestion
+// and the place in the code. The Pascal samples are parts of one program.
 
 import { GITHUB_REPO_URL } from "./github";
 
@@ -308,6 +306,7 @@ console.log(String(now).slice(0, 16), "roll:", roll);`,
         options: "--deterministic",
         output: { text: "1970-01-01T00:00 roll: 18", tone: "passed" },
       },
+      // This one ran on 0.25.0, the first release with seeds.
       {
         id: "seeded",
         label: "With a seed",
