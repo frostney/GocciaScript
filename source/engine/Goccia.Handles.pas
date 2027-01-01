@@ -1532,20 +1532,17 @@ begin
 end;
 
 function TGocciaValues.ToBytes(const AHandle: TGocciaHandle): TBytes;
-var U: TValuesUse; P: PByte; N: Int64; Ok: Boolean;
+var U: TValuesUse; Ok: Boolean;
 begin
   BeginUse(U, False);
   try
     Ok := False;
-    case ReadBytesOf(ValueOf(AHandle), P, N) of
+    case CopyBytesOf(ValueOf(AHandle), Result) of
       brRead: Ok := True;
       brNoBytes: ThrowTypeError('ToBytes expects an ArrayBuffer, a typed array or a DataView');
       brOutOfBounds: ThrowTypeError('The ArrayBuffer is detached, or no longer covers the view');
     end;
     Need(U, Ok);
-    Result := nil;
-    SetLength(Result, N);
-    if N > 0 then Move(P^, Result[0], N);
   finally
     EndUse(U);
   end;

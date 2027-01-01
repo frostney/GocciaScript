@@ -12,7 +12,7 @@
 - **Node-addressed modules** — `node:async_hooks` provides `AsyncLocalStorage` and `AsyncResource` at Node's own address, with engine-level async-context propagation; see [Async Context](built-ins-async-context.md)
 - **Sandbox modules** — `GocciaRunner`'s sandbox mode, and an embedded engine with files in memory, install import-only `"fs"`, `"goccia"` and `"goccia:search"` modules for sandbox filesystem, shell/nested-execution access and file search; they are not globals
 - **ECMAScript shims** — Legacy standard names such as global `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `Date`, `__proto__`, and legacy getter/setter helpers are listed in Goccia.shims
-- **Adding new built-ins** — See [Adding Built-in Types](adding-built-in-types.md) for the step-by-step recipe
+- **Adding new built-ins** — See [Adding Built-in Types](adding-built-in-types.md) for the step-by-step recipe, and [Adding a `goccia:` Module](adding-host-modules.md) for a module
 - **Always-present globals** — `globalThis` and `Goccia` namespace are registered after all built-ins
 
 GocciaScript provides a set of built-in global objects that mirror JavaScript's standard library. Core language built-ins are implemented in the engine's Pascal units (`source/engine`) and in JavaScript preludes (`source/engine/prelude`) that the build compiles into the engine's prelude snapshot. Runtime globals and runtime modules are installed by the host, so each binary gets only the runtime surface it needs. Test assertions, benchmarks, timers, sandbox modules and FFI are runtime-level opt-ins.

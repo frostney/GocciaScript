@@ -120,7 +120,7 @@ procedure RestoreAsyncContext;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Error.Messages, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Weak,
+  SysUtils, Math, Goccia.Error.Messages, Goccia.Instructions, Goccia.NativeArguments, Goccia.VM, Goccia.Builtins, Goccia.Weak,
   Goccia.ValueChain, Goccia.ThreadState;
 
 const
@@ -150,11 +150,6 @@ threadvar
     JobCount the jobs in all (a jkReactions quad's reactions left each count) }
   JobHead, JobTailN, JobCount: Integer;
   AtomThen, AtomResolve: PStr;
-
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
 
 function IsPromise(V: TValue): Boolean; inline;
 begin

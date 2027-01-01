@@ -18,7 +18,7 @@ function SymbolRegistryObject: TValue;
 implementation
 
 uses
-  SysUtils, Math, DateUtils, Goccia.TimingUtils, Goccia.VM, Goccia.Builtins, Goccia.EngineFault,
+  SysUtils, Math, DateUtils, Goccia.TimingUtils, Goccia.NativeArguments, Goccia.VM, Goccia.Builtins, Goccia.EngineFault,
   Goccia.NumberBits, Goccia.ThreadState;
 
 const
@@ -30,11 +30,6 @@ type
 threadvar
   DateProto, WeakMapProto, WeakSetProto, Scratch, Scratch2, SymToStringTag: TValue;
   SymbolRegistry: TValue;   { plain object: atom -> symbol, so the GC sees the symbols }
-
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
 
 { ---------------- Date (UTC; enough for timing and formatting) ---------------- }
 

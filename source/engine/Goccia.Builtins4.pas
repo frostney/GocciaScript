@@ -14,7 +14,7 @@ procedure InitBuiltins4;
 implementation
 
 uses
-  SysUtils, Math, DateUtils, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler,
+  SysUtils, Math, DateUtils, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.NativeArguments, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler,
   Goccia.FdLibm,
   Goccia.NumberBits, Goccia.ThreadState;
 
@@ -23,16 +23,6 @@ type
 
 threadvar
   Scratch: TValue;
-
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
-
-function NumArg(Args: TArgs; Argc, I: Integer; var D: Double): Boolean;
-begin
-  Result := ToNumberV(Arg(Args, Argc, I), D);
-end;
 
 function ThisNumber(Args: TArgs; var D: Double): Boolean;
 begin
@@ -1209,54 +1199,31 @@ begin
   Result := StrFromWideCharsChecked(PWideChar(Out_), O, Res);
 end;
 
-function StrArg(Args: TArgs; Argc, I: Integer; var S: UnicodeString): Boolean;
-var V: TValue;
-begin
-  if not ToStringV(Arg(Args, Argc, I), V) then Exit(False);
-  S := StrToUnicode(StrOf(V));
-  Result := True;
-end;
-
-function StrArgPStr(Args: TArgs; Argc, I: Integer; var S: PStr): Boolean;
-var V: TValue;
-begin
-  if I <= Argc then
-  begin
-    if IsString(Args[I]) then begin S := StrOf(Args[I]); Exit(True); end;
-    if not ToStringV(Args[I], V) then Exit(False);
-    Args[I] := V;
-    S := StrOf(V);
-    Exit(True);
-  end;
-  S := AtomOf('undefined');
-  Result := True;
-end;
-
 function G_EncodeURIComponent(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S: PStr;
 begin
-  if not StrArgPStr(Args, Argc, 1, S) then Exit(False);
+  if not StrArg(Args, Argc, 1, S) then Exit(False);
   Result := URIEncodeChars(StrChars(S), S^.Len, False, Res);
 end;
 
 function G_EncodeURI(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S: PStr;
 begin
-  if not StrArgPStr(Args, Argc, 1, S) then Exit(False);
+  if not StrArg(Args, Argc, 1, S) then Exit(False);
   Result := URIEncodeChars(StrChars(S), S^.Len, True, Res);
 end;
 
 function G_DecodeURIComponent(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S: PStr;
 begin
-  if not StrArgPStr(Args, Argc, 1, S) then Exit(False);
+  if not StrArg(Args, Argc, 1, S) then Exit(False);
   Result := URIDecodeChars(StrChars(S), S^.Len, False, Res);
 end;
 
 function G_DecodeURI(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S: PStr;
 begin
-  if not StrArgPStr(Args, Argc, 1, S) then Exit(False);
+  if not StrArg(Args, Argc, 1, S) then Exit(False);
   Result := URIDecodeChars(StrChars(S), S^.Len, True, Res);
 end;
 

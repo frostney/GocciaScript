@@ -78,7 +78,7 @@ function IdxAbsent(O: TValue; K: Int64): Boolean;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.LazySetup,
+  SysUtils, Math, Goccia.Instructions, Goccia.NativeArguments, Goccia.VM, Goccia.Typed, Goccia.LazySetup,
   Goccia.ThreadState;
 
 { whether no object on O's prototype chain can have the integer key K without its atom existing: each keeps its
@@ -1226,11 +1226,6 @@ begin
   end;
   P := ObjOf(O)^.Shape^.Proto;
   Result := True;
-end;
-
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
 end;
 
 function ProxySetOM(PV: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean; forward;

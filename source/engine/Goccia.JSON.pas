@@ -23,7 +23,7 @@ function JSONStringify(V: TValue; var Res: TValue): Boolean;
 implementation
 
 uses
-  SysUtils, Math, Goccia.NumericText, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.ThreadCleanupRegistry,
+  SysUtils, Math, Goccia.NumericText, Goccia.NativeArguments, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState;
 
 const
@@ -55,11 +55,6 @@ const
 
 type
   TArgs = PValue;
-
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
 
 { 7.3.23 EnumerableOwnProperties(O, key): the string keys, through a proxy's traps }
 function EnumerableKeys(O: TValue; var Res: TValue): Boolean;

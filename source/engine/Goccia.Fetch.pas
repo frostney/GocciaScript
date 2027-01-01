@@ -112,7 +112,7 @@ uses
   SysUtils, Classes, Math, HTTPClient, HTTPClient.Connections, HTTPClient.NetworkAddress, Goccia.HTTP, Goccia.ThreadLaunch,
   Goccia.Builtins, Goccia.FetchHandler, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection, {$ENDIF}
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.FloatingPoint, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
+  Goccia.Error.Suggestions, Goccia.FloatingPoint, Goccia.NativeArguments, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
   Goccia.TimingUtils, Goccia.ThreadState;
 
 const
@@ -813,11 +813,6 @@ begin
   else Goccia.Fetch.MaxResponseBytes := DEFAULT_FETCH_RESPONSE_BYTES;
 end;
 
-function ArgOf(Args: PValue; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
-
 { the host-side hint for a refused destination: the deny that matched, a private address nothing names, or a
   missing host grant }
 function NetDenialSuggestion(const Host: string; Port: Integer; const Method: string = ''): string;
@@ -862,10 +857,10 @@ var URL, Method, Subject, Refusal, Serialized: string; Parsed: THTTPParsedURL; S
   Verdict: TGocciaRequestURLVerdict; Refused: Boolean;
 begin
   Res := VUndefined;
-  if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
+  if not ToStringV(Arg(Args, Argc, 1), S) then Exit(False);
   URL := StrToUnicode(StrOf(S));
   Method := '';
-  M := ArgOf(Args, Argc, 2);
+  M := Arg(Args, Argc, 2);
   if M <> VUndefined then
   begin
     if not ToStringV(M, S) then Exit(False);
@@ -1144,16 +1139,16 @@ function Fetch_Start(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var URL, Method, Given: string; Parsed: THTTPParsedURL; S, H, P, E, B: TValue; I, N, Id: Integer;
   Len, Bytes, BodyLen, SignalMs: Int64;
   Src: UnicodeString; Line, Col: Integer; Headers: THTTPHeaders; Body: TBytes; Redirect: THTTPRedirectMode;
-  Entered: QWord; O: PObj;
+  Entered: QWord; Data: PByte;
 begin
   { the signal's time left was read just before this call: its deadline runs from here, before the audit sink, the
     URL's normalization and the reservation take their time }
   Entered := GetTickMilliseconds;
-  if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
+  if not ToStringV(Arg(Args, Argc, 1), S) then Exit(False);
   URL := StrToUnicode(StrOf(S));
-  if not ToStringV(ArgOf(Args, Argc, 2), S) then Exit(False);
+  if not ToStringV(Arg(Args, Argc, 2), S) then Exit(False);
   Method := StrToUnicode(StrOf(S));
-  H := ArgOf(Args, Argc, 3);
+  H := Arg(Args, Argc, 3);
   SetLength(Headers, 0);
   if IsObject(H) and (ObjOf(H)^.OKind = okArray) then
   begin
@@ -1171,14 +1166,14 @@ begin
       Headers[I].Value := StrToUnicode(StrOf(S));
     end;
   end;
-  case Trunc(NumOf(ArgOf(Args, Argc, 4))) of
+  case Trunc(NumOf(Arg(Args, Argc, 4))) of
     1: Redirect := hrmError;
     2: Redirect := hrmManual;
   else Redirect := hrmFollow;
   end;
   { the signal's time left, rounded up to whole milliseconds and held to a range a tick count adds safely; a
     negative value (no signal, or one without a timeout) means none }
-  if IsNumber(ArgOf(Args, Argc, 5)) and (NumOf(Args[5]) >= 0) then
+  if IsNumber(Arg(Args, Argc, 5)) and (NumOf(Args[5]) >= 0) then
     SignalMs := Trunc(DCeil(Min(NumOf(Args[5]), 1.0 * High(Integer))))
   else
     SignalMs := -1;
@@ -1200,13 +1195,9 @@ begin
   CheckedURL := '';
   CheckedNormalizedURL := '';
   BodyLen := 0;
-  B := ArgOf(Args, Argc, 6);
+  B := Arg(Args, Argc, 6);
   if IsString(B) then BodyLen := UTF8CharsLength(StrChars(StrOf(B)), StrOf(B)^.Len)
-  else if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
-  begin
-    O := ObjOf(B);
-    BodyLen := Int64(TALength(O)) * TAElemSize[TAKind(O)];
-  end;
+  else ReadBytesOf(B, Data, BodyLen);
   Bytes := SizeOf(TPendingFetch) + (Int64(Length(URL)) + Length(Method)) * SizeOf(Char) + BodyLen;
   for I := 0 to High(Headers) do
     Inc(Bytes, (Int64(Length(Headers[I].Name)) + Length(Headers[I].Value)) * SizeOf(Char) + SizeOf(THTTPHeader));
@@ -1222,23 +1213,14 @@ begin
   Body := nil;
   if BodyLen > 0 then
   begin
-    B := ArgOf(Args, Argc, 6);
+    B := Arg(Args, Argc, 6);
     if IsString(B) then
     begin
       { a string does not change: the length counted before the collection still holds }
       SetLength(Body, BodyLen);
       WriteUTF8Chars(StrChars(StrOf(B)), StrOf(B)^.Len, @Body[0]);
     end
-    else if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
-    begin
-      O := ObjOf(B);
-      BodyLen := Int64(TALength(O)) * TAElemSize[TAKind(O)];
-      if BodyLen > 0 then
-      begin
-        SetLength(Body, BodyLen);
-        Move(TAData(O)^, Body[0], BodyLen);
-      end;
-    end;
+    else CopyBytesOf(B, Body);
   end;
   if Owner = nil then Owner := TFetchOwner.Create;
   Id := NextId;
@@ -1372,7 +1354,7 @@ var I: Integer;
 begin
   Res := VUndefined;
   Result := True;
-  I := PendingIndex(Trunc(NumOf(ArgOf(Args, Argc, 1))));
+  I := PendingIndex(Trunc(NumOf(Arg(Args, Argc, 1))));
   if I < 0 then Exit;
   { the prelude aborts the fetch handler's signal itself, with the script's reason }
   if Pendings[I].Inside then DropFetchQuestion(Pendings[I].Id, False);
@@ -1438,9 +1420,9 @@ end;
   the fetch tasks waiting, an array of functions RunFetchTask takes from the front }
 function Fetch_Register(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  SettleFn := ArgOf(Args, Argc, 1);
-  PendingCompletions := ArgOf(Args, Argc, 2);
-  FetchTasks := ArgOf(Args, Argc, 3);
+  SettleFn := Arg(Args, Argc, 1);
+  PendingCompletions := Arg(Args, Argc, 2);
+  FetchTasks := Arg(Args, Argc, 3);
   Res := VUndefined;
   Result := True;
 end;

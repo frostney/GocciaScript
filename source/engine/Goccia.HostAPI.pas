@@ -326,7 +326,7 @@ function CurrentResolver: TModuleResolver;
 implementation
 
 uses
-  Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
+  Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.NativeArguments, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.StringHash, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Messages, Goccia.Error.Suggestions,
@@ -577,11 +577,6 @@ begin
 end;
 
 { ---- URL (Goccia.URL.Parser) ---- }
-
-function ArgStr(Args: PValue; Argc, I: Integer): UnicodeString;
-begin
-  if (I <= Argc) and IsString(Args[I]) then Result := StrToUnicode(StrOf(Args[I])) else Result := '';
-end;
 
 function U8(const S: UnicodeString): RawByteString;
 begin
@@ -4380,10 +4375,6 @@ end;
 function Host_ASTParse(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Json: string; Opts: TGocciaSourcePipelineOptions; CompatArr: PObj; Elem: TValue; Mode: UnicodeString;
   CompatFlag: TGocciaCompatibility; I, Count: Integer;
-  function Flag(I: Integer): Boolean;
-  begin
-    Result := (Argc >= I) and (Args[I] = VTrue);
-  end;
 begin
   if (Argc >= 7) and (Args[7] <> VUndefined) then
   begin
@@ -4407,8 +4398,8 @@ begin
   else
     Opts := ActivePipelineOptions(False);
   try
-    Json := ASTReportJSON(ArgStr(Args, Argc, 1), Opts, Flag(2), Flag(3), Flag(4), Flag(5),
-      ArgStr(Args, Argc, 6), MAX_STRING_LENGTH);
+    Json := ASTReportJSON(ArgStr(Args, Argc, 1), Opts, ArgFlag(Args, Argc, 2), ArgFlag(Args, Argc, 3),
+      ArgFlag(Args, Argc, 4), ArgFlag(Args, Argc, 5), ArgStr(Args, Argc, 6), MAX_STRING_LENGTH);
   except
     on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
     { a report longer than a string can be, stopped before its buffer outgrows it }
@@ -6838,11 +6829,6 @@ threadvar
 function BenchEnvInt(const Name: string; Default: Integer): Integer;
 begin
   if not TryStrToInt(GetEnvironmentVariable(Name), Result) then Result := Default;
-end;
-
-function ArgNum(Args: PValue; Argc, I: Integer): Double;
-begin
-  if (I <= Argc) and IsNumber(Args[I]) then Result := NumOf(Args[I]) else Result := 0;
 end;
 
 { now(): nanoseconds on the monotonic clock since the API was installed }

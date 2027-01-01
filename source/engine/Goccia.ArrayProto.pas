@@ -21,7 +21,7 @@ procedure InitArrayProto;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Core, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV,
+  SysUtils, Math, Goccia.Core, Goccia.NativeArguments, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV,
   Goccia.NumberBits, Goccia.ThreadState;
 
 const
@@ -43,11 +43,6 @@ threadvar
   ArrayCtorV, ArraySpeciesFn: TValue;   { %Array% and its @@species getter, for ArraySpeciesCreate's fast case }
   JoinStack: TValue;            { arrays being joined: a cycle joins as the empty string }
   JoinIndex: TValue;            { where they stand in it, once they are many (JoinIndexPush), or undefined }
-
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
 
 function ShapeHasIndex(S: PShape): Boolean;
 var I: Integer; Idx: Int64;

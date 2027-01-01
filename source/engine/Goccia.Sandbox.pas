@@ -56,7 +56,7 @@ implementation
 
 uses
   SysUtils, Math, Goccia.SandboxVirtualFileSystem, Goccia.SandboxGlob, Goccia.SandboxFuzzy, Goccia.SandboxShell, Goccia.Base64,
-  Goccia.NativeLimits, Goccia.RegExp.VM, Goccia.Sandbox.FileSystemErrors, Goccia.Sandbox.Search, Goccia.VM, Goccia.Typed,
+  Goccia.NativeLimits, Goccia.RegExp.VM, Goccia.Sandbox.FileSystemErrors, Goccia.Sandbox.Search, Goccia.NativeArguments, Goccia.VM, Goccia.Typed,
   Goccia.ObjModel, Goccia.TypedArrays,
   Goccia.Modules, Goccia.EngineFault, Goccia.EngineSwitch, Goccia.CapabilityAudit, Goccia.TextEncoding,
   Goccia.Error.Messages, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection,{$ENDIF}
@@ -201,32 +201,12 @@ end;
 
 { ---- arguments and results ---- }
 
-function ValArg(Args: PValue; Argc, I: Integer): TValue;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
-
-function StrArg(Args: PValue; Argc, I: Integer): UnicodeString;
-begin
-  if (I <= Argc) and IsString(Args[I]) then Result := StrToUnicode(StrOf(Args[I])) else Result := '';
-end;
-
-function BoolArg(Args: PValue; Argc, I: Integer): Boolean;
-begin
-  Result := (I <= Argc) and (Args[I] = VTrue);
-end;
-
-function NumArg(Args: PValue; Argc, I: Integer): Double;
-begin
-  if (I <= Argc) and IsNumber(Args[I]) then Result := NumOf(Args[I]) else Result := 0;
-end;
-
 { the strings of an array the prelude made (dense, strings only) }
 function StrsArg(Args: PValue; Argc, I: Integer): TStringArray;
 var A: TValue; E: PValueArray; K, N: Integer;
 begin
   Result := nil;
-  A := ValArg(Args, Argc, I);
+  A := Arg(Args, Argc, I);
   if not IsObject(A) or (ObjOf(A)^.OKind <> okArray) then Exit;
   E := ObjOf(A)^.Elements;
   if E = nil then Exit;
@@ -321,32 +301,11 @@ begin
 end;
 
 
-{ an ArrayBuffer holding Bytes (the memory limit refuses one too large, with a RangeError), with the realm's own
-  ArrayBuffer.prototype: nothing a script did to the global ArrayBuffer is read }
-function BufferOf(const Bytes: TBytes; var Res: TValue): Boolean;
-var B: PObj; Proto: TValue;
-begin
-  PushRoot(RealmArrayBufferProto);
-  RootShapeFor(RootAt(TempTop - 1));
-  if not HeapReserve(BufferBytes(Length(Bytes)), Length(Bytes)) then
-  begin
-    PopRoots(1);
-    Exit(ThrowMemoryLimit);
-  end;
-  Proto := RootAt(TempTop - 1);
-  PopRoots(1);
-  B := NewArrayBuffer(Length(Bytes), Proto);
-  if Length(Bytes) > 0 then Move(Bytes[0], BufferData(B)^, Length(Bytes));
-  Res := MkPtr(B);
-  Result := True;
-end;
-
 { data as the bytes a write stores: a string as UTF-8 (an unpaired surrogate as U+FFFD, as the Encoding Standard's
   encoder and TextEncoder write it; the RTL's UTF8Encode drops it), a TypedArray's or DataView's viewed bytes (an out-of-bounds or
   detached TypedArray none; such a DataView throws), and with AllowBuffer an ArrayBuffer whole (sbBytes's copy; a
   script's ArrayBuffer is refused, as Node refuses it) }
 function DataBytes(V: TValue; const Method: UnicodeString; AllowBuffer: Boolean; var Bytes: TBytes): Boolean;
-var Len: Int64; P: PByte;
 begin
   Bytes := nil;
   Result := True;
@@ -356,13 +315,8 @@ begin
     Exit;
   end;
   if AllowBuffer or not IsObject(V) or (ObjOf(V)^.OKind <> okArrayBuffer) then
-    case ReadBytesOf(V, P, Len) of
-      brRead:
-        begin
-          SetLength(Bytes, Len);
-          if Len > 0 then Move(P^, Bytes[0], Len);
-          Exit;
-        end;
+    case CopyBytesOf(V, Bytes) of
+      brRead: Exit;
       brOutOfBounds:
         begin
           if ObjOf(V)^.OKind = okTypedArray then Exit;
@@ -386,9 +340,9 @@ function SB_Read(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Path: UnicodeString; Bytes: TBytes; Text: UnicodeString;
 begin
   if Box = nil then Exit(NoSandbox);
-  Path := StrArg(Args, Argc, 1);
+  Path := ArgStr(Args, Argc, 1);
   try
-    if BoolArg(Args, Argc, 2) then
+    if ArgFlag(Args, Argc, 2) then
     begin
       Text := Box.Fs.ReadAllText(AtCwd(Path));
       if not HeapReserve(StringBytes(Length(Text))) then
@@ -405,20 +359,20 @@ begin
       Exit(ThrowOther(E));
     end;
   end;
-  Result := BufferOf(Bytes, Res);
+  Result := NewArrayBufferOf(Pointer(Bytes), Length(Bytes), Res);
 end;
 
 { sbBytes(method, data): a copy of the bytes data holds, as a string or an ArrayBuffer, made when the call is }
 function SB_Bytes(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Bytes: TBytes;
 begin
-  if IsString(ValArg(Args, Argc, 2)) then
+  if IsString(Arg(Args, Argc, 2)) then
   begin
-    Res := ValArg(Args, Argc, 2);
+    Res := Arg(Args, Argc, 2);
     Exit(True);
   end;
-  if not DataBytes(ValArg(Args, Argc, 2), StrArg(Args, Argc, 1), False, Bytes) then Exit(False);
-  Result := BufferOf(Bytes, Res);
+  if not DataBytes(Arg(Args, Argc, 2), ArgStr(Args, Argc, 1), False, Bytes) then Exit(False);
+  Result := NewArrayBufferOf(Pointer(Bytes), Length(Bytes), Res);
 end;
 
 { sbWrite(path, data, append): data a string or an ArrayBuffer (sbBytes) }
@@ -426,10 +380,10 @@ function SB_Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Path, Op: UnicodeString; Data: TBytes; Append_: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
-  Path := StrArg(Args, Argc, 1);
-  Append_ := BoolArg(Args, Argc, 3);
+  Path := ArgStr(Args, Argc, 1);
+  Append_ := ArgFlag(Args, Argc, 3);
   if Append_ then Op := 'appendFile' else Op := 'writeFile';
-  if not DataBytes(ValArg(Args, Argc, 2), 'fs.' + Op, True, Data) then Exit(False);
+  if not DataBytes(Arg(Args, Argc, 2), 'fs.' + Op, True, Data) then Exit(False);
   Res := VUndefined;
   try
     if Append_ then
@@ -452,8 +406,8 @@ function SB_Mkdir(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Path, First: UnicodeString; Recursive: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
-  Path := StrArg(Args, Argc, 1);
-  Recursive := BoolArg(Args, Argc, 2);
+  Path := ArgStr(Args, Argc, 1);
+  Recursive := ArgFlag(Args, Argc, 2);
   try
     First := Box.Fs.MakeDirectoryWithResult(AtCwd(Path), Recursive);
   except
@@ -475,7 +429,7 @@ var Path: UnicodeString; Entries: TSandboxFsStatArray; I, Base: Integer;
   Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
-  Path := StrArg(Args, Argc, 1);
+  Path := ArgStr(Args, Argc, 1);
   try
     Entries := Box.Fs.List(AtCwd(Path));
   except
@@ -506,7 +460,7 @@ var Path: UnicodeString; S: TSandboxFsStat; Base: Integer;
   Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
-  Path := StrArg(Args, Argc, 1);
+  Path := ArgStr(Args, Argc, 1);
   try
     S := Box.Fs.Stat(AtCwd(Path));
   except
@@ -540,7 +494,7 @@ function SB_Exists(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Path: UnicodeString; B: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
-  Path := StrArg(Args, Argc, 1);
+  Path := ArgStr(Args, Argc, 1);
   try
     B := Box.Fs.Exists(AtCwd(Path));
   except
@@ -559,9 +513,9 @@ function SB_Rm(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Path: UnicodeString;
 begin
   if Box = nil then Exit(NoSandbox);
-  Path := StrArg(Args, Argc, 1);
+  Path := ArgStr(Args, Argc, 1);
   try
-    Box.Fs.DeletePath(AtCwd(Path), BoolArg(Args, Argc, 2));
+    Box.Fs.DeletePath(AtCwd(Path), ArgFlag(Args, Argc, 2));
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'rm', Path, '', False));
     on E: Exception do
@@ -579,9 +533,9 @@ function SB_Move(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Path, Dest: UnicodeString; Copy_: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
-  Path := StrArg(Args, Argc, 1);
-  Dest := StrArg(Args, Argc, 2);
-  Copy_ := BoolArg(Args, Argc, 3);
+  Path := ArgStr(Args, Argc, 1);
+  Dest := ArgStr(Args, Argc, 2);
+  Copy_ := ArgFlag(Args, Argc, 3);
   try
     if Copy_ then Box.Fs.CopyPath(AtCwd(Path), AtCwd(Dest), False) else Box.Fs.MovePath(AtCwd(Path), AtCwd(Dest));
   except
@@ -644,12 +598,12 @@ var Method, Cwd: UnicodeString; Patterns, Excludes: TSandboxGlobPatternArray; Pa
   Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
-  Method := StrArg(Args, Argc, 1);
-  Cwd := StrArg(Args, Argc, 4);
+  Method := ArgStr(Args, Argc, 1);
+  Cwd := ArgStr(Args, Argc, 4);
   if not CompileGlobs(StrsArg(Args, Argc, 2), Method, Patterns) or
      not CompileGlobs(StrsArg(Args, Argc, 3), Method, Excludes) then Exit(False);
   Res := VUndefined;
-  if not BoolArg(Args, Argc, 5) then Exit(True);
+  if not ArgFlag(Args, Argc, 5) then Exit(True);
   try
     Paths := GlobSandbox(Box.Fs, Patterns, Excludes, Box.Fs.Normalize(Cwd, Box.Shell.WorkingDirectory),
       Progress.Step);
@@ -676,13 +630,13 @@ function SearchFiles(Args: PValue; Argc, First: Integer; const Method: UnicodeSt
   var Files: TSandboxSearchFileArray): Boolean;
 var Cwd: UnicodeString; Globs, Excludes: TSandboxGlobPatternArray;
 begin
-  Cwd := StrArg(Args, Argc, First);
+  Cwd := ArgStr(Args, Argc, First);
   if not CompileGlobs(StrsArg(Args, Argc, First + 2), Method, Globs) or
      not CompileGlobs(StrsArg(Args, Argc, First + 3), Method, Excludes) then Exit(False);
   Result := True;
   try
     Files := SandboxSearchFiles(Box.Fs, Box.Fs.Normalize(Cwd, Box.Shell.WorkingDirectory),
-      BoolArg(Args, Argc, First + 1), Globs, Excludes, Progress.Step);
+      ArgFlag(Args, Argc, First + 1), Globs, Excludes, Progress.Step);
   except
     on E: ESandboxFsError do Result := ThrowFsError(E, 'search', Cwd, '', False);
     on E: Exception do
@@ -702,12 +656,12 @@ var Opt: TGocciaSandboxGrepOptions; Files: TSandboxSearchFileArray; Found: TGocc
 begin
   if Box = nil then Exit(NoSandbox);
   Opt := Default(TGocciaSandboxGrepOptions);
-  Opt.Pattern := StrArg(Args, Argc, 1);
-  Opt.Regex := BoolArg(Args, Argc, 2);
-  Opt.IgnoreCase := BoolArg(Args, Argc, 3);
-  Opt.MaxResults := Integer(Trunc(NumArg(Args, Argc, 4)));
-  Opt.MaxBytes := Trunc(NumArg(Args, Argc, 5));
-  Opt.Context := Integer(Trunc(NumArg(Args, Argc, 6)));
+  Opt.Pattern := ArgStr(Args, Argc, 1);
+  Opt.Regex := ArgFlag(Args, Argc, 2);
+  Opt.IgnoreCase := ArgFlag(Args, Argc, 3);
+  Opt.MaxResults := Integer(Trunc(ArgNum(Args, Argc, 4)));
+  Opt.MaxBytes := Trunc(ArgNum(Args, Argc, 5));
+  Opt.Context := Integer(Trunc(ArgNum(Args, Argc, 6)));
   if not SearchFiles(Args, Argc, 7, 'grep', Files) then Exit(False);
   try
     Found := SandboxGrep(Box.Fs, Files, Opt);
@@ -770,8 +724,8 @@ var Query: UnicodeString; Limit: Int64; Files: TSandboxSearchFileArray; Found: T
   Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
-  Query := FoldSandboxFuzzyQuery(StrArg(Args, Argc, 1));
-  Limit := Trunc(NumArg(Args, Argc, 2));
+  Query := FoldSandboxFuzzyQuery(ArgStr(Args, Argc, 1));
+  Limit := Trunc(ArgNum(Args, Argc, 2));
   if not SearchFiles(Args, Argc, 3, 'fuzzyFind', Files) then Exit(False);
   SetLength(Found, Length(Files));
   Count := 0;
@@ -840,12 +794,12 @@ begin
   try
     if Argc >= 2 then
     begin
-      Opt.HasCwd := BoolArg(Args, Argc, 2);
-      if Opt.HasCwd then Opt.Cwd := StrArg(Args, Argc, 3);
+      Opt.HasCwd := ArgFlag(Args, Argc, 2);
+      if Opt.HasCwd then Opt.Cwd := ArgStr(Args, Argc, 3);
     end;
     if Argc >= 4 then
     begin
-      Opt.HasEnv := BoolArg(Args, Argc, 4);
+      Opt.HasEnv := ArgFlag(Args, Argc, 4);
       if Opt.HasEnv and (Argc >= 5) then Opt.Environment := StrsArg(Args, Argc, 5);
     end;
     { as in SB_RunScript }
@@ -856,9 +810,9 @@ begin
       InjectFaultAt('shell');
       {$ENDIF}
       if Opt.HasCwd or Opt.HasEnv then
-        R := Box.Shell.Exec(StrArg(Args, Argc, 1), Opt)
+        R := Box.Shell.Exec(ArgStr(Args, Argc, 1), Opt)
       else
-        R := Box.Shell.Exec(StrArg(Args, Argc, 1));
+        R := Box.Shell.Exec(ArgStr(Args, Argc, 1));
     finally
       HeapRestsAt := Rested;
     end;
@@ -906,13 +860,13 @@ begin
   if Box = nil then Exit(NoSandbox);
   if not Assigned(Box.RunScriptCallback) then Exit(ThrowTypeError('runScript is not configured'));
   Opt := DefaultSandboxRunOptions;
-  Opt.Isolated := BoolArg(Args, Argc, 2);
+  Opt.Isolated := ArgFlag(Args, Argc, 2);
   try
-    if BoolArg(Args, Argc, 3) then
+    if ArgFlag(Args, Argc, 3) then
     begin
       Opt.IncludeDiff := True;
       Opt.Isolated := True;
-      if StrArg(Args, Argc, 4) <> '' then Opt.DiffFormat := StrArg(Args, Argc, 4);
+      if ArgStr(Args, Argc, 4) <> '' then Opt.DiffFormat := ArgStr(Args, Argc, 4);
     end;
     Copies := StrsArg(Args, Argc, 5);
     I := 0;
@@ -954,7 +908,7 @@ begin
     Rested := HeapRestsAt;
     HeapRestsAt := TempTop + 1;
     try
-      R := Box.RunScriptCallback(Box, Box.Fs.Normalize(StrArg(Args, Argc, 1), Box.Shell.WorkingDirectory), Opt);
+      R := Box.RunScriptCallback(Box, Box.Fs.Normalize(ArgStr(Args, Argc, 1), Box.Shell.WorkingDirectory), Opt);
     finally
       HeapRestsAt := Rested;
     end;

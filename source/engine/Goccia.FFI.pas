@@ -31,7 +31,7 @@ uses
   SysUtils, Math,
   Goccia.CapabilityAudit, Goccia.DiagnosticPaths, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.FFI.ABI, Goccia.FFI.Call, Goccia.FFI.LibraryGuard,
   Goccia.FFI.CallbackSlots, Goccia.FFI.Types, Goccia.FFI.UTF8String, Goccia.URI,
-  Goccia.Core, Goccia.BigIntV, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
+  Goccia.Core, Goccia.BigIntV, Goccia.Instructions, Goccia.NativeArguments, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
   Goccia.FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault,
   Goccia.EngineSwitch, Goccia.NumberBits, Goccia.ThreadState, Goccia.Thrown;
 
@@ -186,11 +186,6 @@ var S: TValue;
 begin
   Result := InternalOf(V, KLib, S);
   if Result then Id := Trunc(NumOf(S));
-end;
-
-function ArgOf(Args: PValue; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
 end;
 
 procedure DefineGetterFn(O: TValue; const Name: UnicodeString; Fn: TNativeFn);
@@ -745,7 +740,7 @@ begin
   F := FieldRefs[NativeData];
   if not AggOf(Args[0], Id, Buf, Off, Root) or (Descs[Id] <> F.Desc) then
     Exit(ThrowTypeError(SErrorFFIMetadataRequiresAggregate));
-  Result := WriteField(Args[0], F.Index, ArgOf(Args, Argc, 1));
+  Result := WriteField(Args[0], F.Index, Arg(Args, Argc, 1));
   Res := VUndefined;
 end;
 
@@ -2097,7 +2092,7 @@ var Id, B: Integer; Name: UnicodeString; Sig: TGocciaFFICompiledSignature; Sym: 
 begin
   if not LibOf(Args[0], Id) then Exit(ThrowTypeError(SErrorFFIBindRequiresLibrary));
   if Libs[Id].Guard.IsClosed then Exit(ThrowTypeError(SErrorFFIBindLibraryClosed));
-  if not TextOf(ArgOf(Args, Argc, 1), Name) then Exit(False);
+  if not TextOf(Arg(Args, Argc, 1), Name) then Exit(False);
   if Argc < 2 then Exit(ThrowTypeError(SErrorFFIBindRequiresNameAndSig));
   if not ParseSignature(Args[2], Sig, Variadic) then Exit(False);
   try
@@ -2623,13 +2618,13 @@ begin
   if D.Kind = ftkCallback then
   begin
     { a persistent handle, open until closed }
-    if not IsCallable(ArgOf(Args, Argc, 1)) then Exit(ThrowTypeError(SErrorFFICallbackCreateCallable));
+    if not IsCallable(Arg(Args, Argc, 1)) then Exit(ThrowTypeError(SErrorFFICallbackCreateCallable));
     if not NewCallback(D, Args[1], Id) then Exit(False);
     Res := NewCallbackObject(Id);
     Exit(True);
   end;
   if not D.IsAggregate then Exit(ThrowTypeError(SErrorFFITypeCannotCreateValue));
-  Init := ArgOf(Args, Argc, 1);
+  Init := Arg(Args, Argc, 1);
   if (Init <> VUndefined) and not IsObject(Init) then Exit(ThrowTypeError(SErrorFFIAggregateInitializer));
   PushRoot(Init);
   Res := NewRootAggregate(DescIdOf(D), nil);
@@ -2685,16 +2680,16 @@ function Ptr_Read(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var P: Pointer; T: TGocciaFFITypeDescriptor; Off: Int64; Text: string;
 begin
   if not MemoryAddress(Args[0], 'FFIPointer.read', P) then Exit(False);
-  if not ParseType(ArgOf(Args, Argc, 1), tpStorage, T) then Exit(False);
+  if not ParseType(Arg(Args, Argc, 1), tpStorage, T) then Exit(False);
   try
     if (T.Kind = ftkScalar) and (T.ScalarType = fftUTF8String) then
     begin
-      if not NoIndex(ArgOf(Args, Argc, 2)) then Exit(ThrowTypeError(SErrorFFIReadStringIndex));
+      if not NoIndex(Arg(Args, Argc, 2)) then Exit(ThrowTypeError(SErrorFFIReadStringIndex));
       if not TryDecodeFFIUTF8String(PAnsiChar(P), Text) then Exit(ThrowTypeError(SErrorFFIUTF8StringResult));
       Res := StrFromUnicode(Text);
       Exit(True);
     end;
-    if not MemoryOffset(ArgOf(Args, Argc, 2), T.Size, P, 'FFIPointer.read', 'index', Off) then Exit(False);
+    if not MemoryOffset(Arg(Args, Argc, 2), T.Size, P, 'FFIPointer.read', 'index', Off) then Exit(False);
     if not T.IsAggregate then Exit(ReadPlace(T, Args[0], Off, -1, Res));
     Res := CopyNativeAggregate(T, PByte(PtrUInt(P) + PtrUInt(Off)), PointerTie(Args[0]));
     Result := True;
@@ -2708,14 +2703,14 @@ function Ptr_Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var P: Pointer; T: TGocciaFFITypeDescriptor; Off: Int64; Place: TPlace;
 begin
   if not MemoryAddress(Args[0], 'FFIPointer.write', P) then Exit(False);
-  if not ParseType(ArgOf(Args, Argc, 1), tpStorage, T) then Exit(False);
+  if not ParseType(Arg(Args, Argc, 1), tpStorage, T) then Exit(False);
   try
     if (T.Kind = ftkScalar) and (T.ScalarType = fftUTF8String) then Exit(ThrowTypeError(SErrorFFIWriteString));
-    if not MemoryOffset(ArgOf(Args, Argc, 3), T.Size, P, 'FFIPointer.write', 'index', Off) then Exit(False);
+    if not MemoryOffset(Arg(Args, Argc, 3), T.Size, P, 'FFIPointer.write', 'index', Off) then Exit(False);
     Place := Default(TPlace);
     Place.Kind := pkMemory;
     Res := VUndefined;
-    Result := WritePlace(T, ArgOf(Args, Argc, 2), Args[0], Off, -1, Place);
+    Result := WritePlace(T, Arg(Args, Argc, 2), Args[0], Off, -1, Place);
   finally
     T.ReleaseReference;
   end;
@@ -2726,7 +2721,7 @@ function Ptr_Offset(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var P: Pointer; Off: Int64;
 begin
   if not MemoryAddress(Args[0], 'FFIPointer.offset', P) then Exit(False);
-  if not MemoryOffset(ArgOf(Args, Argc, 1), 1, P, 'FFIPointer.offset', 'bytes', Off) then Exit(False);
+  if not MemoryOffset(Arg(Args, Argc, 1), 1, P, 'FFIPointer.offset', 'bytes', Off) then Exit(False);
   Res := NewPointer(Pointer(PtrUInt(P) + PtrUInt(Off)), PointerTie(Args[0]));
   Result := True;
 end;
@@ -2760,7 +2755,7 @@ begin
   FromBuffer := NativeData = 1;
   if FromBuffer then Method := 'FFIPointer.copyFrom' else Method := 'FFIPointer.copyTo';
   if not MemoryAddress(Args[0], Method, P) then Exit(False);
-  if not BytesOf(ArgOf(Args, Argc, 1), not FromBuffer, Method, Bytes, Size) then Exit(False);
+  if not BytesOf(Arg(Args, Argc, 1), not FromBuffer, Method, Bytes, Size) then Exit(False);
   if Size > 0 then
     if FromBuffer then Move(Bytes^, P^, Size) else Move(P^, Bytes^, Size);
   { (an aggregate's pointers are this pointer's now, as after a read) }
@@ -2777,13 +2772,13 @@ var D: TGocciaFFITypeDescriptor; P: Pointer; Off: Int64; View: TValue;
 begin
   if not TypeOf(Args[0], D) or not (D.IsAggregate or (D.Kind = ftkCallback)) then
     Exit(ThrowTypeError(SErrorFFITypeCannotView));
-  if not MemoryAddress(ArgOf(Args, Argc, 1), 'FFIType.at', P) then Exit(False);
+  if not MemoryAddress(Arg(Args, Argc, 1), 'FFIType.at', P) then Exit(False);
   if D.Kind = ftkCallback then
   begin
-    if not NoIndex(ArgOf(Args, Argc, 2)) then Exit(ThrowTypeError(SErrorFFICallbackAtIndex));
+    if not NoIndex(Arg(Args, Argc, 2)) then Exit(ThrowTypeError(SErrorFFICallbackAtIndex));
     Exit(FunctionPointer(P, D, PointerTie(Args[1]), Res));
   end;
-  if not MemoryOffset(ArgOf(Args, Argc, 2), D.Size, P, 'FFIType.at', 'index', Off) then Exit(False);
+  if not MemoryOffset(Arg(Args, Argc, 2), D.Size, P, 'FFIType.at', 'index', Off) then Exit(False);
   View := Args[1];
   if Off <> 0 then View := NewPointer(Pointer(PtrUInt(P) + PtrUInt(Off)), PointerTie(Args[1]));
   Res := NewAggregate(DescIdOf(D), View, 0, -1);

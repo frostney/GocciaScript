@@ -13,7 +13,7 @@ procedure InitBuiltins2;
 implementation
 
 uses
-  SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.Builtins,
+  SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.NativeArguments, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.Builtins,
   Goccia.NumberBits, Goccia.ThreadState;
 
 type
@@ -22,29 +22,6 @@ type
 threadvar
   TAProtos: array[0..8] of TValue;
   TypedArrayProto, ArrayBufferProto, DataViewProto, Scratch: TValue;
-
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
-
-function NumArg(Args: TArgs; Argc, I: Integer; var D: Double): Boolean; inline;
-var V: TValue;
-begin
-  V := Arg(Args, Argc, I);
-  if IsInt(V) then begin D := IntOf(V); Exit(True); end;
-  if IsDouble(V) then begin D := DoubleOf(V); Exit(True); end;
-  Result := ToNumberV(V, D);
-end;
-
-function IntArg(Args: TArgs; Argc, I: Integer; Default: Int64; var R: Int64): Boolean;
-var D: Double;
-begin
-  if (I > Argc) or (Args[I] = VUndefined) then begin R := Default; Exit(True); end;
-  if not NumArg(Args, Argc, I, D) then Exit(False);
-  if IsNaN(D) then R := 0 else if D > 9e15 then R := High(Int32) else if D < -9e15 then R := Low(Int32) else R := Trunc(D);
-  Result := True;
-end;
 
 function MakeIterResult(Value: TValue; Done: Boolean): TValue;
 var O: PObj;

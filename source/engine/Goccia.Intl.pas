@@ -54,7 +54,7 @@ procedure InitIntl;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Snapshot, Goccia.IntlTypes, Goccia.BCP47, Goccia.IntlLocaleResolver,
+  SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.NativeArguments, Goccia.VM, Goccia.Snapshot, Goccia.IntlTypes, Goccia.BCP47, Goccia.IntlLocaleResolver,
   Goccia.IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, Goccia.TextSemantics, Goccia.LazySetup, Goccia.RegExpV;
 
 {$I Goccia.Intl.inc}
@@ -64,21 +64,6 @@ const
 
 type
   TArgs = PValue;
-
-function SArg(Args: TArgs; Argc, K: Integer): string;
-begin
-  if (K <= Argc) and IsString(Args[K]) then Result := StrToUnicode(StrOf(Args[K])) else Result := '';
-end;
-
-function DArg(Args: TArgs; Argc, K: Integer): Double;
-begin
-  if (K <= Argc) and IsNumber(Args[K]) then Result := NumOf(Args[K]) else Result := 0;
-end;
-
-function IArg(Args: TArgs; Argc, K: Integer): Integer;
-begin
-  if (K <= Argc) and IsNumber(Args[K]) then Result := Trunc(NumOf(Args[K])) else Result := 0;
-end;
 
 { a string Intl made, often as long as one the script gave it (a list, a decimal, a locale's private use subtags):
   reserved, with the limit's RangeError when it does not fit (StrFromUnicodeChecked), after which Refused is set and
@@ -371,7 +356,7 @@ end;
 procedure FormatNumberOp(var Refused: Boolean; Args: TArgs; Argc: Integer; var Res: TValue);
 var Loc, NS, S: string; Opts: TIntlNumberFormatOptions; P: TIntlFormatPartArray; Dec, Parts, Ok: Boolean; Pass: Integer;
 begin
-  Loc := SArg(Args, Argc, 2);
+  Loc := ArgStr(Args, Argc, 2);
   Opts := NumOpts(Args[3]);
   NS := Opts.NumberingSystem;
   Dec := (Argc >= 5) and ToBool(Args[5]);
@@ -386,8 +371,8 @@ begin
     end;
     if Parts then
     begin
-      if Dec then Ok := TryICUFormatNumberDecimalToParts(Loc, SArg(Args, Argc, 4), Opts, P)
-      else Ok := TryICUFormatNumberToParts(Loc, DArg(Args, Argc, 4), Opts, P);
+      if Dec then Ok := TryICUFormatNumberDecimalToParts(Loc, ArgStr(Args, Argc, 4), Opts, P)
+      else Ok := TryICUFormatNumberToParts(Loc, ArgNum(Args, Argc, 4), Opts, P);
       if Ok then
       begin
         MapPartDigits(P, NS);
@@ -397,8 +382,8 @@ begin
     end
     else
     begin
-      if Dec then Ok := TryICUFormatNumberDecimal(Loc, SArg(Args, Argc, 4), Opts, S)
-      else Ok := TryICUFormatNumber(Loc, DArg(Args, Argc, 4), Opts, S);
+      if Dec then Ok := TryICUFormatNumberDecimal(Loc, ArgStr(Args, Argc, 4), Opts, S)
+      else Ok := TryICUFormatNumber(Loc, ArgNum(Args, Argc, 4), Opts, S);
       if Ok then
       begin
         Res := UStr(Refused, MapDigits(S, NS));
@@ -422,43 +407,43 @@ begin
   Result := True;
   Res := VUndefined;
   Refused := False;
-  case IArg(Args, Argc, 1) of
-    0: Res := MkBool(IsStructurallyValidLanguageTag(SArg(Args, Argc, 2)));
+  case ArgInt(Args, Argc, 1) of
+    0: Res := MkBool(IsStructurallyValidLanguageTag(ArgStr(Args, Argc, 2)));
     1:
       begin
-        S := CanonicalizeUnicodeLocaleId(SArg(Args, Argc, 2));
+        S := CanonicalizeUnicodeLocaleId(ArgStr(Args, Argc, 2));
         if S = '' then Res := VNull else Res := UStr(Refused, S);
       end;
     { a host's locale in place of the system's: neither the default nor available for being the system's }
-    2: Res := MkBool(IsAvailableLocale(SArg(Args, Argc, 2), LocaleOverride = ''));
+    2: Res := MkBool(IsAvailableLocale(ArgStr(Args, Argc, 2), LocaleOverride = ''));
     3:
       if LocaleOverride <> '' then Res := UStr(Refused, string(LocaleOverride))
       else Res := UStr(Refused, DefaultLocale);
     4:
-      if TryICUGetLocaleCalendars(SArg(Args, Argc, 2), A) then Res := StrArray(Refused, A)
+      if TryICUGetLocaleCalendars(ArgStr(Args, Argc, 2), A) then Res := StrArray(Refused, A)
       else Res := StrArray(Refused, nil);
     5:
-      if TryICUGetLocaleCollations(SArg(Args, Argc, 2), A) then Res := StrArray(Refused, A)
+      if TryICUGetLocaleCollations(ArgStr(Args, Argc, 2), A) then Res := StrArray(Refused, A)
       else Res := StrArray(Refused, nil);
     6:
-      if TryGetLocaleNumberingSystems(SArg(Args, Argc, 2), A) then Res := StrArray(Refused, A)
+      if TryGetLocaleNumberingSystems(ArgStr(Args, Argc, 2), A) then Res := StrArray(Refused, A)
       else Res := StrArray(Refused, nil);
     7:
-      if TryGetLocaleHourCycles(SArg(Args, Argc, 2), SArg(Args, Argc, 3), A) then Res := StrArray(Refused, A)
+      if TryGetLocaleHourCycles(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 3), A) then Res := StrArray(Refused, A)
       else Res := StrArray(Refused, nil);
     8:
-      if TryICUMaximizeLocale(SArg(Args, Argc, 2), S) then Res := UStr(Refused, S) else Res := VNull;
+      if TryICUMaximizeLocale(ArgStr(Args, Argc, 2), S) then Res := UStr(Refused, S) else Res := VNull;
     9:
-      if TryICUMinimizeLocale(SArg(Args, Argc, 2), S) then Res := UStr(Refused, S) else Res := VNull;
+      if TryICUMinimizeLocale(ArgStr(Args, Argc, 2), S) then Res := UStr(Refused, S) else Res := VNull;
     10:
       begin
         if (Argc >= 4) and ToBool(Args[4]) then Ordinal := True else Ordinal := False;
         if Ordinal then
         begin
-          if TryICUSelectPlural(SArg(Args, Argc, 2), DArg(Args, Argc, 3), iptOrdinal, S) then Res := UStr(Refused, S)
+          if TryICUSelectPlural(ArgStr(Args, Argc, 2), ArgNum(Args, Argc, 3), iptOrdinal, S) then Res := UStr(Refused, S)
           else Res := UStr(Refused, 'other');
         end
-        else if TryICUSelectPlural(SArg(Args, Argc, 2), DArg(Args, Argc, 3), iptCardinal, S) then Res := UStr(Refused, S)
+        else if TryICUSelectPlural(ArgStr(Args, Argc, 2), ArgNum(Args, Argc, 3), iptCardinal, S) then Res := UStr(Refused, S)
         else Res := UStr(Refused, 'other');
       end;
     11:
@@ -466,7 +451,7 @@ begin
         N := 0;
         SetLength(A, 0);
         Ordinal := (Argc >= 3) and ToBool(Args[3]);
-        if TryGetPluralRules(SArg(Args, Argc, 2), not Ordinal, Rules) then
+        if TryGetPluralRules(ArgStr(Args, Argc, 2), not Ordinal, Rules) then
         begin
           if Rules.Zero <> '' then Add('zero');
           if Rules.One <> '' then Add('one');
@@ -478,24 +463,24 @@ begin
         Res := StrArray(Refused, A);
       end;
     12:
-      if TryICUFormatList(SArg(Args, Argc, 2), ArgStrings(Args, Argc, 3), ListType(SArg(Args, Argc, 4)),
-         ListStyle(SArg(Args, Argc, 5)), S) then Res := UStr(Refused, S);
+      if TryICUFormatList(ArgStr(Args, Argc, 2), ArgStrings(Args, Argc, 3), ListType(ArgStr(Args, Argc, 4)),
+         ListStyle(ArgStr(Args, Argc, 5)), S) then Res := UStr(Refused, S);
     13:
-      if TryICUFormatListToParts(SArg(Args, Argc, 2), ArgStrings(Args, Argc, 3), ListType(SArg(Args, Argc, 4)),
-         ListStyle(SArg(Args, Argc, 5)), P) then Res := PartsArray(Refused, P);
+      if TryICUFormatListToParts(ArgStr(Args, Argc, 2), ArgStrings(Args, Argc, 3), ListType(ArgStr(Args, Argc, 4)),
+         ListStyle(ArgStr(Args, Argc, 5)), P) then Res := PartsArray(Refused, P);
     14:
-      if TryICUFormatRelativeTime(SArg(Args, Argc, 2), DArg(Args, Argc, 3), RelUnit(SArg(Args, Argc, 4)),
-         TIntlRelativeTimeNumeric(Ord(SArg(Args, Argc, 5) = 'auto')), RelStyle(SArg(Args, Argc, 6)), S) then
+      if TryICUFormatRelativeTime(ArgStr(Args, Argc, 2), ArgNum(Args, Argc, 3), RelUnit(ArgStr(Args, Argc, 4)),
+         TIntlRelativeTimeNumeric(Ord(ArgStr(Args, Argc, 5) = 'auto')), RelStyle(ArgStr(Args, Argc, 6)), S) then
         Res := UStr(Refused, S);
     15:
-      if TryICUFormatRelativeTimeToParts(SArg(Args, Argc, 2), DArg(Args, Argc, 3), RelUnit(SArg(Args, Argc, 4)),
-         TIntlRelativeTimeNumeric(Ord(SArg(Args, Argc, 5) = 'auto')), RelStyle(SArg(Args, Argc, 6)), P) then
+      if TryICUFormatRelativeTimeToParts(ArgStr(Args, Argc, 2), ArgNum(Args, Argc, 3), RelUnit(ArgStr(Args, Argc, 4)),
+         TIntlRelativeTimeNumeric(Ord(ArgStr(Args, Argc, 5) = 'auto')), RelStyle(ArgStr(Args, Argc, 6)), P) then
         Res := PartsArray(Refused, P);
     16:
       begin
-        T := SArg(Args, Argc, 4);
-        if TryICUGetDisplayName(SArg(Args, Argc, 2), SArg(Args, Argc, 3), DisplayType(T),
-           DisplayStyle(SArg(Args, Argc, 5)), S) and (S <> '') then Res := UStr(Refused, S);
+        T := ArgStr(Args, Argc, 4);
+        if TryICUGetDisplayName(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 3), DisplayType(T),
+           DisplayStyle(ArgStr(Args, Argc, 5)), S) and (S <> '') then Res := UStr(Refused, S);
       end;
     17: Res := StrArray(Refused, Goccia.IntlTypes.TStringArray(GetAvailablePrimaryTimeZoneIdentifiers));
     18:
@@ -506,28 +491,28 @@ begin
       begin
         if (Argc >= 7) and ToBool(Args[7]) then
         begin
-          if TryICUFormatNumberDecimalRangeToParts(SArg(Args, Argc, 2), SArg(Args, Argc, 4), SArg(Args, Argc, 5),
+          if TryICUFormatNumberDecimalRangeToParts(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 4), ArgStr(Args, Argc, 5),
              NumOpts(Args[3]), P) then Res := PartsArray(Refused, P);
         end
-        else if TryICUFormatNumberDecimalRange(SArg(Args, Argc, 2), SArg(Args, Argc, 4), SArg(Args, Argc, 5),
+        else if TryICUFormatNumberDecimalRange(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 4), ArgStr(Args, Argc, 5),
           NumOpts(Args[3]), S) then Res := UStr(Refused, S);
       end
       else if (Argc >= 7) and ToBool(Args[7]) then
       begin
-        if TryICUFormatNumberRangeToParts(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
+        if TryICUFormatNumberRangeToParts(ArgStr(Args, Argc, 2), ArgNum(Args, Argc, 4), ArgNum(Args, Argc, 5),
            NumOpts(Args[3]), P) then Res := PartsArray(Refused, P);
       end
-      else if TryICUFormatNumberRange(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
+      else if TryICUFormatNumberRange(ArgStr(Args, Argc, 2), ArgNum(Args, Argc, 4), ArgNum(Args, Argc, 5),
         NumOpts(Args[3]), S) then Res := UStr(Refused, S);
     22:
-      if TryGetCurrencyInfo('en', SArg(Args, Argc, 2), Sym1, Sym2, Dg) then Res := MkInt(Dg) else Res := MkInt(2);
+      if TryGetCurrencyInfo('en', ArgStr(Args, Argc, 2), Sym1, Sym2, Dg) then Res := MkInt(Dg) else Res := MkInt(2);
     50:
       begin
-        T := SArg(Args, Argc, 3);
+        T := ArgStr(Args, Argc, 3);
         if T = 'word' then G := isgWord else if T = 'sentence' then G := isgSentence else G := isgGrapheme;
         { the text as UTF-16, lone surrogates and all (a UTF-8 round trip would merge them) }
         if (Argc >= 4) and IsString(Args[4]) then U := StrToUnicode(StrOf(Args[4])) else U := '';
-        if TryICUCreateBreakIterator(SArg(Args, Argc, 2), G, U, BI) then
+        if TryICUCreateBreakIterator(ArgStr(Args, Argc, 2), G, U, BI) then
         begin
           PushRoot(MkPtr(NewArray(0, 16)));
           try
@@ -549,9 +534,9 @@ begin
       end;
     60:
       { the case mapping of String.prototype.toLocaleLowerCase / toLocaleUpperCase }
-      Result := CaseConvert(Args[3], Args[4] = VTrue, Res, CaseMappingRulesOf(SArg(Args, Argc, 2)));
+      Result := CaseConvert(Args[3], Args[4] = VTrue, Res, CaseMappingRulesOf(ArgStr(Args, Argc, 2)));
     41:
-      if TryGetRelativeTimePattern(SArg(Args, Argc, 2), RelUnit(SArg(Args, Argc, 3)), RP) then
+      if TryGetRelativeTimePattern(ArgStr(Args, Argc, 2), RelUnit(ArgStr(Args, Argc, 3)), RP) then
       begin
         PushRoot(MkPtr(NewArray(0, 2)));
         { each string first, then the array from its root: UStr can collect }
@@ -564,17 +549,17 @@ begin
       end;
     40:
       begin
-        T := SArg(Args, Argc, 5);
+        T := ArgStr(Args, Argc, 5);
         if T = 'base' then Sens := icsBase else if T = 'accent' then Sens := icsAccent
         else if T = 'case' then Sens := icsCase else Sens := icsVariant;
-        if TryICUCompareStrings(SArg(Args, Argc, 2), SArg(Args, Argc, 3), SArg(Args, Argc, 4), Sens,
-           (Argc >= 6) and ToBool(Args[6]), (Argc >= 7) and ToBool(Args[7]), SArg(Args, Argc, 8), Dg) then
+        if TryICUCompareStrings(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), Sens,
+           (Argc >= 6) and ToBool(Args[6]), (Argc >= 7) and ToBool(Args[7]), ArgStr(Args, Argc, 8), Dg) then
           Res := MkInt(Sign(Dg))
-        else Res := MkInt(Sign(CompareStr(SArg(Args, Argc, 3), SArg(Args, Argc, 4))));
+        else Res := MkInt(Sign(CompareStr(ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4))));
       end;
     26:
       begin
-        S := SArg(Args, Argc, 2);
+        S := ArgStr(Args, Argc, 2);
         if SameText(S, 'UTC') then Res := UStr(Refused, 'UTC')
         else if TryCanonicalizeTimeZoneIdentifierCase(S, T) and IsValidTimeZone(T) then Res := UStr(Refused, T)
         else if IsValidTimeZone(S) then Res := UStr(Refused, S)
@@ -600,32 +585,32 @@ begin
       { the plural category of a decimal string as the digit options round it (ResolvePlural) }
       begin
         if (Argc >= 5) and ToBool(Args[5]) then PluralType := iptOrdinal else PluralType := iptCardinal;
-        if TryICUSelectPluralDecimal(SArg(Args, Argc, 2), SArg(Args, Argc, 4), NumOpts(Args[3]), PluralType, S) then
+        if TryICUSelectPluralDecimal(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 4), NumOpts(Args[3]), PluralType, S) then
           Res := UStr(Refused, S);
       end;
     29: Res := MkBool(HasAvailableLocales);
     30:
       if (Argc >= 5) and ToBool(Args[5]) then
       begin
-        if TryICUFormatDateTimeToParts(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DTOpts(Args[3]), P) then
+        if TryICUFormatDateTimeToParts(ArgStr(Args, Argc, 2), ArgNum(Args, Argc, 4), DTOpts(Args[3]), P) then
           Res := PartsArray(Refused, P);
       end
-      else if TryICUFormatDateTime(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DTOpts(Args[3]), S) then Res := UStr(Refused, S);
+      else if TryICUFormatDateTime(ArgStr(Args, Argc, 2), ArgNum(Args, Argc, 4), DTOpts(Args[3]), S) then Res := UStr(Refused, S);
     31:
       if (Argc >= 6) and ToBool(Args[6]) then
       begin
-        if TryICUFormatDateTimeRangeToParts(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
+        if TryICUFormatDateTimeRangeToParts(ArgStr(Args, Argc, 2), ArgNum(Args, Argc, 4), ArgNum(Args, Argc, 5),
            DTOpts(Args[3]), P) then Res := PartsArray(Refused, P);
       end
-      else if TryICUFormatDateTimeRange(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
+      else if TryICUFormatDateTimeRange(ArgStr(Args, Argc, 2), ArgNum(Args, Argc, 4), ArgNum(Args, Argc, 5),
         DTOpts(Args[3]), S) then Res := UStr(Refused, S);
     32: Res := MkBool((Argc >= 2) and IsObject(Args[2]) and (ObjOf(Args[2])^.OKind = okDate));
     23:
-      if TryGetLocaleTimeZones(SArg(Args, Argc, 2), A) then Res := StrArray(Refused, A);
+      if TryGetLocaleTimeZones(ArgStr(Args, Argc, 2), A) then Res := StrArray(Refused, A);
     24:
-      if TryGetLocaleTextDirection(SArg(Args, Argc, 2), S) then Res := UStr(Refused, S) else Res := UStr(Refused, 'ltr');
+      if TryGetLocaleTextDirection(ArgStr(Args, Argc, 2), S) then Res := UStr(Refused, S) else Res := UStr(Refused, 'ltr');
     25:
-      if TryGetLocaleWeekInfo(SArg(Args, Argc, 2), W1, W2, W3, W4) then
+      if TryGetLocaleWeekInfo(ArgStr(Args, Argc, 2), W1, W2, W3, W4) then
       begin
         WA := NewArray(4, 4);
         WA^.Elements^.Data[0] := MkInt(W1); WA^.Elements^.Data[1] := MkInt(W2);

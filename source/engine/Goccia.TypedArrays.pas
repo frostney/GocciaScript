@@ -32,14 +32,21 @@ function RealmArrayBufferProto: TValue;
   (Goccia.Typed NewArrayBufferOverBytes): an embedder's native object shares its bytes with a script through it.
   False with a RangeError pending past Goccia.Typed's MAX_BUFFER_BYTES, as an ordinary buffer's allocation is. }
 function ExternalArrayBuffer(const Bytes: TBytes; out V: TValue): Boolean;
-{ a Uint8Array of the running realm (its %Uint8Array.prototype%) with a copy of Bytes. False with a RangeError pending
-  past MAX_BUFFER_BYTES or when the copy does not fit the memory limit }
+{ a new ArrayBuffer, or typed array of Kind (Goccia.Typed taUint8 and the others), of the running realm with a copy of
+  the Len bytes at Bytes, which are the elements as the machine stores them. The prototype is the realm's own, whatever
+  a script made of the global. The memory is reserved before it is made: False with the RangeError `new ArrayBuffer`
+  throws pending past MAX_BUFFER_BYTES or when it does not fit the memory limit, and for a Len that is not a whole
+  number of elements. They can collect: Bytes is memory outside the heap, never a pointer into another buffer
+  (CopyBytesOf takes one's bytes out), and the caller's values are rooted }
+function NewArrayBufferOf(Bytes: PByte; Len: Int64; out V: TValue): Boolean;
+function NewTypedArrayOf(Kind: Integer; Bytes: PByte; Len: Int64; out V: TValue): Boolean;
+{ NewTypedArrayOf for a Uint8Array }
 function NewUint8Array(const Bytes: TBytes; out V: TValue): Boolean;
 
 implementation
 
 uses
-  Math, Goccia.BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel,
+  Math, Goccia.BigInteger, Goccia.NativeArguments, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel,
   Goccia.NumberBits, Goccia.ThreadState;
 
 const
@@ -62,11 +69,6 @@ begin
   if B = nil then Exit(ThrowError('RangeError', 'Array buffer allocation failed'));
   V := MkPtr(B);
   Result := True;
-end;
-
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
 end;
 
 { 7.1.22 ToIndex }

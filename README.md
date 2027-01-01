@@ -651,6 +651,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Value System](docs/value-system.md) | NaN-boxed values, heap cells, shapes, property access and conversions |
 | [Garbage Collector](docs/garbage-collector.md) | Generational GC: moving nursery, mark-and-sweep old space, contributor rules, stress tooling |
 | [Adding Built-in Types](docs/adding-built-in-types.md) | Step-by-step guide for adding new built-in types |
+| [Adding a `goccia:` Module](docs/adding-host-modules.md) | One worked example of a module that scripts import, from its natives to its tests |
 | [Embedding the Engine](docs/embedding.md) | Embedding GocciaScript in FreePascal applications |
 | [Raw Engine Values](docs/raw-values.md) | Pascal code on the engine's own values: rooting, natives, shared bytes, closures |
 | [Heap Snapshots](docs/heap-snapshots.md) | Writing and restoring heaps, the pause checkpoint, codecs, and `--heap-snapshots` test diagnostics |

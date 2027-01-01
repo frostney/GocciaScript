@@ -35,7 +35,7 @@ function RegExpInternalExec(Args: PValue; Argc: Integer; var Res: TValue): Boole
 implementation
 
 uses
-  Goccia.RegExp.&Program, Goccia.RegExp.Compiler, Goccia.RegExp.Engine, Goccia.Regex, Goccia.Instructions,
+  Goccia.NativeArguments, Goccia.RegExp.&Program, Goccia.RegExp.Compiler, Goccia.RegExp.Engine, Goccia.Regex, Goccia.Instructions,
   Goccia.Snapshot, Goccia.ThreadCleanupRegistry, Goccia.Error.Messages, Goccia.EngineFault, Goccia.NativeLimits,
   Goccia.ThreadState, Goccia.StringHash;
 
@@ -61,11 +61,6 @@ threadvar
   AtomLastIndex, AtomIndex, AtomInput, AtomGroups: PStr;
   RegExpShape: PShape;    { a RegExp object's shape while lastIndex is its only own property: it is slot 0 }
   MatchShape: PShape;     { an exec() result's shape with index, input and groups, once one has been built }
-
-function Arg(Args: PValue; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
 
 procedure FreeCompiled(C: PCompiled);
 begin
@@ -775,14 +770,6 @@ begin
   P := StrChars(S);
   if (Ord(P[I]) >= $D800) and (Ord(P[I]) <= $DBFF) and (Ord(P[I + 1]) >= $DC00) and (Ord(P[I + 1]) <= $DFFF) then
     Result := I + 2;
-end;
-
-function StrArg(Args: PValue; Argc, I: Integer; var S: PStr): Boolean;
-var V: TValue;
-begin
-  if not ToStringV(Arg(Args, Argc, I), V) then Exit(False);
-  S := StrOf(V);
-  Result := True;
 end;
 
 { 22.2.6.2 RegExp.prototype.exec ( string ) }

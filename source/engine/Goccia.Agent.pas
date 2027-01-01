@@ -24,7 +24,7 @@ procedure InitAgentHost;
 implementation
 
 uses
-  Goccia.Engine, Goccia.FloatingPoint, Goccia.Shared, Goccia.Atomics, Goccia.Promise, Goccia.ThreadCleanupRegistry, Goccia.EngineFault,
+  Goccia.NativeArguments, Goccia.Engine, Goccia.FloatingPoint, Goccia.Shared, Goccia.Atomics, Goccia.Promise, Goccia.ThreadCleanupRegistry, Goccia.EngineFault,
   Goccia.TimingUtils, Goccia.ThreadState, Goccia.UnicodeStringList;
 
 type
@@ -57,11 +57,6 @@ threadvar
   CurrentAgent: TAgentThread;   { nil in the main agent }
   BroadcastCallback: TValue;
   AgentObj: TValue;
-
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
 
 function Agent_Sleep(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var D: Double;

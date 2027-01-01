@@ -775,6 +775,13 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/unrestricted-profile-test
 STEP
 
+step "A native reads its arguments, and makes and reads bytes, through the shared functions" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/native-arguments-test scripts/engine/native-arguments-test.pas
+timeout 60 build/native-arguments-test
+GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 300 build/native-arguments-test
+STEP
+
 step "Embedders share their own bytes with a script through an ArrayBuffer" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/external-buffer-test scripts/engine/external-buffer-test.pas
