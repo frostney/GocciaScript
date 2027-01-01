@@ -1579,9 +1579,8 @@ type
     procedure RaiseReservedWordError(const AToken: TGocciaToken;
       const APrefix, ASuffix: string; const ASuggestion: string = '');
     function ConvertFractionLiteral(const ADigits: string): Double;
-    function ConsumeIdentifierBinding(const AMessage: string): TGocciaToken; overload;
     function ConsumeIdentifierBinding(const AMessage,
-      ASuggestion: string): TGocciaToken; overload;
+      ASuggestion: string): TGocciaToken;
     function ConsumeClassBindingName(const AMessage,
       ASuggestion: string): TGocciaToken;
     function ConsumeVarBindingName(const AMessage,
@@ -5394,15 +5393,6 @@ begin
   Result := ConvertNumberLiteral('.' + ADigits);
 end;
 
-function TGocciaParser.ConsumeIdentifierBinding(
-  const AMessage: string): TGocciaToken;
-begin
-  if not IsIdentifierBindingToken(AskedTokenType) then
-    RaiseSyntaxErrorAtCursor(AMessage, '');
-  Result := Advance;
-  ValidateIdentifierBinding(Result);
-end;
-
 function TGocciaParser.ConsumeIdentifierBinding(const AMessage,
   ASuggestion: string): TGocciaToken;
 begin
@@ -5930,7 +5920,7 @@ procedure TGocciaParser.RejectAssignmentOnlyOperand(
   const AOperand: TGocciaExpression);
 begin
   // ES2026 §13.5 - §13.13 and §15.8: the operands of the unary and binary
-  // operators and of `await` are UnaryExpression and narrower productions;
+  // operators, of `await` and of `new` are UnaryExpression and narrower ones;
   // ArrowFunction and AsyncArrowFunction are AssignmentExpressions only. So is
   // YieldExpression, which never reaches this check: the unary parser rejects
   // `yield` where an operand starts.
@@ -7093,6 +7083,12 @@ begin
         // member chain is as deep as it is long.
         EnterNesting;
         Expr := Primary;
+        // ES2026 §13.3: `new` takes a MemberExpression or a NewExpression. An
+        // arrow function is neither, nor is an ImportCall, whatever follows it.
+        RejectAssignmentOnlyOperand(Expr);
+        if (Expr is TGocciaImportCallExpression) and not Expr.Parenthesized then
+          raise TGocciaSyntaxError.Create('Cannot use new with import',
+            Expr.Line, Expr.Column, FFileName, FSourceLines);
         // Each look past the callee below takes the division goal: a `new`
         // expression's callee is a complete operand, so the tokens this loop
         // takes as continuing it are '.', '[', '<', a template tag and the
@@ -7117,6 +7113,16 @@ begin
              [gttDot, gttLeftBracket] then
           begin
             Expr := ParseMemberAccessSegment(Expr, False);
+            CountChainLink;
+            Continue;
+          end;
+          // TypeScript's non-null assertion is part of the callee too:
+          // `new ns!.C()` constructs ns.C (as in CallTail, on its line only)
+          if Check(gttNot) and not HasLineTerminatorBeforePeek then
+          begin
+            Token := Advance;
+            RecordTypeAssertion(Expr, takNonNull, Token.Span.StartOffset,
+              Token.Span.EndOffset);
             CountChainLink;
             Continue;
           end;
@@ -7330,11 +7336,12 @@ begin
               NameOffset := 0;
               NameLine := AsyncStartLine;
               NameColumn := AsyncStartColumn;
+              // (let names a function expression outside strict mode code)
               if IsIdentifierBindingToken(
-                   PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
+                   PeekWithLexicalGoal(glgInputElementDiv).TokenType) or
+                 (Check(gttLet) and EffectiveNonStrictModeEnabled) then
               begin
-                Token := Advance;
-                ValidateIdentifierBinding(Token);
+                Token := ConsumeVarBindingName('Expected function name', '');
                 Name := Token.Lexeme;
                 NameOffset := Token.Span.StartOffset;
                 NameLine := Token.StartLine;
@@ -7425,11 +7432,13 @@ begin
           NameOffset := 0;
           NameLine := Token.StartLine;
           NameColumn := Token.Column;
+          // (let names a function expression outside strict mode code)
           if IsIdentifierBindingToken(
-               PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
+               PeekWithLexicalGoal(glgInputElementDiv).TokenType) or
+             (Check(gttLet) and EffectiveNonStrictModeEnabled) then
           begin
-            Name := ConsumeIdentifierBinding(
-              'Expected generator function name').Lexeme;
+            Name := ConsumeVarBindingName(
+              'Expected generator function name', '').Lexeme;
             NameOffset := Previous.Span.StartOffset;
             NameLine := Previous.StartLine;
             NameColumn := Previous.Column;
@@ -20736,16 +20745,16 @@ begin
       end;
       Levels[Depth].AfterAssertion := False;
 
-      // `new`, then the name or the group it constructs, members and
-      // templates, until its arguments or anything else. A '.' right after
-      // `new` is `new.target`, which constructs nothing.
+      // `new`, then the name or the group it constructs, members, non-null
+      // assertions and templates, until its arguments or anything else. A '.'
+      // right after `new` is `new.target`, which constructs nothing.
       case CurrentType of
         gttNew:
           Levels[Depth].InNewCallee := True;
         gttDot:
           Levels[Depth].InNewCallee := Levels[Depth].InNewCallee and
             (Previous.TokenType <> gttNew);
-        gttHash, gttLeftBracket, gttTemplate, gttTemplateHead:
+        gttHash, gttLeftBracket, gttNot, gttTemplate, gttTemplateHead:
           ;
         gttLeftParen:
           Levels[Depth].InNewCallee := Levels[Depth].InNewCallee and
@@ -22423,10 +22432,12 @@ begin
 end;
 
 // Whether the tokens before AIndex are the callee of a `new` with no arguments
-// yet: names, members and index brackets, or one group right after the `new`.
+// yet: names, members, index brackets and non-null assertions, or one group
+// right after the `new`.
 function TGocciaParser.FollowsNewCallee(const AIndex: Integer): Boolean;
 const
   MEMBER_STARTS = [gttDot, gttOptionalChaining, gttHash];
+  AFTER_NON_NULL = [gttDot, gttLeftBracket, gttNot, gttLess, gttLeftShift];
 var
   I: Integer;
 
@@ -22478,6 +22489,11 @@ begin
           Exit(False);
       gttDot, gttOptionalChaining, gttHash:
         ;
+      // (a prefix `!` starts an operand: after `new a in` or on a new line)
+      gttNot:
+        if (I = 0) or not (FTokens[I + 1].TokenType in AFTER_NON_NULL) or
+           HasLineTerminatorBetween(FTokens[I - 1], FTokens[I]) then
+          Exit(False);
     else
       if not IsIdentifierNameToken(FTokens[I].TokenType) then
         Exit(False);

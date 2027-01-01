@@ -9667,18 +9667,8 @@ begin
 end;
 
 procedure TCompiler.CompileNew(E: TGocciaNewExpression; Dest: Integer);
-var Base, Argc: Integer; Spread: Boolean; B: TGocciaExpression;
+var Base, Argc: Integer; Spread: Boolean;
 begin
-  { 13.3.10: an ImportCall is not a MemberExpression: new import(...) and new import(...).x are SyntaxErrors
-    (a parenthesized one is a primary expression) }
-  B := E.Callee;
-  while not B.Parenthesized do
-  begin
-    if B is TGocciaImportCallExpression then RaiseEarlyError('Cannot use new with import', B);
-    if B is TGocciaMemberExpression then B := TGocciaMemberExpression(B).ObjectExpr
-    else if B is TGocciaCallExpression then B := TGocciaCallExpression(B).Callee
-    else Break;
-  end;
   Base := FS.FreeReg;
   AllocRegs(2);
   ExprTo(E.Callee, Base);
