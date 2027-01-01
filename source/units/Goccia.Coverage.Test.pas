@@ -23,6 +23,8 @@ type
     procedure TestMergeSumsFunctionHitCounts;
     procedure TestMergeRetainsZeroHitSites;
     procedure TestMergeAdoptsUnknownFiles;
+    procedure TestExcludingAFileDropsItsRecord;
+    procedure TestMergeDropsAFileThatTheSourceExcludes;
     procedure TestRegisteringASiteTwiceReturnsOneIndex;
     procedure TestLineCountIsTheMostAmongStatementsStartingOnIt;
     procedure TestLinesAreOnlyThoseAStatementStartsOn;
@@ -63,6 +65,10 @@ begin
   Test('MergeFrom retains zero-hit statements, branch paths and functions',
     TestMergeRetainsZeroHitSites);
   Test('MergeFrom adopts unknown files', TestMergeAdoptsUnknownFiles);
+  Test('excluding a file drops its record',
+    TestExcludingAFileDropsItsRecord);
+  Test('MergeFrom drops a file that the source excludes',
+    TestMergeDropsAFileThatTheSourceExcludes);
   Test('registering a site twice returns one index',
     TestRegisteringASiteTwiceReturnsOneIndex);
   Test('a line counts the most among the statements starting on it',
@@ -309,6 +315,40 @@ begin
 end;
 
 { Compiling a site again (the code of a finally block runs through two paths) must count into the same statement. }
+procedure TTestCoverage.TestExcludingAFileDropsItsRecord;
+var
+  Tracker: TGocciaCoverageTracker;
+begin
+  Tracker := TGocciaCoverageTracker.Create;
+  try
+    Tracker.RegisterStatement(WORKER_FILE, Loc(1, 0, 1, 4));
+    Tracker.ExcludeFile(WORKER_FILE);
+    Tracker.RecordStatementHit(WORKER_FILE, 0);
+    Tracker.RegisterSourceFile(WORKER_FILE);
+    Expect<Boolean>(Assigned(Tracker.GetFileCoverage(WORKER_FILE))).ToBe(False);
+  finally
+    Tracker.Free;
+  end;
+end;
+
+procedure TTestCoverage.TestMergeDropsAFileThatTheSourceExcludes;
+var
+  Merged, Worker: TGocciaCoverageTracker;
+begin
+  Merged := TGocciaCoverageTracker.Create;
+  Worker := TGocciaCoverageTracker.Create;
+  try
+    { A runner registers each file it is given before a worker reads it. }
+    Merged.RegisterSourceFile(WORKER_FILE);
+    Worker.ExcludeFile(WORKER_FILE);
+    Merged.MergeFrom(Worker);
+    Expect<Boolean>(Assigned(Merged.GetFileCoverage(WORKER_FILE))).ToBe(False);
+  finally
+    Worker.Free;
+    Merged.Free;
+  end;
+end;
+
 procedure TTestCoverage.TestRegisteringASiteTwiceReturnsOneIndex;
 var
   FileCov: TGocciaFileCoverage;

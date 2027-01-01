@@ -176,9 +176,7 @@ const USE: DocsGroup[] = [
         text: "Choose files, run them side by side, and set time limits.",
       },
       {
-        path: "docs/testing.md",
-        section: "coverage",
-        title: "Coverage",
+        path: "docs/coverage.md",
         text: "See which lines and branches of your code ran.",
       },
     ],

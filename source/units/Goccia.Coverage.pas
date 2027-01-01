@@ -215,8 +215,9 @@ type
     { Make sure the file has a record, so a report lists it even when it has no statements. }
     procedure RegisterSourceFile(const AFilePath: string);
     { Leave the file named AFilePath, exactly as the VM reports it, out of
-      every report: its hits are recorded nowhere. For engine code that runs
-      as bytecode, such as a bootstrap shim. }
+      every report: its hits are recorded nowhere, and a record it has goes.
+      For engine code that runs as bytecode, such as a bootstrap shim, and
+      for a file whose `istanbul ignore file` comment asks for it. }
     procedure ExcludeFile(const AFilePath: string);
 
     { Canonicalize AFilePath, then resolve it to its coverage record, creating it. The record is the handle the
@@ -274,6 +275,10 @@ function CoverageLocKey(const ALoc: TGocciaCoverageLoc): string;
 function CoverageLocOfSpan(const ASpan: TGocciaSourceSpan): TGocciaCoverageLoc;
 function CoverageLocOfOffsets(const ASpan: TGocciaSourceSpan;
   const AStartOffset, AEndOffset: Integer): TGocciaCoverageLoc;
+
+{ Whether a colon is what comes before AOffset: whether the pattern there has a key, as the
+  second of `a = 1, key: b = 2` has. }
+function CoverageFollowsColon(const ASpan: TGocciaSourceSpan; const AOffset: Integer): Boolean;
 
 { The offset where the label ahead of the statement at AOffset starts (`outer:` in `outer: for (...)`), or -1 when
   no label precedes it. Coverage works from a statement's span, which starts after its labels, so it finds each
@@ -503,6 +508,16 @@ begin
     else Break;
   end;
   Result := I;
+end;
+
+function CoverageFollowsColon(const ASpan: TGocciaSourceSpan; const AOffset: Integer): Boolean;
+var
+  Source: string;
+  I: Integer;
+begin
+  Source := ASpan.Source;
+  I := BackOverTrivia(Source, AOffset);
+  Result := (I > 0) and (Source[I] = ':');
 end;
 
 function CoverageLabelStart(const ASpan: TGocciaSourceSpan; const AOffset: Integer): Integer;
@@ -1089,12 +1104,20 @@ begin
 end;
 
 procedure TGocciaCoverageTracker.ExcludeFile(const AFilePath: string);
+var
+  Canonical: string;
+  Recorded: TGocciaFileCoverage;
 begin
   if FExcludedFiles.ContainsKey(AFilePath) then
     Exit;
   FExcludedFiles.Add(AFilePath, AFilePath);
-  if AFilePath = FLastLookupPath then
-    FLastLookupFile := nil;
+  FLastLookupFile := nil;
+  Canonical := CanonicalizePath(AFilePath);
+  if FFiles.TryGetValue(Canonical, Recorded) then
+  begin
+    FFiles.Remove(Canonical);
+    Recorded.Free;
+  end;
 end;
 
 function TGocciaCoverageTracker.ResolvedSourcePath(
@@ -1167,6 +1190,11 @@ var
   ResolvedPath: string;
 begin
   if (ASource = nil) or (ASource.Files = nil) then Exit;
+
+  { a file left out on one thread has no record here either, such as the one a runner makes before it starts a file }
+  IterState := 0;
+  while ASource.FExcludedFiles.GetNextEntry(IterState, Key, ResolvedPath) do
+    ExcludeFile(Key);
 
   IterState := 0;
   while ASource.Files.GetNextEntry(IterState, Key, SrcFile) do

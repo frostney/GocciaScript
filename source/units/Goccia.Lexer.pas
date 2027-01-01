@@ -9,6 +9,7 @@ uses
   Generics.Collections,
   SysUtils,
 
+  Goccia.Coverage.Hints,
   Goccia.SourceSpan,
   Goccia.StringBuffer,
   Goccia.Token;
@@ -244,6 +245,8 @@ type
       recorded set is de-duplicated and ordered by start offset on the way
       out rather than on the way in. }
     function TakeComments: TGocciaCommentSpanArray;
+    // The comments among them that leave code out of the coverage.
+    function TakeCoverageHints: TGocciaCoverageHints;
     property CollectComments: Boolean read FCollectComments
       write FCollectComments;
     // ES2026 B.1.1 HTML-like comments (Script code of a web-compatible host):
@@ -281,6 +284,11 @@ type
     property OmitErrorSource: Boolean read FOmitErrorSource
       write FOmitErrorSource;
   end;
+
+{ Whether AComment, a comment of ASource, is a hint of Istanbul's. }
+function ReadCoverageHint(const ASource: string;
+  const AComment: TGocciaCommentSpan;
+  out AKind: TGocciaCoverageHintKind): Boolean; overload;
 
 implementation
 
@@ -1267,6 +1275,64 @@ begin
       Inc(Count);
     end;
   SetLength(Result, Count);
+end;
+
+function ReadCoverageHint(const ASource: string;
+  const AComment: TGocciaCommentSpan;
+  out AKind: TGocciaCoverageHintKind): Boolean;
+begin
+  case AComment.Kind of
+    gckLine:
+      Result := ReadCoverageHint(ASource, AComment.StartOffset + 2,
+        AComment.EndOffset, AKind);
+    gckBlock:
+      Result := ReadCoverageHint(ASource, AComment.StartOffset + 2,
+        AComment.EndOffset - 2, AKind);
+  else
+    Result := False;
+  end;
+end;
+
+// A hint's offset is the next token's: where the run of comments and
+// whitespace around the hint ends.
+function TGocciaLexer.TakeCoverageHints: TGocciaCoverageHints;
+var
+  Comments: TGocciaCommentSpanArray;
+  Count, I, Next: Integer;
+  Hint: TGocciaCoverageHint;
+  Pending: Boolean;
+  Kind: TGocciaCoverageHintKind;
+begin
+  Result := Default(TGocciaCoverageHints);
+  Comments := TakeComments;
+  Count := 0;
+  Pending := False;
+  for I := 0 to High(Comments) do
+  begin
+    if ReadCoverageHint(FSource, Comments[I], Kind) then
+      if Kind = chkFile then
+        Result.IgnoreFile := True
+      else
+      begin
+        Hint.Kind := Kind;
+        Pending := True;
+      end;
+    if not Pending then
+      Continue;
+    Next := Comments[I].EndOffset;
+    while (Next < Length(FSource)) and
+      IsECMAScriptWhitespaceCodePoint(Ord(FSource[Next + 1])) do
+      Inc(Next);
+    if (I < High(Comments)) and (Comments[I + 1].StartOffset = Next) then
+      Continue;
+    Hint.Offset := Next;
+    if Count = Length(Result.Items) then
+      SetLength(Result.Items, Count * 2 + 4);
+    Result.Items[Count] := Hint;
+    Inc(Count);
+    Pending := False;
+  end;
+  SetLength(Result.Items, Count);
 end;
 
 procedure TGocciaLexer.SkipComment;

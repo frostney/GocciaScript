@@ -8,6 +8,7 @@ uses
   Classes,
   Generics.Collections,
 
+  Goccia.Coverage.Hints,
   Goccia.SourceSpan;
 
 type
@@ -369,6 +370,7 @@ type
     FHasTopLevelAwait: Boolean;
     FHoldsUnrunCode: Boolean;
     FDirectEvalUsage: TGocciaDirectEvalUsage;
+    FCoverageHints: TGocciaCoverageHints;
     FNodeArena: TGocciaASTArena;
   public
     property NodeArena: TGocciaASTArena read FNodeArena;
@@ -392,6 +394,10 @@ type
       write FHoldsUnrunCode;
     property DirectEvalUsage: TGocciaDirectEvalUsage read FDirectEvalUsage
       write FDirectEvalUsage;
+    { The comments that leave code out of the coverage, when the parse was to
+      collect them: a run with coverage. }
+    property CoverageHints: TGocciaCoverageHints read FCoverageHints
+      write FCoverageHints;
   end;
 
 { Reports a recorded leaf part, if the parser recorded one. }

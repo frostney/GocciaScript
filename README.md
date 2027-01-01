@@ -667,7 +667,8 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Installing GocciaScript](docs/installation.md) | What the install commands do, which systems the tools run on, installing from an archive, and removing them |
 | [Running Code You Don't Trust](docs/sandbox.md) | A guide to sandbox mode: copied files, limits, calling it from Node.js and Python, and what to add around it |
 | [Capability Audit Events](docs/capability-audit.md) | Structured host capability decisions, embedding sink, and CLI JSONL output |
-| [Testing](docs/testing.md) | Test organization, running tests, coverage, CI |
+| [Testing](docs/testing.md) | Test organization, running tests, CI |
+| [Coverage](docs/coverage.md) | `--coverage`: what is counted, ignore comments, report formats and paths |
 | [Test Framework API](docs/testing-api.md) | Assertions, mocks, lifecycle hooks, async patterns |
 | [Custom Matchers](docs/testing-custom-matchers.md) | `expect.extend`, its asymmetric form, and the `equals` a matcher is given |
 | [Benchmarks](docs/benchmarks.md) | Benchmark runner, output formats, writing benchmarks |

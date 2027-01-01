@@ -39,7 +39,7 @@ import {
   unlinkSync,
   utimesSync,
 } from "fs";
-import { dirname, join, resolve, sep } from "path";
+import { basename, dirname, join, resolve, sep } from "path";
 import { fileURLToPath } from "url";
 import { isDeepStrictEqual } from "util";
 import {
@@ -7840,7 +7840,7 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
     if (!jsonCov.includes('"path":')) throw new Error('JSON coverage should contain "path":');
 
     // Coverage follows Istanbul's definitions (istanbul-lib-instrument's visitor, istanbul-lib-coverage and the
-    // lcovonly reporter): docs/testing.md#coverage. Every expectation below follows from them, by hand, for the
+    // lcovonly reporter): docs/coverage.md. Every expectation below follows from them, by hand, for the
     // source it sits beside: a statement counter runs each time execution reaches the statement, a line's count is
     // the most among the statements that start on it, a branch has a counter per path, a function counts calls.
     const coverageFlags = [
@@ -8850,6 +8850,120 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
 // ============================================================================
 // GocciaTestRunner
 // ============================================================================
+
+// Every expectation is what nyc 17.1.0 (istanbul-lib-instrument 6.0.3) reports for the same source.
+await section("Coverage: Istanbul's ignore comments...", async () => {
+  const tmp = makeTmp();
+  try {
+    const flags = ["--compat-function", "--compat-var", "--compat-label", "--coverage", "--coverage-format=json"];
+    const at = (loc: any) =>
+      loc.start.line === undefined ? "-" : `${loc.start.line}:${loc.start.column}-${loc.end.line}:${loc.end.column}`;
+    const shape = (file: any) => ({
+      statements: Object.keys(file.statementMap).map((key) => `${at(file.statementMap[key])} x${file.s[key]}`),
+      functions: Object.keys(file.fnMap).map((key) => `${file.fnMap[key].name} ${at(file.fnMap[key].decl)} x${file.f[key]}`),
+      branches: Object.keys(file.branchMap).map((key) =>
+        `${file.branchMap[key].type} ${file.branchMap[key].locations.map((loc: any, path: number) => `${at(loc)} x${file.b[key][path]}`).join(", ")}`),
+    });
+    const report = async (name: string, lines: string[]) => {
+      const sourcePath = join(tmp, name);
+      writeFileSync(sourcePath, lines.join("\n") + "\n");
+      const jsonPath = join(tmp, `${name}.json`);
+      await $`${RUNNER} ${flags} --coverage-output=${jsonPath} ${sourcePath}`.quiet();
+      return shape(coverageEntryFor(jsonPath, sourcePath));
+    };
+    const expectShape = (what: string, actual: unknown, expected: unknown) => {
+      if (JSON.stringify(actual) !== JSON.stringify(expected))
+        throw new Error(`${what}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+    };
+
+    console.log("Loader: coverage leaves out what the comments name...");
+    expectShape("The ignore comments", await report("hints.js", [
+      "const on = 1;",                                                                            //  1
+      "/* istanbul ignore next */",                                                               //  2
+      "function skipped(a = 1) { return a ? 1 : 2; }",                                            //  3
+      "/* istanbul ignore if: never here */",                                                     //  4
+      "if (!on) { on.x; }",                                                                       //  5
+      "/* istanbul ignore else */",                                                               //  6
+      "if (on) { on.y; } else { on.z; }",                                                         //  7
+      "// istanbul ignore else",                                                                  //  8
+      "if (on) on.w;",                                                                            //  9
+      "const picked = on || /* istanbul ignore next */ on.a || on.b;",                            // 10
+      "const chosen = on ? /* istanbul ignore next */ on.c : on.d;",                              // 11
+      "switch (on) { case 0: on.e; /* istanbul ignore next */ case 1: on.f; default: on.g; }",    // 12
+      "class Box { /* istanbul ignore next */ hidden() { return 1; } shown() { return 2; } }",    // 13
+      "const /* istanbul ignore next */ left = on && 1, right = on && 2;",                        // 14
+      "const bare = (/* istanbul ignore next */ p = on && 1, q = 2) => p + q;",                   // 15
+      "bare(1);",                                                                                 // 16
+      "const later = /* istanbul ignore next */ () => on;",                                       // 17
+    ]), {
+      statements: ["1:11-1:12 x1", "5:0-5:18 x1", "7:0-7:32 x1", "7:10-7:15 x1", "9:0-9:13 x1", "9:8-9:13 x1",
+        "10:15-10:60 x1", "11:15-11:58 x1", "12:0-12:85 x1", "12:22-12:27 x0", "12:78-12:83 x1", "13:72-13:81 x0",
+        "14:57-14:64 x1", "15:13-15:69 x1", "15:64-15:69 x1", "16:0-16:8 x1", "17:41-17:49 x1"],
+      functions: ["(anonymous_0) 13:62-13:63 x0", "(anonymous_1) 15:13-15:14 x1"],
+      branches: ["if - x1", "if 7:0-7:32 x1", "if 9:0-9:13 x1", "binary-expr 10:15-10:17 x1, 10:56-10:60 x0",
+        "cond-expr 11:54-11:58 x0", "switch 12:14-12:27 x0, 12:69-12:83 x1", "binary-expr 14:57-14:59 x1, 14:63-14:64 x1",
+        "default-arg 15:58-15:59 x1"],
+    });
+
+    // A comment goes to the outermost node that starts right after it. It counts for nothing when the instrumenter
+    // does not visit nodes of that type, or when it has put a counter around the node first.
+    console.log("Loader: coverage gives an ignore comment to the node Istanbul gives it to...");
+    expectShape("The comments without effect", await report("without-effect.js", [
+      "const on = 1, id = (v) => v;",
+      "id(/* istanbul ignore next */ id(on || 2));",
+      "const value = /* istanbul ignore next */ on || 2;",
+      "const { /* istanbul ignore next */ short = on || 2, key: /* istanbul ignore next */ long = on || 2 } = {};",
+      "/* istanbul ignore next: two comments, the last one counts */ /* istanbul ignore else */",
+      "if (on) value;",
+      "/* istanbul ignore nextly */",
+      "value;",
+      "named: var later = /* istanbul ignore next */ () => on;",
+    ]), {
+      statements: ["1:11-1:12 x1", "1:19-1:27 x1", "1:26-1:27 x2", "2:0-2:43 x1", "3:41-3:48 x1", "4:103-4:105 x1",
+        "6:0-6:14 x1", "6:8-6:14 x1", "8:0-8:6 x1", "9:0-9:55 x1", "9:46-9:54 x1", "9:52-9:54 x0"],
+      functions: ["(anonymous_0) 1:19-1:20 x2", "(anonymous_1) 9:46-9:47 x0"],
+      branches: ["binary-expr 2:33-2:35 x1, 2:39-2:40 x0", "binary-expr 3:41-3:43 x1, 3:47-3:48 x0",
+        "default-arg 4:43-4:50 x1", "binary-expr 4:43-4:45 x1, 4:49-4:50 x0", "if 6:0-6:14 x1"],
+    });
+
+    console.log("Loader: coverage of a JSX file reads its ignore comments...");
+    expectShape("The ignore comments of a JSX file", await report("hints.jsx", [
+      "const createElement = (...parts) => parts, on = 1;",
+      "const view = <p>",
+      "  {/* istanbul ignore next */ on && <b>x</b>}",
+      "  {on && <i>y</i>}",
+      "</p>;",
+    ]), {
+      statements: ["1:22-1:41 x1", "1:36-1:41 x3", "1:48-1:49 x1", "2:13-5:4 x1"],
+      functions: ["(anonymous_0) 1:22-1:23 x3"],
+      branches: ["binary-expr 4:3-4:5 x1, 4:9-4:17 x1"],
+    });
+
+    console.log("Loader and TestRunner: a file with `istanbul ignore file` is in no report...");
+    writeFileSync(join(tmp, "whole.js"), "export const half = (n) => n / 2; // istanbul ignore file: generated\n");
+    const sources = [1, 2, 3].map((n) => {
+      const path = join(tmp, `uses-${n}.js`);
+      writeFileSync(path, `import { half } from "./whole.js";\nhalf(${n});\n`);
+      return path;
+    });
+    const tests = [1, 2, 3].map((n) => {
+      const path = join(tmp, `uses-${n}.test.js`);
+      writeFileSync(path, `import { half } from "./whole.js";\ntest("half", () => { expect(half(2)).toBe(1); });\n`);
+      return path;
+    });
+    for (const [binary, files] of [[RUNNER, sources], [TESTRUNNER, tests]] as [string, string[]][]) {
+      for (const jobs of [1, 3]) {
+        const jsonPath = join(tmp, "whole.json");
+        // whole.js is named on the command line too: that alone gives a file a record.
+        await $`${binary} ${files} ${join(tmp, "whole.js")} --jobs=${jobs} --coverage --coverage-format=json --coverage-output=${jsonPath}`.quiet().nothrow();
+        const names = Object.keys(JSON.parse(readFileSync(jsonPath, "utf-8"))).map((key) => basename(key)).sort();
+        expectShape(`The files of ${basename(binary)} --jobs=${jobs}`, names, files.map((file) => basename(file)));
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
 
 await section("TestRunner: human-readable summaries...", () => verifyTestSummary());
 

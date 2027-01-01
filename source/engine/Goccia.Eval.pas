@@ -328,6 +328,7 @@ begin
     Result.WarningUnsupportedFeatures := Pr.WarningUnsupported;
   end;
   Result.SourceType := SourceType;
+  Result.CollectCoverageHints := CompileCoverage;
 end;
 
 function ActivePipelineOptions(Module: Boolean): TGocciaSourcePipelineOptions;
@@ -1100,9 +1101,11 @@ begin
       begin
         L := TGocciaLexer.Create(Source, FileName);
         L.StandardIdentifiers := True;
+        L.CollectComments := CompileCoverage;
         P := TGocciaParser.CreateFromLexer(L, FileName, nil);
         ModuleOptions(P);
         Prog := P.Parse;
+        if CompileCoverage then Prog.CoverageHints := L.TakeCoverageHints;
         L.Tokens.Clear;
       end;
       CompileParsedModule(Prog, FileName, Id, ModuleReturnLast, Locations, ProfileName, T, Info, Map);
@@ -1145,12 +1148,14 @@ begin
         L := TGocciaLexer.Create(Source, FileName);
         L.HTMLComments := ProfileHTMLComments;   { B.1.1: Script, eval and Function code, under compat-annex-b }
         L.StandardIdentifiers := True;
+        L.CollectComments := CompileCoverage;
         P := TGocciaParser.CreateFromLexer(L, FileName, nil);   { source lines: built only if an error needs them }
         ScriptOptions(P);
         CompileFailKind := 1;
         { goal 4 (a direct eval in function code): the private names of its caller's classes are visible; the
           compiler checks each against the caller's bindings (AllPrivateIdentifiersValid) }
         if Goal = 4 then Prog := P.ParseUnchecked else Prog := P.Parse;
+        if CompileCoverage then Prog.CoverageHints := L.TakeCoverageHints;
         L.Tokens.Clear;
       end;
       if Assigned(Check) and not Check(Prog, Err) then
