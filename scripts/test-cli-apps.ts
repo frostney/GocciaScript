@@ -16661,6 +16661,39 @@ await section("Loader: --deterministic makes en-US the default locale...", async
   }
 });
 
+// #4050: a machine's locale names no script, so its default digits are those of the script its region implies. Windows
+// takes the locale from a setting of the user's.
+await section("Loader: a machine set to pa-PK, uz-AF or sd-IN formats with the digits of that region's script...", async () => {
+  if (process.platform === "win32") return;
+  const tmp = makeNativeTmp();
+  try {
+    const file = join(tmp, "digits.js");
+    writeFileSync(
+      file,
+      "const { locale, numberingSystem } = new Intl.NumberFormat().resolvedOptions();\n" +
+        '[locale, numberingSystem, new Intl.NumberFormat().format(1)].join(" ")',
+    );
+    for (const [machine, expected] of [
+      ["pa_PK.UTF-8", "pa-PK arabext \u06f1"],
+      ["uz_AF.UTF-8", "uz-AF arabext \u06f1"],
+      ["sd_IN.UTF-8", "sd-IN latn 1"],
+      ["uz_UZ.UTF-8", "uz-UZ latn 1"],
+    ]) {
+      const proc = spawnSync([RUNNER, "--print", file], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, LC_ALL: machine },
+      });
+      // after the lines about the run that --print writes
+      const output = proc.stdout.toString().trim().split(/\r?\n/).at(-1);
+      if (proc.exitCode !== 0 || output !== expected)
+        throw new Error(`LC_ALL=${machine} should print ${expected}, got ${output}: ${proc.stderr.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 // Ten unrelated uniform numbers all fall within 0.1 of each other with probability about 1e-8; ten engines created back
 // to back from a time-based seed without mixing printed first values within 0.016 of each other (#2272).
 await section("Runner sandbox mode: nested engines created back to back get unrelated Math.random streams...", async () => {
