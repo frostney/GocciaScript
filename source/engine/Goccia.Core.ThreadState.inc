@@ -27,7 +27,7 @@ ThreadStateAdd(HeapHeldGoneShort, SizeOf(HeapHeldGoneShort), 'Goccia.Core.HeapHe
 ThreadStateAdd(HeapRefusals, SizeOf(HeapRefusals), 'Goccia.Core.HeapRefusals');
 ThreadStateAdd(HeapRefusedBytes, SizeOf(HeapRefusedBytes), 'Goccia.Core.HeapRefusedBytes');
 ThreadStateAdd(TempRoots, SizeOf(TempRoots), 'Goccia.Core.TempRoots');
-ThreadStateAdd(TempTop, SizeOf(TempTop), 'Goccia.Core.TempTop');
+{$IFNDEF GOCCIA_COMMIT_STEPS}ThreadStateAdd(TempTop, SizeOf(TempTop), 'Goccia.Core.TempTop');{$ENDIF}
 {$IFDEF CPUWASM}ThreadStateAdd(TempCap, SizeOf(TempCap), 'Goccia.Core.TempCap');{$ENDIF}
 ThreadStateAdd(MegaICTab, SizeOf(MegaICTab), 'Goccia.Core.MegaICTab');
 ThreadStateAdd(AddICUnsafe, SizeOf(AddICUnsafe), 'Goccia.Core.AddICUnsafe');

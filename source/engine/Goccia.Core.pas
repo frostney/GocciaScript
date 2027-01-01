@@ -600,18 +600,26 @@ threadvar
     room long after the native stack guard (NativeStackLow) has stopped it. Windows commits no page by itself, and
     WebAssembly's linear memory has no lazy virtual mappings: there only the first values can be used,
     and PushRoot has more made usable, up to TEMP_ROOTS_MAX: on WebAssembly in a larger block, their number in
-    TempCap, and on Windows in place, how many it may fill in the word before the first (TempCapOf), which it reads
-    without a third thread variable. }
+    TempCap, and on Windows in place, how many it may fill in the word before the first (TRootsHead). }
   TempRoots: PValue;
+  {$IFNDEF GOCCIA_COMMIT_STEPS}
   TempTop: Integer;
+  {$ENDIF}
   {$IFDEF CPUWASM}
   TempCap: Integer;
   {$ENDIF}
+{$IFDEF GOCCIA_COMMIT_STEPS}
+type
+  { the word before the first temp root: how many PushRoot may fill, and how many there are. A native that uses the
+    roots looks up one thread variable for them instead of two, which is a function call each on Windows }
+  TRootsHead = record Cap, Top: Integer; end;
+  PRootsHead = ^TRootsHead;
+function TempTop: Integer; inline;
+{$ENDIF}
 {$IF DEFINED(CPUWASM) OR DEFINED(GOCCIA_COMMIT_STEPS)}
 procedure GrowTempRoots;
 {$ENDIF}
 {$IFDEF GOCCIA_COMMIT_STEPS}
-function TempCapOf(Roots: PValue): PInteger; inline;
 { makes N more temp roots usable, or as many as TEMP_ROOTS_MAX leaves }
 procedure ReserveTempRoots(N: Integer);
 {$ENDIF}
@@ -1653,8 +1661,11 @@ begin
   {$ENDIF}
   if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
   {$IFDEF GOCCIA_COMMIT_STEPS}
+  { (its Top is 0: the memory is zeroed) }
   Inc(TempRoots);
-  TempCapOf(TempRoots)^ := TEMP_ROOTS_INIT - 2;
+  PRootsHead(TempRoots - 1)^.Cap := TEMP_ROOTS_INIT - 2;
+  {$ELSE}
+  TempTop := 0;
   {$ENDIF}
 end;
 {$ENDIF}
@@ -1665,14 +1676,13 @@ begin
   raise Exception.Create('an engine image cannot be cloned on WebAssembly');
   {$ELSE}
   TempRootsInit;
-  TempTop := 0;
   StackGuardInit;
   {$ENDIF}
 end;
 
 function HeapAttachedVars: TArray<Pointer>;
 begin
-  Result := [@TempRoots, @TempTop, @NativeStackLimit, @NativeStackMargin, @TimeOriginMs, @TimeOriginMonoNs];
+  Result := [@TempRoots, {$IFNDEF GOCCIA_COMMIT_STEPS}@TempTop, {$ENDIF}@NativeStackLimit, @NativeStackMargin, @TimeOriginMs, @TimeOriginMonoNs];
 end;
 
 procedure HeapInit(NurseryBytes: SizeInt);
@@ -1700,12 +1710,12 @@ begin
   TempCap := TEMP_ROOTS_INIT;
   TempRoots := GetMem(PtrUInt(TempCap) * SizeOf(TValue));
   if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
+  TempTop := 0;
   {$ELSE}
   SetLength(GrayStack, 65536);
   SetLength(RememberedList, 65536);
   TempRootsInit;
   {$ENDIF}
-  TempTop := 0;
   { a limit set before the heap (goccia's --max-memory, an agent's, a test262 case's) bounds the set-up's nursery too }
   NurseryFitDown;
 end;
@@ -2586,7 +2596,8 @@ begin
   Share := SharedLimit;
   if Share = nil then Exit;
   Share.Hold(HeapHeldBytes);
-  if HeapRestsAt = TempTop + 1 then Share.FWaiting := AEngine;
+  { (0 for an engine that ends too, whose temp roots are gone) }
+  if (HeapRestsAt <> 0) and (HeapRestsAt = TempTop + 1) then Share.FWaiting := AEngine;
 end;
 
 procedure SetHeapShare(Share: THeapShare);
@@ -3278,9 +3289,9 @@ end;
 {$ENDIF}
 
 {$IFDEF GOCCIA_COMMIT_STEPS}
-function TempCapOf(Roots: PValue): PInteger; inline;
+function TempTop: Integer; inline;
 begin
-  Result := PInteger(Roots - 1);
+  Result := PRootsHead(TempRoots - 1)^.Top;
 end;
 
 procedure GrowTempRoots; noinline;
@@ -3288,19 +3299,19 @@ var Usable, More: Integer; Roots: PValue;
 begin
   Roots := TempRoots;
   { with the word before the first and PushSpareRoot's place }
-  Usable := TempCapOf(Roots)^ + 2;
+  Usable := PRootsHead(Roots - 1)^.Cap + 2;
   More := Min(Usable, TEMP_ROOTS_MAX - Usable);
   if More = 0 then raise EOutOfMemory.Create('temp root stack overflow');
   OSCommit(@Roots[Usable - 1], PtrUInt(More) * SizeOf(TValue));
-  TempCapOf(Roots)^ := Usable + More - 2;
+  PRootsHead(Roots - 1)^.Cap := Usable + More - 2;
 end;
 
 procedure ReserveTempRoots(N: Integer);
 var Top: Integer; Roots: PValue;
 begin
   Roots := TempRoots;
-  Top := Min(TempTop + N, TEMP_ROOTS_MAX - 2);
-  while TempCapOf(Roots)^ < Top do GrowTempRoots;
+  Top := Min(PRootsHead(Roots - 1)^.Top + N, TEMP_ROOTS_MAX - 2);
+  while PRootsHead(Roots - 1)^.Cap < Top do GrowTempRoots;
 end;
 {$ENDIF}
 
@@ -3309,10 +3320,10 @@ procedure PushRoot(V: TValue); inline;
 var R: PValue; T: Integer;
 begin
   R := TempRoots;
-  T := TempTop;
-  if T >= TempCapOf(R)^ then GrowTempRoots;
+  T := PRootsHead(R - 1)^.Top;
+  if T >= PRootsHead(R - 1)^.Cap then GrowTempRoots;
   R[T] := V;
-  TempTop := T + 1;
+  PRootsHead(R - 1)^.Top := T + 1;
 end;
 {$ELSE}
 begin
@@ -3324,20 +3335,35 @@ begin
 end;
 {$ENDIF}
 procedure PushSpareRoot(V: TValue); inline;
+{$IFDEF GOCCIA_COMMIT_STEPS}
+var R: PValue; T: Integer;
 begin
-  {$IFDEF CPUWASM}
-  if TempTop >= TempCap then GrowTempRoots;
-  {$ENDIF}
-  TempRoots[TempTop] := V;
-  Inc(TempTop);
+  R := TempRoots;
+  T := PRootsHead(R - 1)^.Top;
+  R[T] := V;
+  PRootsHead(R - 1)^.Top := T + 1;
 end;
+{$ELSE}
+begin
+  PushRoot(V);
+end;
+{$ENDIF}
 function RootAt(I: Integer): TValue; inline; begin Result := TempRoots[I]; end;
 procedure PopRoots(N: Integer); inline;
+{$IFDEF GOCCIA_COMMIT_STEPS}
+var R: PValue;
+{$ENDIF}
 begin
-  Dec(TempTop, N);
   { more pops than pushes: a native's root bookkeeping is off. EInvalidPointer, an engine fault (RunError would halt
     the process from this thread instead, with exit status 204 and no report) }
+  {$IFDEF GOCCIA_COMMIT_STEPS}
+  R := TempRoots;
+  Dec(PRootsHead(R - 1)^.Top, N);
+  if PRootsHead(R - 1)^.Top < 0 then RaiseRuntimeError(204);
+  {$ELSE}
+  Dec(TempTop, N);
   if TempTop < 0 then RaiseRuntimeError(204);
+  {$ENDIF}
 end;
 
 { open upvalues are linked through raw pointers; after a minor GC the moved ones are re-linked by the VM }
@@ -4516,14 +4542,64 @@ begin
   ShapeRecharge(Result);
 end;
 
-function ValidPtr(P: Pointer): Boolean; forward;
+const
+  STRETCH_BITS = 18;   { a stretch of memory is as long as a page (PAGE_SIZE), so parts of two pages at most lie in it }
 
-{ after a collection: no live old cell may point into the nursery or at a freed cell. Phase 'kept' is after a minor
-  collection that left cells in the nursery: every old cell and these may point there, but to one of these only }
-procedure VerifyHeap(const Phase: string);
-var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
-  procedure Bad(C: PCell; const Field: string; V: QWord);
+type
+  { the pages with a part in the stretch of memory Number }
+  TStretch = record
+    Number: PtrUInt;
+    Pages: array[0..1] of PPage;
+  end;
+  PStretch = ^TStretch;
+
+procedure FindStretch(S: PStretch; Number: PtrUInt);
+var I, Count: Integer; First: PtrUInt;
+begin
+  S^.Number := Number;
+  S^.Pages[0] := nil;
+  S^.Pages[1] := nil;
+  Count := 0;
+  for I := 0 to PageCount - 1 do
   begin
+    First := PtrUInt(Pages[I]^.Base);
+    { the stretch the page starts in, or the one it ends in }
+    if (First shr STRETCH_BITS = Number) or ((First + PAGE_SIZE - 1) shr STRETCH_BITS = Number) then
+    begin
+      S^.Pages[Count] := Pages[I];
+      Inc(Count);
+      if Count = 2 then Exit;
+    end;
+  end;
+end;
+
+function InPage(P: PPage; B: PByte): Boolean; inline;
+begin
+  Result := (B >= P^.Base) and (B < P^.Bump);
+end;
+
+function StartsCell(P: PPage; B: PByte): Boolean; inline;
+begin
+  Result := (B - P^.Base) mod P^.CellSize = 0;
+end;
+
+{ After a collection: no live old cell may point into the nursery or at a freed cell. Phase 'kept' is after a minor
+  collection that left cells in the nursery: every old cell and these may point there, but to one of these only.
+  GC stress runs this twice for every few kilobytes a program allocates, over every field of every old cell. So a
+  field is named by a text only once it is found bad, and the pages around an address are looked up once for all the
+  pointers into the same stretch of memory. }
+procedure VerifyHeap(const Phase: string);
+const
+  NO_INDEX = -1;
+  STRETCHES = 256;
+var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge; Barrier, Kept: Boolean;
+    Known: array[0..STRETCHES - 1] of TStretch;
+  procedure Bad(C: PCell; const Name: string; Index: Integer; const Fault: string; V: QWord);
+  var Field: string;
+  begin
+    Field := Name;
+    if Index <> NO_INDEX then Field := Field + '[' + IntToStr(Index) + ']';
+    Field := Field + Fault;
     {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
     BeginEngineCheckReport;
     Write(ErrOutput, 'heap verify (', Phase, ' minor ', GCMinorCount, ' major ', GCMajorCount, '): cell ',
@@ -4533,19 +4609,31 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
     StopOnEngineCheck('heap verification');
     {$POP}
   end;
-  procedure CheckP(C: PCell; const Field: string; Ptr: Pointer);
+  { ValidPtr's answer, from the pages in the address's stretch of memory }
+  function Valid(B: PByte): Boolean;
+  var Number: PtrUInt; S: PStretch; J: Integer;
+  begin
+    if InNursery(B) then Exit(B < NurseryTop);
+    Number := PtrUInt(B) shr STRETCH_BITS;
+    S := @Known[Number and (STRETCHES - 1)];
+    if S^.Number <> Number then FindStretch(S, Number);
+    for J := 0 to High(S^.Pages) do
+      if (S^.Pages[J] <> nil) and InPage(S^.Pages[J], B) then Exit(StartsCell(S^.Pages[J], B));
+    Result := (PtrUInt(B) and 7) = 0;
+  end;
+  procedure CheckP(C: PCell; const Name: string; Ptr: Pointer; Index: Integer = NO_INDEX);
   var B: PByte;
   begin
     if Ptr = nil then Exit;
     B := Ptr;
-    if InNursery(B) and (Phase <> 'kept') then Bad(C, Field + ' (nursery)', PtrUInt(Ptr));
-    if Phase = 'barrier' then Exit;
-    if not ValidPtr(Ptr) then Bad(C, Field + ' (invalid)', PtrUInt(Ptr));
-    if (PCell(Ptr)^.Kind = ckFree) or (PCell(Ptr)^.Kind = ckForward) then Bad(C, Field + ' (freed)', PtrUInt(Ptr));
+    if InNursery(B) and not Kept then Bad(C, Name, Index, ' (nursery)', PtrUInt(Ptr));
+    if Barrier then Exit;
+    if not Valid(B) then Bad(C, Name, Index, ' (invalid)', PtrUInt(Ptr));
+    if (PCell(Ptr)^.Kind = ckFree) or (PCell(Ptr)^.Kind = ckForward) then Bad(C, Name, Index, ' (freed)', PtrUInt(Ptr));
   end;
-  procedure CheckV(C: PCell; const Field: string; V: TValue);
+  procedure CheckV(C: PCell; const Name: string; V: TValue; Index: Integer = NO_INDEX);
   begin
-    if (V shr 48) = TAG_PTR_HI then CheckP(C, Field, Pointer(PtrUInt(V and PTR_MASK)));
+    if (V shr 48) = TAG_PTR_HI then CheckP(C, Name, Pointer(PtrUInt(V and PTR_MASK)), Index);
   end;
   procedure CheckCell(C: PCell);
   var J: Integer; O: PObj; VA: PValueArray;
@@ -4557,7 +4645,7 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
       ckValueArray:
         begin
           VA := PValueArray(C);
-          for J := 0 to Integer(VA^.Len) - 1 do CheckV(C, 'data[' + IntToStr(J) + ']', VA^.Data[J]);
+          for J := 0 to Integer(VA^.Len) - 1 do CheckV(C, 'data', VA^.Data[J], J);
         end;
       ckUpval: CheckV(C, 'value', PUpval(C)^.Value);
       ckAccessor: begin CheckV(C, 'getter', PAccessor(C)^.Getter); CheckV(C, 'setter', PAccessor(C)^.Setter); end;
@@ -4568,11 +4656,14 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
           CheckP(C, 'overflow', O^.Overflow);
           CheckV(C, 'aux1', O^.Aux1);
           CheckV(C, 'aux2', O^.Aux2);
-          for J := 0 to Min(O^.InlineCap, O^.Shape^.Count) - 1 do CheckV(C, 'slot[' + IntToStr(J) + ']', O^.Slots[J]);
+          for J := 0 to Min(O^.InlineCap, O^.Shape^.Count) - 1 do CheckV(C, 'slot', O^.Slots[J], J);
         end;
     end;
   end;
 begin
+  Barrier := Phase = 'barrier';
+  Kept := Phase = 'kept';
+  for I := 0 to High(Known) do Known[I].Number := High(PtrUInt);   { no address is in that stretch }
   for I := 0 to PageCount - 1 do
   begin
     P := Pages[I];
@@ -4581,17 +4672,17 @@ begin
     begin
       C := PCell(Q);
       if (C^.Kind <> ckFree) and (C^.Kind <> ckForward) and
-         ((Phase <> 'barrier') or ((C^.Flags and cfRemembered) = 0)) then CheckCell(C);
+         (not Barrier or ((C^.Flags and cfRemembered) = 0)) then CheckCell(C);
       Inc(Q, P^.CellSize);
     end;
   end;
   L := LargeList;
   while L <> nil do
   begin
-    if (Phase <> 'barrier') or ((L^.Cell^.Flags and cfRemembered) = 0) then CheckCell(L^.Cell);
+    if not Barrier or ((L^.Cell^.Flags and cfRemembered) = 0) then CheckCell(L^.Cell);
     L := L^.Next;
   end;
-  if Phase <> 'kept' then Exit;
+  if not Kept then Exit;
   Q := NurseryStart;
   while Q < NurseryTop do
   begin
@@ -4621,7 +4712,7 @@ begin
   B := P;
   if InNursery(B) then Exit(B < NurseryTop);
   for I := 0 to PageCount - 1 do
-    if (B >= Pages[I]^.Base) and (B < Pages[I]^.Bump) then Exit(((B - Pages[I]^.Base) mod Pages[I]^.CellSize) = 0);
+    if InPage(Pages[I], B) then Exit(StartsCell(Pages[I], B));
   Result := (PtrUInt(P) and 7) = 0;   { permanent or large: at least aligned }
 end;
 
@@ -5943,7 +6034,10 @@ begin
   {$ENDIF}
   OSFree(TempRoots, TEMP_ROOTS_MAX * SizeOf(TValue));
   {$ENDIF}
-  TempRoots := nil; TempTop := 0;
+  TempRoots := nil;
+  {$IFNDEF GOCCIA_COMMIT_STEPS}
+  TempTop := 0;
+  {$ENDIF}
   GCOldBytes := 0; GCOldBytesAtMajor := 0; GCPromotedBytes := 0; GCMinorCount := 0; GCMajorCount := 0;
   GCAllocatedBytes := 0; GCPeakBytes := 0;
   KeptForHost.Clear;

@@ -308,7 +308,7 @@ const
     '  });'#10 +
     '  def(fs, ''mkdirSync'', 2, (a) => {'#10 +
     '    const path = requireStringArg(a[0], ''fs.mkdirSync'');'#10 +
-    '    n.sbMkdir(path, optionRecursive(a[1]));'#10 +
+    '    return n.sbMkdir(path, optionRecursive(a[1]));'#10 +
     '  });'#10 +
     '  def(fs, ''readdirSync'', 1, (a) => n.sbReaddir(requireStringArg(a[0], ''fs.readdirSync'')));'#10 +
     '  def(fs, ''statSync'', 1, (a) => makeStats(n.sbStat(requireStringArg(a[0], ''fs.statSync''))));'#10 +
