@@ -29,3 +29,16 @@ test.runIf(is64Bit)("a match needing more than ten million steps succeeds on a s
   // subject releases it.
   expect(/a/.test("a")).toBe(true);
 });
+
+test("what a greedy loop passes on its way back counts toward the limit", () => {
+  // The limit is 10,240,000 steps here. Each alternative scans the text to its end and back: one step per 16 code
+  // units, so 12,800 steps, and a few more. The last of 800 passes the limit on its way back.
+  const pattern = (count, alternative) => new RegExp("^(?:" + Array(count).fill(alternative).join("|") + ")");
+  const text = "a".repeat(102400);
+  const message = "Maximum regular expression step count exceeded";
+  expect(pattern(799, ".*b").test(text)).toBe(false);
+  expect(() => pattern(800, ".*b").test(text)).toThrow(message);
+  // here it goes back from a place where what follows failed
+  expect(pattern(799, ".*b[cd]").test(text + "b")).toBe(false);
+  expect(() => pattern(800, ".*b[cd]").test(text + "b")).toThrow(message);
+});

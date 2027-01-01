@@ -4,8 +4,8 @@ features: [RegExp, Goccia]
 ---*/
 
 // A lazy loop such as [^;]*? tries what follows it before each character. Where the next character is none that can
-// follow, the matcher goes past it without trying, several code units at a time and, in a long text, in parts of at
-// most 65,536 code units.
+// follow, the matcher goes past it without trying, several code units at a time and, in a long text, in parts that end
+// at its next look at the run's limits.
 
 const LENGTHS = Array.from({ length: 26 }, (_, i) => i);
 const text = (length, fill = "x") => fill.repeat(length);

@@ -1811,7 +1811,9 @@ var
   FrameAt: array of Integer;              { the path the search is on, and the next successor of each }
   FrameNext: array of Byte;
   Answers: array of TClassBits;
-  ExitCount: Integer;
+  ExitCount, LookCount: Integer;
+  Looks: array of Integer;                { the lookarounds around PC: twice where each ends, plus one for a lookbehind }
+  RunsBackward: Boolean;
   { Enter, Answer and Search change Counter, Top, FrameTop and AnswerCount; no routine here sets one of them to a
     constant and then reads it in a loop around a call that changes it, the shape frostney/fpc-toolchain#84
     miscompiles at -O3 }
@@ -2108,13 +2110,25 @@ begin
   SetLength(FPossBody, FCodeLen + 1);
   for PC := 0 to FCodeLen do FPossBody[PC] := -1;
   ExitCount := 0;
+  LookCount := 0;
   Counter := 0;
   Top := 0;
   FrameTop := 0;
   AnswerCount := 0;
   for PC := 0 to FCodeLen - 1 do
   begin
-    if TRegExpOpCode(FCode[PC] and $FF) = RX_SPLIT_LAZY then AddLazy(PC);
+    { a loop right inside a lookbehind runs backward, where nothing scans }
+    while (LookCount > 0) and (PC >= Looks[LookCount - 1] shr 1) do Dec(LookCount);
+    Op := TRegExpOpCode(FCode[PC] and $FF);
+    if Op in [RX_LOOKAHEAD, RX_LOOKBEHIND] then
+    begin
+      if LookCount >= Length(Looks) then SetLength(Looks, LookCount * 2 + 4);
+      Looks[LookCount] := (Integer(FCode[PC] shr 8) and LOOK_TARGET_MASK) * 2 + Ord(Op = RX_LOOKBEHIND);
+      Inc(LookCount);
+      Continue;
+    end;
+    RunsBackward := (LookCount > 0) and Odd(Looks[LookCount - 1]);
+    if (Op = RX_SPLIT_LAZY) and not RunsBackward then AddLazy(PC);
     if TRegExpOpCode(FCode[PC] and $FF) <> RX_SPLIT then Continue;
     X := Integer(FCode[PC] shr 8);
     if (X <= PC + 2) or (X > FCodeLen) then Continue;
@@ -2144,7 +2158,7 @@ begin
       if (BodyBits.Bits[K] and not Follow.Bits[K]) <> 0 then Passes := True;
     end;
     if Ok then FPossBody[PC] := Body
-    else if Passes and FSimpleLoop[PC] then AddGivingBack(PC, Follow);
+    else if Passes and FSimpleLoop[PC] and not RunsBackward then AddGivingBack(PC, Follow);
   end;
   Dec(TableBytes, Int64(Length(FLoopExits) - ExitCount) * SizeOf(TLoopExit));
   SetLength(FLoopExits, ExitCount);
@@ -2453,6 +2467,7 @@ LAttempt:
                 else J := LastExit(FLoopExits[K], InputPos - 1, RunStart);
                 if FErr <> 0 then Exit(False);
                 Inc(StepCount, (InputPos - J) shr SCAN_STEP_SHIFT);
+                if StepCount > StepLimit then begin FErr := 1; Exit(False); end;
                 InputPos := J;
                 if J < RunStart then
                 begin
@@ -2859,6 +2874,13 @@ LAttempt:
         InputPos := LastExit(FLoopExits[GIVES_BACK - FPossBody[PC]], J, Stk[H + 1]);
         if FErr <> 0 then Exit(False);
         Inc(StepCount, (J - InputPos) shr SCAN_STEP_SHIFT);
+        { this can go from frame to frame without an instruction between, so it looks at the limits itself }
+        if StepCount > StepLimit then begin FErr := 1; Exit(False); end;
+        if StepCount >= NextPoll then
+        begin
+          NextPoll := StepCount + REGEX_POLL_STEPS;
+          if InterruptPending then begin FErr := 5; Exit(False); end;
+        end;
         if InputPos < Stk[H + 1] then
         begin
           Top := H - RD - SlotCount;
