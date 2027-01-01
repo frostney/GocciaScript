@@ -20,7 +20,7 @@ Vitest 4.1.10 drops nothing. It runs the callback, lets the test pass and report
   teardown and its drain otherwise. A timer started under such a mark gets its id and is not queued, also when the
   test that runs then has installed fake timers.
 - **It holds for every kind of hook**: `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished` callbacks
-  and returned cleanups.
+  and returned cleanups. A `beforeEach` hook that the test's deadline ended has failed too.
 - **Only for failed hooks.** Code that a passed hook left behind starts its timers as before. When what the hooks of a
   suite left behind fails them, an unhandled rejection say, it may be any one's, so all of them count as failed, as they
   do for the timers queued by then.

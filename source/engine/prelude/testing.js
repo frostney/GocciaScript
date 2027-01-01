@@ -4777,7 +4777,7 @@
     // argsOf(i) gives the arguments of the hook at i
     async function runHooks(list, argsOf, returned, followed, owners, over) {
       for (let i = 0; i < list.length; i++) {
-        const owner = { __proto__: null, failed: false, gone: false, over: false, late: false };
+        const owner = { __proto__: null, passed: false, failed: false, gone: false, over: false, late: false };
         append(owners, owner);
         const point = work ? work.point() : undefined;
         let threw = true;
@@ -4793,6 +4793,7 @@
             if (!followed()) abandonFailed(owners);
             return;
           }
+          owner.passed = true;
           append(returned, waitedValue(r, waited, v));
         } catch (e) {
           // (one that skips its test has not failed, and what it started goes on)
@@ -5263,6 +5264,9 @@
                 // the timeout is the test's first failure: the body the deadline ended reports its own later
                 if (r[0] === 'timeout') {
                   timedOut = true;
+                  // a beforeEach hook that had not ended has failed
+                  const last = owners[owners.length - 1];
+                  if (last !== owner && !last.passed) last.failed = true;
                   // what its body still waits on is no longer this test's to fail
                   waiter = null;
                   // its timers end with it, as the drain after a body that returned leaves none. An exception one threw

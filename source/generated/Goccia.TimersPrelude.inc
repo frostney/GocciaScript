@@ -647,7 +647,8 @@ const
     '    hostTasks.length = 0;'#10 +
     '  }'#10 +
     '  // the test runner''s hooks and tests: what is called between enter and leave has owner in the async context, which what'#10 +
-    '  // it starts keeps, whenever it starts it (Goccia.Promise). A context it entered (enterWith) stays, without the owner'#10 +
+    '  // it starts keeps, whenever it starts it (Goccia.Promise). A context it entered (enterWith) stays, with the owner from'#10 +
+    '  // before'#10 +
     '  const OWNER = {};'#10 +
     '  function ownerOf(ctx) { return ctx === undefined ? undefined : MapPrototypeGet(ctx, OWNER); }'#10 +
     '  // ctx with owner as its owner, without one when owner is undefined'#10 +
@@ -663,8 +664,8 @@ const
     '    return { __proto__: null, saved, own };'#10 +
     '  }'#10 +
     '  function leave(entered) {'#10 +
-    '    const left = n.asyncGet();'#10 +
-    '    n.asyncSet(left === entered.own ? entered.saved : left === undefined ? left : ownedBy(left, undefined));'#10 +
+    '    const left = n.asyncGet(), owner = ownerOf(entered.saved);'#10 +
+    '    n.asyncSet(left === entered.own ? entered.saved : left === undefined && owner === undefined ? left : ownedBy(left, owner));'#10 +
     '  }'#10 +
     '  function callOwned(owner, fn, args) {'#10 +
     '    const entered = enter(owner);'#10 +

@@ -4780,7 +4780,7 @@ const
     '    // argsOf(i) gives the arguments of the hook at i'#10 +
     '    async function runHooks(list, argsOf, returned, followed, owners, over) {'#10 +
     '      for (let i = 0; i < list.length; i++) {'#10 +
-    '        const owner = { __proto__: null, failed: false, gone: false, over: false, late: false };'#10 +
+    '        const owner = { __proto__: null, passed: false, failed: false, gone: false, over: false, late: false };'#10 +
     '        append(owners, owner);'#10 +
     '        const point = work ? work.point() : undefined;'#10 +
     '        let threw = true;'#10 +
@@ -4796,6 +4796,7 @@ const
     '            if (!followed()) abandonFailed(owners);'#10 +
     '            return;'#10 +
     '          }'#10 +
+    '          owner.passed = true;'#10 +
     '          append(returned, waitedValue(r, waited, v));'#10 +
     '        } catch (e) {'#10 +
     '          // (one that skips its test has not failed, and what it started goes on)'#10 +
@@ -5266,6 +5267,9 @@ const
     '                // the timeout is the test''s first failure: the body the deadline ended reports its own later'#10 +
     '                if (r[0] === ''timeout'') {'#10 +
     '                  timedOut = true;'#10 +
+    '                  // a beforeEach hook that had not ended has failed'#10 +
+    '                  const last = owners[owners.length - 1];'#10 +
+    '                  if (last !== owner && !last.passed) last.failed = true;'#10 +
     '                  // what its body still waits on is no longer this test''s to fail'#10 +
     '                  waiter = null;'#10 +
     '                  // its timers end with it, as the drain after a body that returned leaves none. An exception one threw'#10 +
