@@ -19690,7 +19690,10 @@ const work = (text) => {
         // between show (3.1 to 3.3; 17 to 21 with that walk).
         ["lists in the bodies of async arrow functions in templates, with a long list in each key", 12, 7, { ...alone, open: `c ? (a) : ({ [\`\${c ? async (a) : x => f<{ [[${"1,".repeat(300)}1], `, inner: "1", close: "]: 1 }> /x/}`]: 1 })" }],
         ["templates in defaults in a conditional's other branch, before a division", 25, 16, { before: "const h = async () => ", after: ";\n", open: "c ? (a) : (f<(p = `${", inner: "await / 2", close: "}`) => T>())" }],
-        ["async arrow functions in templates, past the nesting limit", 80, 16, { ...alone, open: "`${c ? async (a) : x => ", inner: "await / 2", close: "}`" }],
+        // 640 levels go past the limit, and each of them scanned the rest of the nest
+        // again (0.7; 8 without the budget that ends this, and up to 18.3 in the
+        // 32-bit Windows build, where an exception costs more).
+        ["async arrow functions in templates, past the nesting limit", 80, 1.8, { ...alone, open: "`${c ? async (a) : x => ", inner: "await / 2", close: "}`" }],
       ] as [string, number, number, NestedText][])
         expectGrowsLinearly(`nested ${label} (${fileName})`, tmp, behindGuesses(fileName, shape), size, { bound, timeout: 180_000 });
   } finally {

@@ -411,8 +411,9 @@ const
   // How far apart the keys of the answers to one ':' are (TGocciaSplitRead).
   SPLIT_READ_STEP = Int64(1) shl 36;
   // How much work (TGocciaParser.FScanWork) goes into further readings of the
-  // ':' up to a source offset, and as much into reading the type argument lists
-  // up to there again: that much, and so much for each code unit.
+  // ':' up to a source offset, as much into reading the type argument lists up
+  // to there again, and as much into reading on past the nesting limit: that
+  // much, and so much for each code unit.
   OTHER_READINGS_BASE = 131072;
   OTHER_READINGS_PER_CODE_UNIT = 8;
   // How many levels of nesting a look (TGocciaParser.SplitReturnTypeEnd) reads
@@ -1072,6 +1073,13 @@ type
     // that were read before.
     FScanWork, FOtherReadings, FOtherReadingStart: Int64;
     FListReadings, FListReadingStart: Int64;
+    // How much there was when something first went past the nesting limit, or -1,
+    // and how many tokens the scans stepped over since then in templates, by
+    // their braces. FRefusesNest says that this is all they may read
+    // (MayReadPastLimit) in code whose nesting the parse refuses too, which is
+    // only what its arrow probes read (FInArrowProbe).
+    FLimitReadingStart, FLimitReadings: Int64;
+    FRefusesNest, FInArrowProbe: Boolean;
     // What the arrow probe's reads of a return type found, for the reads
     // after them (CollectTypeAnnotationTokens). FArrowReturnTypeRead asks the
     // next CollectTypeAnnotationTokens to keep and take them; FTypeRead* is
@@ -1541,6 +1549,7 @@ type
       const AErased: Boolean; out AKey: Int64;
       out ARead: TGocciaSplitRead): Boolean;
     function MayReadOtherwise(const AOffset: Integer): Boolean;
+    function MayReadPastLimit(const AOffset: Integer): Boolean;
     function MayReadListAgain(const AOffset: Integer): Boolean;
     function AskSplit(const AState: TScanLexicalState;
       const ASplit: TScanSplit; const ALevel: Integer): Integer;
@@ -2664,6 +2673,7 @@ begin
   FBareNewEnd := -1;
   FScannedGroupStart := -1;
   FOtherReadingStart := -1;
+  FLimitReadingStart := -1;
   FListReadingStart := -1;
   FAllowInExpression := True;
   FConditionalConsequentDepth := 0;
@@ -2713,6 +2723,7 @@ begin
   FBareNewEnd := -1;
   FScannedGroupStart := -1;
   FOtherReadingStart := -1;
+  FLimitReadingStart := -1;
   FListReadingStart := -1;
   FAllowInExpression := True;
   FConditionalConsequentDepth := 0;
@@ -2838,6 +2849,8 @@ procedure TGocciaParser.RaiseNestingLimitExceeded;
 var
   Message: string;
 begin
+  if FLimitReadingStart < 0 then
+    FLimitReadingStart := FScanWork;
   if FScannedGroupStart >= 0 then
     raise EGocciaUnpairedGroup.Create('');
   if FNestingDepth > MAX_NESTING_DEPTH then
@@ -18477,6 +18490,13 @@ var
   TypeQuestions, TypeColons: Integer;
   ParameterStarts, HasTypeSyntax: Boolean;
 begin
+  // The parse refuses this nest, and would scan the rest of it from each level
+  // until it is too deep itself.
+  if FRefusesNest then
+    raise TGocciaSyntaxError.Create(
+      Format(SErrorNestingLimitExceeded, [MAX_NESTING_DEPTH]),
+      Previous.StartLine, Previous.Column, FFileName, FSourceLines,
+      SSuggestNestingLimitExceeded);
   // Probe the parenthesized group for an arrow, then rewind the parser cursor.
   // The tokens scanned here are kept for the real parse to reuse instead of
   // being re-lexed — unless the probe scanned a goal-sensitive token ('/' or a
@@ -18486,6 +18506,7 @@ begin
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
+  FInArrowProbe := True;
   Result := False;
   LexError := False;
   HasReturnType := False;
@@ -18631,6 +18652,7 @@ begin
       end;
     end;
   finally
+    FInArrowProbe := False;
     RewindTo(SavedCurrent);
     // Keep the probe's look-ahead tokens cached unless one of them is
     // goal-sensitive (a '/' or template-tail scanned under the probe's Div
@@ -20193,7 +20215,14 @@ var
         end;
         on E: TGocciaSyntaxError do
         begin
-          if EndsOutermostList(E) then
+          // Past the nesting limit the scan goes on after this template, and
+          // reads the rest of the nest again, at each level of it. Erased code
+          // may go deeper than the parse, which has no levels in it.
+          if (E.Suggestion = SSuggestNestingLimitExceeded) and
+             FInArrowProbe and not ScanState.IsErased and
+             not MayReadPastLimit(StartOffset) then
+            FRefusesNest := True;
+          if FRefusesNest or EndsOutermostList(E) then
             raise;
           Result := False;
         end;
@@ -20755,7 +20784,12 @@ begin
           SavedCurrent := FCurrent;
           SavedOffset := Token.StartOffset;
           try
-            SkipTemplateLiteral(False, @ScanState);
+            try
+              SkipTemplateLiteral(False, @ScanState);
+            finally
+              if FLimitReadingStart >= 0 then
+                Inc(FLimitReadings, FCurrent - SavedCurrent);
+            end;
           except
             on E: TGocciaLexerError do
             begin
@@ -33004,7 +33038,11 @@ begin
         LexError := True;
       end;
       on E: TGocciaSyntaxError do
+      begin
+        if FRefusesNest then
+          raise;
         Accepted := False;
+      end;
       on EGocciaUnpairedGroup do
         Accepted := False;
     end;
@@ -33168,6 +33206,14 @@ begin
     Inc(Work, FScanWork - FOtherReadingStart);
   Result := Work <= OTHER_READINGS_BASE +
     Int64(AOffset) * OTHER_READINGS_PER_CODE_UNIT;
+end;
+
+// Whether the scans may read on after a template at the source offset AOffset
+// that went past the nesting limit.
+function TGocciaParser.MayReadPastLimit(const AOffset: Integer): Boolean;
+begin
+  Result := FLimitReadings + FScanWork - FLimitReadingStart <=
+    OTHER_READINGS_BASE + Int64(AOffset) * OTHER_READINGS_PER_CODE_UNIT;
 end;
 
 // Whether a type argument list that failed at the source offset AOffset may be
