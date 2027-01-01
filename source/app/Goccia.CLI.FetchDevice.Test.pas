@@ -167,7 +167,8 @@ procedure TCLIFetchDeviceTests.TestShortAnswerArrivesAtAnyLimit;
 begin
   ExpectBody(Fetch(DeviceAnswer(12), 12), 12);
   ExpectBody(Fetch(DeviceAnswer(12), DEFAULT_LIMIT), 12);
-  { the first limit whose sum with the line's does not fit an Integer }
+  { from this limit on, the line, the body and one byte more do not fit an
+    Integer }
   ExpectBody(Fetch(DeviceAnswer(12),
     High(Integer) - FETCH_DEVICE_MAX_HEAD_BYTES - 1), 12);
   ExpectBody(Fetch(DeviceAnswer(12), High(Integer)), 12);
