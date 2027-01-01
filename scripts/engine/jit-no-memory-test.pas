@@ -34,7 +34,7 @@ type
   end;
 
 const
-  CASES: array[0..3] of TCase = (
+  CASES: array[0..4] of TCase = (
     { a loop's region with calls inlined in it, two deep }
     (Name: 'inlined calls';
      Source: 'const add = (a, b) => a + b; const twice = (a) => add(a, a); ' +
@@ -51,6 +51,12 @@ const
     (Name: 'generators';
      Source: 'function* g(n) { let k = 0; while (k < n) { yield k; k += 1; } } ' +
        'const f = (n) => { let s = 0; for (const v of g(n)) { try { s += v; if (v < 0) throw v; } catch { s = 0; } } return s; };';
+     Expected: '4498500'),
+    { a generator that a spread runs: its steps are direct ones, whose jumps have a table of their own. Refused its
+      growth, the compiler stayed at direct steps, and a function it compiled next crashed or never ended }
+    (Name: 'a generator in a spread';
+     Source: 'function* upTo(n) { for (let i = 0; i < n; i++) yield i; } ' +
+       'const f = (n) => [...upTo(n)].reduce((a, b) => a + b, 0);';
      Expected: '4498500'),
     { typed arrays, doubles and strings }
     (Name: 'elements';
