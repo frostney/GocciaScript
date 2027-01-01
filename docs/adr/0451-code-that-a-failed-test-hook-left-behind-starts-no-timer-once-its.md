@@ -33,3 +33,5 @@ Not chosen: cancelling the code itself. Dropping jobs by their hook would leave 
 
 - An `await` in such code that only its own new timer would settle never goes on.
 - Only timers are held back. Such code can still throw or reject in a later test, which fails then.
+- A `fetch` that such code starts with `AbortSignal.timeout()` still ends at that time, and the signal aborts then: it is
+  the request's own limit, without which the later test could wait for as long as the server takes.
