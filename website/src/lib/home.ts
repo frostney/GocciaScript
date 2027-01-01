@@ -72,6 +72,12 @@ const LANGUAGES = [
       withWrapper(program, "csharp", ["Script.cs", "Goccia.cs"]),
   },
   {
+    id: "javascript",
+    label: "JavaScript",
+    text: (program: string) =>
+      `These three steps come from one ${program}. It uses the npm package [\`gocciascript\`](https://www.npmjs.com/package/gocciascript), which runs in Node, Bun and the browser. Each \`run\` starts afresh and can't hand a function back to your program, so the last step runs the script's function together with its argument.`,
+  },
+  {
     id: "nim",
     label: "Nim",
     text: (program: string) =>

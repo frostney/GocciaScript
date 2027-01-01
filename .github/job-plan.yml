@@ -209,6 +209,9 @@ workflows:
         - packages/gocciascript/scripts/**
         - packages/gocciascript/src/**
         - packages/gocciascript/tests/**
+        # the example for it, and what that prints
+        - examples/npm-package/**
+        - scripts/library/languages/steps.txt
         - scripts/lib/**
         - LICENSE
         - packaging/THIRD-PARTY-LICENSES.txt

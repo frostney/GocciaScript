@@ -4,7 +4,7 @@ Programs to copy and change. A folder with an `example.json` is one example. The
 
 `uses/` has the examples behind cards on the website's home page that the Examples page does not show. They are tested in the same way, by a name such as `uses/lockstep`.
 
-The files directly in this folder are single scripts that `GocciaRunner` runs without options. `libgoccia/` has [two programs in C, Rust, Nim and C#](#libgoccia) that run scripts themselves, and `embedding/` has the shorter one in Free Pascal. `_experimental/` has scripts for unfinished features, and scripts that need options; its `.js` files give their command at the top.
+The files directly in this folder are single scripts that `GocciaRunner` runs without options. `libgoccia/` has [two programs in C, Rust, Nim and C#](#libgoccia) that run scripts themselves, `embedding/` has the shorter one in Free Pascal, and `npm-package/` has it in JavaScript. `_experimental/` has scripts for unfinished features, and scripts that need options; its `.js` files give their command at the top.
 
 ## `example.json`
 
@@ -77,7 +77,7 @@ bun run scripts/test-examples.ts static-site-generator
 
 `checkout` is the same small program four times: it runs a script through [the shared library](../docs/installation.md#the-shared-library), gives it a function, calls the script's functions, handles an error, and waits for a timer and a promise. The first lines of each say how to build it. Who owns what is at the top of the C program, and at the top of the wrapper in the other languages. The C program is for every system, the Rust one for Linux and macOS, and the others are written for Linux.
 
-`steps` runs a line of JavaScript, gives a script a function and calls one of the script's. [`embedding/Steps.pas`](embedding/Steps.pas) does the same with [the engine's Free Pascal units](../docs/embedding.md); `scripts/engine/embedding-examples-test.py` runs it. The website's home page shows what follows each `step` comment in these programs, so keep the lines there short.
+`steps` runs a line of JavaScript, gives a script a function and calls one of the script's. [`embedding/Steps.pas`](embedding/Steps.pas) does the same with [the engine's Free Pascal units](../docs/embedding.md); `scripts/engine/embedding-examples-test.py` runs it. [`npm-package/steps.mjs`](npm-package/steps.mjs) does it with [the npm package `gocciascript`](../docs/webassembly.md#the-npm-package), whose tests run it. The website's home page shows what follows each `step` comment in these programs, so keep the lines there short.
 
 | Folder | Its declarations of the library | A wrapper to copy together with them | What finds the library |
 |--------|---------------------------------|--------------------------------------|------------------------|

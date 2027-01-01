@@ -5,13 +5,14 @@
  *   bun scripts/test.ts --package <package> [node|bun|eve|browser]...
  *
  * `<package>` is the directory scripts/build.ts wrote, or a tarball of it.
- * `node` and `bun` run the package's tests on that runtime, `node` the
- * compiler over a program that uses its types too, `eve` an agent in
- * development and as a deployment, and `browser` the pages of a Vite and a
- * Next.js project in the browsers `BROWSERS` names (all three without it),
- * which `npx playwright install` gets. All four without a name.
+ * `node` and `bun` run the package's tests and `examples/npm-package` on that
+ * runtime, `node` the compiler over a program that uses its types too, `eve` an
+ * agent in development and as a deployment, and `browser` the pages of a Vite
+ * and a Next.js project in the browsers `BROWSERS` names (all three without
+ * it), which `npx playwright install` gets. All four without a name.
  */
 
+import { deepStrictEqual } from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
@@ -19,6 +20,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,6 +79,27 @@ function install(name: string): string {
   return project;
 }
 
+/** Runs the program that the website's first page shows, which prints what the
+ *  ones in other languages do. */
+function checkSteps(project: string, command: string): void {
+  const repository = path.resolve(import.meta.dirname, "../../..");
+  cpSync(
+    path.join(repository, "examples/npm-package/steps.mjs"),
+    path.join(project, "steps.mjs"),
+  );
+  const printed = execFileSync(command, ["steps.mjs"], {
+    cwd: project,
+    encoding: "utf8",
+    shell,
+  });
+  const expected = readFileSync(
+    path.join(repository, "scripts/library/languages/steps.txt"),
+    "utf8",
+  );
+  const lines = (text: string) => text.trimEnd().split(/\r?\n/);
+  deepStrictEqual(lines(printed), lines(expected));
+}
+
 const groups: Record<string, () => Promise<void> | void> = {
   node() {
     const project = install("node");
@@ -89,6 +112,7 @@ const groups: Record<string, () => Promise<void> | void> = {
       ...["--noEmit", "--strict", "--target", "es2023"],
       ...["--module", "nodenext", "--skipLibCheck", "types.mts"],
     ]);
+    checkSteps(project, "node");
   },
 
   bun() {
@@ -99,6 +123,7 @@ const groups: Record<string, () => Promise<void> | void> = {
       ...["test", "--timeout", "60000"],
       ...["./core.test.mjs", "./functions.test.mjs", "./just-bash.test.mjs"],
     ]);
+    checkSteps(project, "bun");
   },
 
   async eve() {

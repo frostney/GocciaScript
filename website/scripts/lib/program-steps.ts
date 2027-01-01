@@ -1,7 +1,8 @@
 /** The programs whose steps the home page shows. Each does the same three things
  *  and prints `steps.txt`. CI builds and runs them: `package-test.sh` and
- *  `languages-test.sh` in `scripts/library`, and
- *  `scripts/engine/embedding-examples-test.py` the Pascal one. */
+ *  `languages-test.sh` in `scripts/library`,
+ *  `scripts/engine/embedding-examples-test.py` the Pascal one, and
+ *  `packages/gocciascript/scripts/test.ts` the JavaScript one. */
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -11,6 +12,7 @@ const PROGRAMS = {
   rust: "examples/libgoccia/rust/src/steps.rs",
   csharp: "examples/libgoccia/csharp/Steps.cs",
   nim: "examples/libgoccia/nim/steps.nim",
+  javascript: "examples/npm-package/steps.mjs",
 } as const;
 const OUTPUT = "scripts/library/languages/steps.txt";
 

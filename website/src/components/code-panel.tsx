@@ -17,6 +17,7 @@ const LANGUAGES = {
   bash: "bash",
   powershell: "bash",
   ts: "ts",
+  javascript: "javascript",
   json: "json",
   text: "text",
   python: "python",
