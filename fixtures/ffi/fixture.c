@@ -13,8 +13,8 @@
 #include <io.h>
 #define write _write
 #else
-#include <pthread.h>
 #include <unistd.h>
+#include <pthread.h>
 #endif
 
 // The release and nightly archives ship this library beside the tests that
