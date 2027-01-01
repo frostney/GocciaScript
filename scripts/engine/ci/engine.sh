@@ -14,6 +14,11 @@ step "A script that prints ok and then fails or crashes fails its test" <<'STEP'
 bash scripts/engine/ci/prints-ok-test.sh
 STEP
 
+# CI does not run the whole GC stress pass; whoever runs it reads its exit status. The test needs no build
+step "The GC stress script fails when it finds something or leaves a part out" <<'STEP'
+python3 scripts/engine/gcstress-test.py
+STEP
+
 # Before any build, since a build brings them up to date itself
 step "Check the C interface's files" <<'STEP'
 ./scripts/library/generate-interface.pas --check
@@ -307,12 +312,11 @@ STEP
 # time when the tier takes every register as read there. Each of the script's four functions must get a region and keep
 # it.
 step "A hole in an array pattern leaves the loop around it to the optimizing tier" <<'STEP'
-out=$(GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-pattern-hole-loop.js 2> "$RUNNER_TEMP/optlog.txt") || true
-printf '%s\n' "$out"
+scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env GOCCIA_OPTLOG=1 \
+  build/engine/goccia scripts/engine/regress/opt-pattern-hole-loop.js
 functions=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
 regions=$(grep -c '^opt .* ok TRUE' "$RUNNER_TEMP/optlog.txt") || true
 printf '%s functions optimized, %s regions\n' "$functions" "$regions"
-test "$(printf '%s\n' "$out" | tail -1)" = ok
 test "$functions" -eq 4
 test "$regions" -le 8
 STEP

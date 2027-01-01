@@ -224,6 +224,7 @@ These hold for every native, built-in and host routine in `source/engine` and fo
   collection as well.
 - **Keep the stress run green.** A change near allocation, rooting or the barrier runs `scripts/engine/gcstress.sh`
   ([below](#gc-stress-and-verification)); a missed root usually shows there long before the default nursery shows it.
+  Green is exit status 0.
 
 ## Memory Ceiling
 
@@ -528,21 +529,36 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 | `GOCCIA_HOST=1` | Installs the hidden `GocciaHost` object, whose `gc()` collects at once, for the regression scripts |
 
 `scripts/engine/gcstress.sh [KB]` runs the full stress pass and writes `build/engine/gcstress.txt`, printing the count of
-`OK` lines and every `BAD`, `FAIL` or `TIMEOUT` line (it needs `lwpt build engine testrunner`):
+`OK` lines and every `BAD`, `FAIL`, `TIMEOUT` or `LEFT OUT` line (it needs `lwpt build engine testrunner`):
 
 1. Every Web Tooling digest bundle (`GOCCIA_WT_DIR`) and JetStream bundle (`GOCCIA_JS_DIR`) with `--gc-verify` under a nursery
    of KB KiB (default 256), plus the AWFY bundles (`GOCCIA_AWFY_DIR`, optional) without `--gc-verify`, whose heap walks
    would take hours. A Web Tooling bundle passes when its `DIGEST` line matches `scripts/engine/digests.txt`. A bundle
-   that exits with anything but 0 is `BAD`.
+   that exits with anything but 0 is `BAD`, and one that runs past 3600 seconds is `TIMEOUT`.
 2. Each script in `scripts/engine/regress` with `--gc-verify` under 16, 64 and 128 KiB nurseries, with `GOCCIA_HOST=1`; a first
-   line `// goccia-flags: ...` adds flags (`--gc-stress` among them). Each prints `ok` last and exits 0.
+   line `// goccia-flags: ...` adds flags (`--gc-stress` among them). Each prints `ok` last and exits 0, or is `BAD`; a run
+   past 1800 seconds is `TIMEOUT`.
 3. `scripts/engine/gcstress-tests.py`, which runs every test file under `tests/` through GocciaTestRunner twice, under
    its `goccia.json` as the suite's CI runs it: as is, and with a 16 KiB nursery and `GOCCIA_GC_VERIFY=1`. A file whose
    plain run passed and whose stressed run differs or crashes is `BAD`; the passed and skipped tests are compared
    together, since `GOCCIA_GC_VERIFY` makes `Goccia.build.gcStress` true and a file may skip a large case under it. A
    file whose plain run did not pass is `FAIL`: two runs that fail alike agree, so it was not checked
    ([ADR 0300](adr/0300-the-test-file-sweeps-run-gocciatestrunner-and-fail-a-file-that-fails-plainly.md)). A stressed run
-   past 600 seconds is `TIMEOUT`, not a failure (verifying the heap at every collection is slow).
+   past 600 seconds is `TIMEOUT`: no finding (verifying the heap at every collection is slow), but not checked either.
+
+Its exit status says how the pass ended:
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Every part ran, and everything passed; the AWFY bundles count only when `GOCCIA_AWFY_DIR` is set |
+| 1 | At least one `BAD` or `FAIL` line, whatever else is missing |
+| 2 | No `BAD` or `FAIL` line, but the pass is incomplete: a `TIMEOUT` line, a `LEFT OUT` line, a report that could not be written, or a run that could not start, such as one without a built engine |
+
+`LEFT OUT` names a part that did not run, or not to its end, and the reason: `GOCCIA_WT_DIR` or `GOCCIA_JS_DIR` is not
+set or holds no bundles, `GOCCIA_WT_DIR` lacks one that `digests.txt` lists, `GOCCIA_AWFY_DIR` is set and holds none, a
+bundle or script gave no result, or `gcstress-tests.py` ended without one. The other parts still run. To check only test files, run `gcstress-tests.py` by itself, which exits 1 for a
+`BAD` or `FAIL` file and 0 otherwise, also when a file is `TIMEOUT`. A `TIMEOUT` file is checked when it passes on its
+own without the 600 seconds, as below with `--timeout=0`.
 
 To reproduce one finding:
 
