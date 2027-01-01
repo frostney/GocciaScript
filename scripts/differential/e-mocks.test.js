@@ -112,6 +112,56 @@ describe("mock semantics (vitest-documented behavior)", () => {
     vi.restoreAllMocks();
     expect(o.size).toBe(1);
   });
+  // A method behind a getter: the object's own getter answers the spy, and no setter is called.
+  const sets = [];
+  const pair = () => {
+    let f = () => "orig";
+    return { get f() { return f; }, set f(v) { sets.push(v); f = v; } };
+  };
+  const getter = () => {
+    const f = () => "orig";
+    return { get f() { return f; } };
+  };
+  test.each([
+    ["a getter and setter", pair],
+    ["an inherited getter and setter", () => Object.create(pair())],
+    ["a getter", getter],
+    ["an inherited getter", () => Object.create(getter())],
+    ["a getter from further up", () => Object.create(Object.create(getter()))],
+    ["a read-only property", () => Object.defineProperty({}, "f", { value: () => "orig", configurable: true })],
+  ])("a method behind %s is spied on and restored", (_, make) => {
+    for (const restore of [(s) => s.mockRestore(), () => vi.restoreAllMocks()]) {
+      sets.length = 0;
+      const o = make();
+      const before = o.f;
+      const s = vi.spyOn(o, "f");
+      expect(o.f).toBe(s);
+      expect(o.f()).toBe("orig");
+      s.mockReturnValue("fake");
+      expect(o.f()).toBe("fake");
+      expect(vi.spyOn(o, "f")).toBe(s);
+      restore(s);
+      expect(o.f).toBe(before);
+      expect(sets).toEqual([]);
+    }
+  });
+  test("a spied method keeps its attributes, and its setter", () => {
+    class Reader { read() { return "orig"; } }
+    const reader = new Reader();
+    vi.spyOn(reader, "read");
+    expect(Object.keys(reader)).toEqual([]);
+    const o = Object.defineProperty(pair(), "f", { enumerable: false });
+    const { set } = Object.getOwnPropertyDescriptor(o, "f");
+    vi.spyOn(o, "f");
+    expect(Object.getOwnPropertyDescriptor(o, "f")).toMatchObject({ set, enumerable: false, configurable: true });
+    vi.restoreAllMocks();
+    expect(Object.hasOwn(reader, "read")).toBe(false);
+  });
+  test("a getter and setter that are not configurable cannot be spied on", () => {
+    const o = Object.defineProperty(pair(), "f", { configurable: false });
+    expect(() => vi.spyOn(o, "f")).toThrow(TypeError);
+    expect(o.f()).toBe("orig");
+  });
   test("a vi.fn that is spied on stays the mock it is", () => {
     const bare = vi.fn();
     expect(vi.spyOn({ bare }, "bare")).toBe(bare);

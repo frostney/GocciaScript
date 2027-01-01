@@ -4676,40 +4676,44 @@
       put(f, 'getMockName', () => name || 'mock');
       return f;
     }
-    // a spy has the name of the function it replaces, if that has one, and its mock name is the same
+    // a spy has the name of the function it replaces, if there is one and it has a name, and its mock name is the same
     function spy(orig) {
-      const name = orig.name ? String(orig.name) : 'Mock';
+      const name = orig !== undefined && orig.name ? String(orig.name) : 'Mock';
       return makeMock(orig, name, name);
     }
     function spyOn(...args) {
       if (args.length < 2) requireExactly(args, 2, 'spyOn');
       return spyUnless(undefined, arg(args, 0), arg(args, 1), arg(args, 2));
     }
-    // spyOn, but the function it would wrap stays in place and is the answer when stays(function) says so
+    // spyOn, but the function it would wrap stays in place and is the answer when stays(function) says so. As in
+    // @vitest/spy 4.1.10 the spy is defined, not assigned: it takes the place of the getter, setter or value, or a
+    // method's getter answers it, and the property keeps the rest as it was, its setter too, which is never called
     function spyUnless(stays, obj, key, access) {
       if (!isObject(obj)) throw new TypeError('spyOn expects first argument to be an object');
       if (typeof key !== 'string') throw new TypeError('spyOn expects second argument to be a string (method name)');
       if (!(key in obj)) throw new TypeError(`spyOn: cannot spy on non-existent property "${key}"`);
-      const desc = getOwnPropertyDescriptor(obj, key);
-      if (access === 'get' || access === 'set') {
-        let d = desc;
-        for (let o = ObjectGetPrototypeOf(obj); d === undefined && o !== null; o = ObjectGetPrototypeOf(o))
-          d = getOwnPropertyDescriptor(o, key);
-        // a data property: its value and writable cannot stand beside a getter or setter
-        if (d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value')) d = { __proto__: null, enumerable: d.enumerable };
-        const orig = d !== undefined && ObjectPrototypeHasOwnProperty(d, access) ? d[access] : undefined;
-        if (stays !== undefined && stays(orig)) return orig;
-        const m = orig === undefined ? mock() : spy(orig);
-        ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, d, { [access]: m, configurable: true }));
-        put(m, '__restore', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });
-        return m;
-      }
-      const orig = obj[key];
-      if (typeof orig !== 'function') throw new TypeError(`spyOn: property "${key}" is not a function`);
+      const own = getOwnPropertyDescriptor(obj, key);
+      let found = own;
+      for (let o = ObjectGetPrototypeOf(obj); found === undefined && o !== null; o = ObjectGetPrototypeOf(o))
+        found = getOwnPropertyDescriptor(o, key);
+      // none: a proxy that has the property and describes no such one
+      const desc = ObjectAssign({ __proto__: null }, found === undefined ? { writable: true } : found);
+      const isAccessor = access === 'get' || access === 'set';
+      const orig = isAccessor ? desc[access] : obj[key];
+      if (!isAccessor && typeof orig !== 'function') throw new TypeError(`spyOn: property "${key}" is not a function`);
       if (stays !== undefined && stays(orig)) return orig;
       const m = spy(orig);
-      obj[key] = m;
-      put(m, '__restore', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });
+      if (isAccessor) {
+        // a data property's value and writable cannot stand beside a getter or setter
+        delete desc.value;
+        delete desc.writable;
+        desc[access] = m;
+      } else if (desc.get !== undefined) desc.get = () => m;
+      else desc.value = m;
+      // what the object does not have itself can be removed again, also when the one it inherits is not configurable
+      if (own === undefined) desc.configurable = true;
+      ObjectDefineProperty(obj, key, desc);
+      put(m, '__restore', () => { if (own) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, own)); else delete obj[key]; });
       return m;
     }
 
