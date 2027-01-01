@@ -142,7 +142,7 @@ function FailureText(const AFileName: string; const AResult: TGocciaRunResult; c
   --hide-paths), shared by ErrorInfoOf and GocciaTestRunner's suite aborts }
 function AbortErrorInfoOf(const AFileName: string; const AAborted: TGocciaAbort;
   const AErrorText: UnicodeString; const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
-{ the run's error as a JSON report's error object (type, message, line, column, fileName under --hide-paths), shared
+{ the run's error as a JSON report's error object (type, message, line, column, fileName under --hide-paths, feature), shared
   by GocciaRunner and GocciaTestRunner so both report the same error fields }
 function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
   const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
@@ -1066,6 +1066,7 @@ begin
   Result.FileName := HiddenDiagnosticPath(Result.FileName, AEngine.DiagnosticPathRoot);
   Result.Line := AResult.ErrorLine;
   Result.Column := AResult.ErrorColumn;
+  Result.Feature := ToWellFormedUTF16(AResult.ErrorFeature);
 end;
 
 function LocatedSetupFailure(const AEngine: TGocciaEngine; var AError: string; out AFailure: TGocciaRunResult): Boolean;

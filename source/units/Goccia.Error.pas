@@ -44,7 +44,15 @@ type
     property Suggestion: string read FSuggestion write FSuggestion;
   end;
 
-  TGocciaSyntaxError = class(TGocciaError);
+  TGocciaSyntaxError = class(TGocciaError)
+  private
+    FFeature: string;
+  public
+    // The language switch that lets the construct through, as goccia.json
+    // names it (`compat-var`), when that is what the source needs, or ''
+    // (Goccia.Error.OffByDefault).
+    property Feature: string read FFeature write FFeature;
+  end;
   TGocciaLexerError = class(TGocciaSyntaxError);
   // A feature that is off, refused where warning recovery would skip it: no
   // error of the grammar of the code around it.

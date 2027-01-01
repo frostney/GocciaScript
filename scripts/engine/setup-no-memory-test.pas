@@ -7,7 +7,8 @@ program SetupNoMemoryTest;
   finds the built-in as if nothing had happened. The last one checks what the built-in does, also across realms: a
   realm's built-ins know another realm's values, and take their prototypes from the other realm, by what every realm's
   set-up makes in the same order, which a set-up that ran again must not disturb. The modules a run loads are checked in
-  the same way: a load that was refused memory runs again at the next import. The host is told once of every rejection
+  the same way: a load that was refused memory runs again at the next import. An error keeps what a host reads of it
+  beside its message, whichever of the keys for that was refused. The host is told once of every rejection
   that is its own, also when memory is refused while it is told (ADR 0444). CI runs it with GOCCIA_GC_VERIFY=1, where
   a collection checks the heap. With the JIT on, a refused run may also finish, with the value it has without a refusal:
   the JIT leaves a function that it has no memory for to the interpreter. With GOCCIA_JIT=0 none may, so CI runs both.
@@ -541,6 +542,77 @@ begin
   Report(ACase.Name, Refusals);
 end;
 
+{ what a host reads of an error beside its message: the suggestion, and the language switch that lets the code run. Each
+  has a key that is made with the first such error of an engine }
+procedure CheckErrorParts;
+const
+  SOURCE = '({ read() { arm(); return arguments; } }).read();';
+  SWITCH = 'compat-arguments-object';
+var
+  Engine: TGocciaEngine;
+  Profile: TLangProfile;
+  Refusals: Integer;
+
+  function PartsOf: UnicodeString;
+  var
+    R: TGocciaRunResult;
+  begin
+    Refused := False;
+    try
+      R := Engine.Run('/case.js', SOURCE);
+      Result := R.ErrorFeature + ',' + IntToStr(Pos('--' + SWITCH, R.ErrorSuggestion)) + ',' + R.ErrorMessage;
+    except
+      on E: EOutOfMemory do Result := '<out of memory>';
+    end;
+    Armed := False;
+  end;
+
+var
+  Got, Expected: UnicodeString;
+  Kept: Integer;
+begin
+  Refusals := 0;
+  Finished := 0;
+  Expected := '';
+  Profile := Default(TLangProfile);
+  Profile.Restricted := True;
+  RefuseAt := High(Integer);
+  while Failures <= 5 do
+  begin
+    Engine := NewEngine;
+    try
+      Engine.Profile := Profile;
+      Got := PartsOf;
+      if Expected = '' then
+      begin
+        { the first engine is refused nothing }
+        Expected := Got;
+        if (Copy(Got, 1, Length(SWITCH) + 1) <> SWITCH + ',') or (Pos(',0,', Got) > 0) then Fail('error parts: ' + Got);
+        RefuseAt := 1;
+        Continue;
+      end;
+      if not Refused then Break;
+      Inc(Refusals);
+      if (Got <> '<out of memory>') and not JitFinished(Got, Expected) then
+        Fail('error parts, allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
+      CollectMinor;
+      CollectMajor;
+      { the next run finds memory for everything }
+      Kept := RefuseAt;
+      RefuseAt := High(Integer);
+      Got := PartsOf;
+      RefuseAt := Kept;
+      if Got <> Expected then
+        Fail('error parts, the run after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
+    finally
+      Engine.Free;
+    end;
+    Inc(RefuseAt);
+  end;
+  if Got <> Expected then Fail('error parts after ' + IntToStr(Refusals) + ' refusals: ' + Got);
+  Report('the parts of an error', Refusals);
+end;
+
 type
   { the numbers of the rejections that a host is told of }
   TListener = class
@@ -687,6 +759,7 @@ begin
   for I := Low(CASES) to High(CASES) do
     if Wanted(CASES[I].Name) then CheckCase(CASES[I]);
   if Wanted('global names') then CheckGlobals;
+  if Wanted('the parts of an error') then CheckErrorParts;
   if Wanted('rejections') then CheckRejections;
   Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-setup-no-memory-'));
   try

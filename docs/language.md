@@ -694,8 +694,8 @@ When enabled (CLI: `--compat-var`, engine API: the `VarDecl` switch of `Engine.P
 When disabled (default), `function` declarations and expressions are a `SyntaxError`. With `--warning-unsupported-features`, the parser emits the historical warning and recovers by treating declarations as no-ops and expressions as `undefined`:
 
 ```text
-Warning: 'function' declarations are not supported in GocciaScript
-  Suggestion: Use arrow functions: const name = (...) => { ... }; for this binding, use method shorthand: ({ name(...) {} }).name
+Warning: 'function' declarations are not supported by default in GocciaScript
+  Suggestion: Use arrow functions: const name = (...) => { ... }; for this binding, use method shorthand: ({ name(...) {} }).name, or enable --compat-function
   --> script.js:1:1
 ```
 
@@ -728,7 +728,7 @@ When enabled, `==` and `!=` follow [ES2026 §7.2.13 IsLooselyEqual](https://tc39
 When disabled (default), `==` and `!=` are `SyntaxError`s. With `--warning-unsupported-features`, the parser emits the historical warning and recovers by making the expression evaluate to `undefined`:
 
 ```text
-Warning: '==' (loose equality) is not supported in GocciaScript
+Warning: '==' (loose equality) is not supported by default in GocciaScript
   Suggestion: Use '===' (strict equality), or enable --compat-loose-equality
   --> script.js:1:10
 ```
@@ -963,8 +963,8 @@ By default, GocciaScript follows strict delete behavior: deleting an unqualified
 When disabled (default), labeled statements are `SyntaxError`s. With `--warning-unsupported-features`, the parser emits the historical warning, strips the label, and parses the labeled statement:
 
 ```text
-Warning: Labeled statements are not supported in GocciaScript
-  Suggestion: Enable --compat-label for JavaScript labeled break/continue compatibility
+Warning: Labeled statements are not supported by default in GocciaScript
+  Suggestion: Put the loops in a function and return from it, or enable --compat-label
   --> script.js:1:1
 ```
 
