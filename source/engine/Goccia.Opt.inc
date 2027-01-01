@@ -1905,14 +1905,12 @@ var Rd: array[0..63] of Integer; NR, WF, WT, K, R, N, S: Integer; Flushed: array
   begin
     Result := not OWritten[R] and (ON[OMap[R]].Op = onEntry) and (Integer(ON[OMap[R]].Imm) = R);
   end;
-  { the parameters of a non-strict ordinary function's frame at register Bs (its this) that the region may have
-    changed flushed too: a legacy caller or arguments read while the instruction runs sees them
-    (Goccia.ObjModel's LegacyCallerRead) }
+  { the parameters of T's frame at register Bs (its this) that the region may have changed flushed too, when a legacy
+    caller or arguments read while the instruction runs sees them (Goccia.ObjModel's LegacyCallerRead) }
   procedure FlushParams(T: PFuncTemplate; Bs: Integer);
   var R: Integer;
   begin
-    if T^.IsStrict or T^.IsArrow or T^.IsMethod or T^.IsClassCtor or T^.IsGenerator or T^.IsAsync or T^.TopLevel then
-      Exit;
+    if not IsSloppyOrdinary(T) then Exit;
     for R := Bs + 1 to Min(Bs + T^.NumParams, ORegs - 1) do
       if not Flushed[R] and (OMap[R] >= 0) and not InFrame(R) then
       begin
@@ -9884,10 +9882,11 @@ end;
   value, a read of it is that value, and each exit where a register holding one is live makes it there
   (OVMaterialize) with the fields it has. One pass over the blocks in reverse postorder reads the nodes as
   OBuildSSA left them (Saved); whatever lets an object escape (a store of it, a call that reads it, a comparison,
-  a join or a loop's back edge that does not hold it as the other ways in do) excludes the allocations it came
-  from, and the pass runs again, until one finds nothing; then a last pass rewrites the nodes. A register written
-  otherwise than by the nodes it tracks (a number in OMap) shows in a frame state that holds it, and drops out; an
-  embedded instruction's frame state leaves out what it flushes before it, so WalkBlock drops those first }
+  a parameter that a legacy arguments read can see (ParamHeld), a join or a loop's back edge that does not hold it
+  as the other ways in do) excludes the allocations it came from, and the pass runs again, until one finds nothing;
+  then a last pass rewrites the nodes. A register written otherwise than by the nodes it tracks (a number in OMap)
+  shows in a frame state that holds it, and drops out; an embedded instruction's frame state leaves out what it
+  flushes before it, so WalkBlock drops those first }
 function OVirtualize: Boolean;
 const
   PH_BASE = 1 shl 28;   { a check pass's stand-in for a phi it would make (PhKind its kind) }
@@ -10217,6 +10216,16 @@ var
         end;
       end;
   end;
+  { a parameter of T's frame at register Bs (its this) that a legacy arguments read can see holds an object, which
+    stays allocated then }
+  function ParamHeld(T: PFuncTemplate; Bs: Integer): Boolean;
+  var R: Integer;
+  begin
+    Result := False;
+    if not IsSloppyOrdinary(T) then Exit;
+    for R := Bs + 1 to Min(Bs + T^.NumParams, ORegs - 1) do
+      if In_(R) then begin BadR(R, 'param'); Exit(True); end;
+  end;
   procedure WalkBlock(B: Integer);
   var J, M, K, S, R, NR, WF, WT, V, FS, FSN, I: Integer; Nd: TONode; E: PICEntry; NS: PShape; O: TOVObj;
   begin
@@ -10341,6 +10350,16 @@ var
             OEmbedSets(OIns(Integer(Nd.Imm)), ERd, NR, WF, WT);
             for K := 0 to NR - 1 do
               if In_(ERd[K]) then begin BadR(ERd[K], 'embed' + IntToStr(Ord(OOpOf(OIns(Integer(Nd.Imm)))))); Exit; end;
+            if not OEmbedKeeps(Integer(Nd.Imm)) then
+            begin
+              if ParamHeld(OT, 0) then Exit;
+              S := OVFrame[Integer(Nd.Imm)];
+              while S >= 0 do
+              begin
+                if ParamHeld(OSites[S].Tc, OSites[S].A + 1) then Exit;
+                S := OSites[S].Parent;
+              end;
+            end;
             if WF >= 0 then for R := WF to Min(WT, ORegs - 1) do W(R);
           end;
         onUnbox, onEntry, onElemRecv:
