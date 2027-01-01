@@ -420,6 +420,7 @@ uses
   Goccia.BCP47,
   Goccia.DynamicLibraries,
   Goccia.ICU,
+  Goccia.NumberBits,
   Goccia.NumericText,
   Goccia.TextEncoding,
   Goccia.ThreadCleanupRegistry,
@@ -2498,7 +2499,8 @@ begin
     Result := Result + '/w';
 end;
 
-function BuildNumberSkeleton(const AOptions: TIntlNumberFormatOptions): string;
+function BuildNumberSkeleton(const AOptions: TIntlNumberFormatOptions;
+  const AIsHundredfold: Boolean = False): string;
 begin
   Result := '';
 
@@ -2506,7 +2508,8 @@ begin
     insPercent:
     begin
       AddSkeletonToken(Result, 'percent');
-      AddSkeletonToken(Result, 'scale/100');
+      if not AIsHundredfold then
+        AddSkeletonToken(Result, 'scale/100');
     end;
     insCurrency:
     begin
@@ -3047,6 +3050,28 @@ begin
     NormalizeICUNumberFormatParts(ALocale, NumberValue, AOptions, AParts);
 end;
 
+function DoubleToDecimal(const AValue: Double): string;
+begin
+  // ToString drops the sign of negative zero
+  if (AValue = 0) and (DoubleToBits(AValue) <> 0) then
+    Exit('-0');
+  Result := NumberToString(AValue);
+end;
+
+function HundredfoldDecimal(const ADecimal: string): string;
+var
+  ExponentAt: Integer;
+begin
+  if (ADecimal = '0') or (ADecimal = '-0') or
+     (Pos('Infinity', ADecimal) > 0) then
+    Exit(ADecimal);
+  ExponentAt := Pos('E', UpperCase(ADecimal));
+  if ExponentAt = 0 then
+    Exit(ADecimal + 'E2');
+  Result := Copy(ADecimal, 1, ExponentAt) +
+    IntToStr(StrToInt64(Copy(ADecimal, ExponentAt + 1, MaxInt)) + 2);
+end;
+
 function TryICUFormatNumberRangeInternal(const ALocale: string;
   AUseDecimal: Boolean; AStartDouble, AEndDouble: Double;
   const AStartDecimal, AEndDecimal: string; const AOptions: TIntlNumberFormatOptions;
@@ -3058,10 +3083,32 @@ var
   LocaleBytes, StartBytes, EndBytes: TBytes;
   Formatter, RangeResult, FormattedValue: Pointer;
   StartNumber, EndNumber: Double;
+  StartDecimal, EndDecimal: string;
+  IsPercent, UseDecimal: Boolean;
 begin
   Result := False;
   AFormatted := '';
   SetLength(AParts, 0);
+
+  // ICU 74 applies a skeleton's scale/100 twice when both ends give the same text, so ICU gets the ends of a percent
+  // range already multiplied, as decimals, which keep every digit
+  IsPercent := AOptions.Style = insPercent;
+  UseDecimal := AUseDecimal or IsPercent;
+  if AUseDecimal then
+  begin
+    StartDecimal := AStartDecimal;
+    EndDecimal := AEndDecimal;
+  end
+  else if IsPercent then
+  begin
+    StartDecimal := DoubleToDecimal(AStartDouble);
+    EndDecimal := DoubleToDecimal(AEndDouble);
+  end;
+  if IsPercent then
+  begin
+    StartDecimal := HundredfoldDecimal(StartDecimal);
+    EndDecimal := HundredfoldDecimal(EndDecimal);
+  end;
 
   if not EnsureLoaded or
      not Assigned(IntlFunctions.UnumrfOpenForSkeletonWithCollapseAndIdentityFallback) or
@@ -3070,12 +3117,12 @@ begin
      not Assigned(IntlFunctions.UnumrfClose) or
      not Assigned(IntlFunctions.UnumrfCloseResult) then
     Exit;
-  if AUseDecimal and not Assigned(IntlFunctions.UnumrfFormatDecimalRange) then
+  if UseDecimal and not Assigned(IntlFunctions.UnumrfFormatDecimalRange) then
     Exit;
-  if (not AUseDecimal) and not Assigned(IntlFunctions.UnumrfFormatDoubleRange) then
+  if (not UseDecimal) and not Assigned(IntlFunctions.UnumrfFormatDoubleRange) then
     Exit;
 
-  Skeleton := string(BuildNumberSkeleton(AOptions));
+  Skeleton := string(BuildNumberSkeleton(AOptions, IsPercent));
   if not TryEncodeASCIIBytes(ALocale, LocaleBytes) then
     Exit;
   Status := ICU_SUCCESS;
@@ -3093,10 +3140,10 @@ begin
       Exit;
     try
       Status := ICU_SUCCESS;
-      if AUseDecimal then
+      if UseDecimal then
       begin
-        if not TryEncodeASCIIBytes(AStartDecimal, StartBytes) or
-           not TryEncodeASCIIBytes(AEndDecimal, EndBytes) then
+        if not TryEncodeASCIIBytes(StartDecimal, StartBytes) or
+           not TryEncodeASCIIBytes(EndDecimal, EndBytes) then
           Exit;
         IntlFunctions.UnumrfFormatDecimalRange(Formatter,
           BytePointer(StartBytes), Length(StartBytes) - 1,

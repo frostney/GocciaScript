@@ -5,6 +5,8 @@ features: [Intl]
 
 const isIntl = typeof Intl !== "undefined";
 const hasFullICU = isIntl && new Intl.NumberFormat("en-US").format(NaN) === "NaN";
+// without ICU a number has no locale's format
+const hasLocaleFormats = isIntl && new Intl.NumberFormat("en-US").format(1234) === "1,234";
 
 describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatRange", () => {
   test("formatRange is exposed", () => {
@@ -93,4 +95,21 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatRange", () => {
     expect(nf.formatRange(1, 2)).toBe("1–2");
     expect(nf.formatRange(1, 2.5)).toBe("1–2.50");
   });
+
+  // ICU 74 wrote 100 times the percentage when both ends gave the same text (#4131)
+  for (const [name, start, end, text] of [
+    ["two equal numbers", 3, 3, "~300%"],
+    ["two numbers that round to the same text", 0.031, 0.034, "~3%"],
+    ["two equal BigInts", 3n, 3n, "~300%"],
+    ["two equal decimal strings with an exponent", "1.25e1", "12.5", "~1,250%"],
+    ["an equal string and BigInt beyond a number's precision", "12345678901234567", 12345678901234567n,
+      "~1,234,567,890,123,456,700%"],
+    ["two infinities", Infinity, Infinity, "~\u221E%"],
+    ["two negative zeros", -0, -0, "~-0%"],
+    ["two different numbers", 0.07, 0.29, "7% – 29%"],
+  ]) {
+    test.runIf(hasLocaleFormats)(`formatRange with style percent: ${name}`, () => {
+      expect(new Intl.NumberFormat("en", { style: "percent" }).formatRange(start, end)).toBe(text);
+    });
+  }
 });
