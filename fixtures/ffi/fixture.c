@@ -1,6 +1,13 @@
 // Tiny fixture shared library for FFI integration tests.
 // Build: bash fixtures/ffi/build.sh
 
+#if defined(__APPLE__)
+#define _XOPEN_SOURCE 600  // ucontext.h asks for it,
+#define _DARWIN_C_SOURCE   // and without this it hides the rest.
+#elif defined(__linux__)
+#define _GNU_SOURCE
+#endif
+
 #include <string.h>
 #include <stdlib.h>
 #include <stddef.h>
@@ -15,6 +22,8 @@
 #else
 #include <unistd.h>
 #include <pthread.h>
+#include <sys/mman.h>
+#include <ucontext.h>
 #endif
 
 // The release and nightly archives ship this library beside the tests that
@@ -1436,3 +1445,97 @@ int32_t ffi_stdcall_enumerate_windows(WNDENUMPROC callback, int32_t value) {
   return completed && before == after;
 }
 #endif
+
+// -- A callback on a stack of the library's own, such as a coroutine's -------
+
+// `callback` is called once, or else `stdcall_callback`, `value` times.
+typedef struct ffi_stack_call {
+  ffi_v2_i32_callback callback;
+  ffi_stdcall_digits_callback stdcall_callback;
+  int32_t value;
+#if defined(_WIN32)
+  void* back;
+#else
+  ucontext_t here, back;
+#endif
+} ffi_stack_call;
+
+static void ffi_make_stack_call(ffi_stack_call* call) {
+  call->value = call->callback ? call->callback(call->value)
+                               : ffi_stdcall_repeat_digits(call->stdcall_callback, call->value);
+}
+
+#if defined(_WIN32)
+static void CALLBACK ffi_run_stack_call(void* data) {
+  ffi_stack_call* call = data;
+  ffi_make_stack_call(call);
+  SwitchToFiber(call->back);
+}
+
+static bool ffi_run_on_another_stack(ffi_stack_call* call, int32_t size, bool guarded) {
+  bool converted = !IsThreadAFiber();
+  void* fiber;
+  (void)guarded;
+  call->back = converted ? ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH) : GetCurrentFiber();
+  fiber = CreateFiberEx(0, (size_t)size, FIBER_FLAG_FLOAT_SWITCH, ffi_run_stack_call, call);
+  if (!fiber) return false;
+  SwitchToFiber(fiber);
+  DeleteFiber(fiber);
+  if (converted) ConvertFiberToThread();
+  return true;
+}
+#else
+#if defined(__APPLE__)
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+// makecontext passes ints only.
+static __thread ffi_stack_call* ffi_starting_call;
+
+static void ffi_run_stack_call(void) {
+  ffi_stack_call* call = ffi_starting_call;
+  ffi_make_stack_call(call);
+  swapcontext(&call->here, &call->back);
+}
+
+// Without `guarded`, other memory of the program's lies directly below the
+// stack, so that nothing tells where the stack ends.
+static bool ffi_run_on_another_stack(ffi_stack_call* call, int32_t size, bool guarded) {
+  enum { BELOW = 65536 };
+  size_t mapped = BELOW + (size_t)size;
+  char* memory = mmap(NULL, BELOW + mapped, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (memory == MAP_FAILED) return false;
+  if (!guarded && mprotect(memory, BELOW, PROT_READ)) return false;
+  if (mprotect(memory + BELOW, mapped, PROT_READ | PROT_WRITE)) return false;
+  if (guarded && mprotect(memory + BELOW, BELOW, PROT_NONE)) return false;
+  getcontext(&call->here);
+  call->here.uc_stack.ss_sp = memory + 2 * BELOW;
+  call->here.uc_stack.ss_size = (size_t)size;
+  call->here.uc_link = NULL;
+  makecontext(&call->here, ffi_run_stack_call, 0);
+  ffi_starting_call = call;
+  swapcontext(&call->back, &call->here);
+  munmap(memory, BELOW + mapped);
+  return true;
+}
+#endif
+
+int32_t ffi_call_on_another_stack(
+  ffi_v2_i32_callback callback,
+  int32_t value,
+  int32_t size,
+  bool guarded
+) {
+  ffi_stack_call call = { .callback = callback, .value = value };
+  return ffi_run_on_another_stack(&call, size, guarded) ? call.value : -1;
+}
+
+// ffi_stdcall_repeat_digits on another stack.
+int32_t ffi_stdcall_repeat_digits_on_another_stack(
+  ffi_stdcall_digits_callback callback,
+  int32_t count,
+  int32_t size,
+  bool guarded
+) {
+  ffi_stack_call call = { .stdcall_callback = callback, .value = count };
+  return ffi_run_on_another_stack(&call, size, guarded) ? call.value : -2;
+}
