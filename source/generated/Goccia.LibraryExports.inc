@@ -12,6 +12,7 @@ function GocciaErrorName(AError: TGocciaLibraryError; ALength: PPtrUInt): PAnsiC
 function GocciaErrorMessage(AError: TGocciaLibraryError; ALength: PPtrUInt): PAnsiChar; cdecl; forward;
 function GocciaErrorStack(AError: TGocciaLibraryError; ALength: PPtrUInt): PAnsiChar; cdecl; forward;
 function GocciaErrorFile(AError: TGocciaLibraryError; ALength: PPtrUInt): PAnsiChar; cdecl; forward;
+function GocciaErrorFeature(AError: TGocciaLibraryError; ALength: PPtrUInt): PAnsiChar; cdecl; forward;
 function GocciaErrorLine(AError: TGocciaLibraryError): Int32; cdecl; forward;
 function GocciaErrorColumn(AError: TGocciaLibraryError): Int32; cdecl; forward;
 procedure DoConfigNew(out AConfig: TGocciaLibraryConfig); forward;
@@ -38,9 +39,9 @@ procedure DoEngineFree(const AEngine: TGocciaEngineObject); forward;
 procedure DoUsesJit(const AEngine: TGocciaEngineObject; out AResult: Boolean); forward;
 function GocciaShutdown: TGocciaLibraryStatus; cdecl; forward;
 procedure DoRun(const AEngine: TGocciaEngineObject; const AName: UnicodeString; const ASource: UnicodeString;
-  const AKind: TGocciaLibrarySource; out AResult: TGocciaLibraryValue); forward;
+  const AKind: TGocciaLibrarySource; const AResultWanted: Boolean; out AResult: TGocciaLibraryValue); forward;
 procedure DoRunBytecode(const AEngine: TGocciaEngineObject; const AName: UnicodeString;
-  const ABytecode: TBytes; out AResult: TGocciaLibraryValue); forward;
+  const ABytecode: TBytes; const AResultWanted: Boolean; out AResult: TGocciaLibraryValue); forward;
 procedure DoPendingState(const AEngine: TGocciaEngineObject; out AState: TGocciaLibraryPending;
   out ADueMs: Int64); forward;
 procedure DoRunPending(const AEngine: TGocciaEngineObject; const ATimeoutMs: Int64); forward;
@@ -129,7 +130,7 @@ procedure DoDefineGlobal(const AEngine: TGocciaEngineObject; const AName: Unicod
   const AValue: TGocciaLibraryValue); forward;
 procedure DoCall(const AEngine: TGocciaEngineObject; const AFunction: TGocciaLibraryValue;
   const ASelf: TGocciaLibraryValue; const AArguments: array of TGocciaLibraryValue;
-  out AResult: TGocciaLibraryValue); forward;
+  const AResultWanted: Boolean; out AResult: TGocciaLibraryValue); forward;
 procedure DoConstruct(const AEngine: TGocciaEngineObject; const AConstructor: TGocciaLibraryValue;
   const AArguments: array of TGocciaLibraryValue; out AResult: TGocciaLibraryValue); forward;
 procedure DoNewFunction(const AEngine: TGocciaEngineObject; const AName: UnicodeString; const ALength: Int32;
@@ -409,7 +410,7 @@ function GocciaRun(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANameLength:
     Stop := Engine.Stop;
     try
       DoRun(Engine, TakeText(AName, ANameLength, 'name'), TakeText(ASource, ASourceLength, 'source'),
-        TakeNumber(AKind, 0, 2, 'kind'), GivenResult);
+        TakeNumber(AKind, 0, 2, 'kind'), AResult <> nil, GivenResult);
       GiveWanted(AResult, GivenResult);
     finally
       EndStoppable(Engine, Stop);
@@ -438,7 +439,7 @@ function GocciaRunBytecode(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANam
     Stop := Engine.Stop;
     try
       DoRunBytecode(Engine, TakeText(AName, ANameLength, 'name'),
-        TakeBytes(ABytecode, ABytecodeLength, 'bytecode'), GivenResult);
+        TakeBytes(ABytecode, ABytecodeLength, 'bytecode'), AResult <> nil, GivenResult);
       GiveWanted(AResult, GivenResult);
     finally
       EndStoppable(Engine, Stop);
@@ -1447,7 +1448,8 @@ function GocciaCall(AEngine: TGocciaLibraryEngine; AFunction: TGocciaLibraryValu
     Stop := Engine.Stop;
     try
       DoCall(Engine, AFunction, ASelf,
-        Slice(TakeValues(AArguments, AArgumentsCount, 'arguments')^, AArgumentsCount), GivenResult);
+        Slice(TakeValues(AArguments, AArgumentsCount, 'arguments')^, AArgumentsCount), AResult <> nil,
+        GivenResult);
       GiveWanted(AResult, GivenResult);
     finally
       EndStoppable(Engine, Stop);
@@ -1915,6 +1917,7 @@ exports
   GocciaErrorMessage name '_goccia_error_message',
   GocciaErrorStack name '_goccia_error_stack',
   GocciaErrorFile name '_goccia_error_file',
+  GocciaErrorFeature name '_goccia_error_feature',
   GocciaErrorLine name '_goccia_error_line',
   GocciaErrorColumn name '_goccia_error_column',
   GocciaConfigNew name '_goccia_config_new',
@@ -2023,6 +2026,7 @@ exports
   GocciaErrorMessage name 'goccia_error_message',
   GocciaErrorStack name 'goccia_error_stack',
   GocciaErrorFile name 'goccia_error_file',
+  GocciaErrorFeature name 'goccia_error_feature',
   GocciaErrorLine name 'goccia_error_line',
   GocciaErrorColumn name 'goccia_error_column',
   GocciaConfigNew name 'goccia_config_new',

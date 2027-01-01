@@ -2731,7 +2731,7 @@ begin
   Baseline := FFs.Fork;
   Report := TStringList.Create;
   try
-    FFs.MovePath('/tree/a.txt', '/tree/A.txt');
+    FFs.RenamePath('/tree/a.txt', '/tree/A.txt');
     FFs.WriteAllText('/tree/A.txt', 'after');
     Expect<Boolean>(FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
       Report)).ToBe(False);

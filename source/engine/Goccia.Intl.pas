@@ -145,6 +145,12 @@ end;
 function PartsArray(var Refused: Boolean; const P: TIntlFormatPartArray): TValue;
 var I: Integer; V: TValue;
 begin
+  { ListFormat's list decides how many parts there are }
+  if not ReserveElements(Length(P) + 1) then
+  begin
+    Refused := True;
+    Exit(VUndefined);
+  end;
   PushRoot(MkPtr(NewArray(0, Length(P) + 1)));
   for I := 0 to High(P) do
   begin
@@ -457,18 +463,22 @@ begin
       end;
     11:
       begin
-        N := 0;
-        SetLength(A, 0);
-        Ordinal := (Argc >= 3) and ToBool(Args[3]);
-        if TryGetPluralRules(SArg(Args, Argc, 2), not Ordinal, Rules) then
+        { from ICU, whose rules operations 10 and 28 select by: the embedded data can be another CLDR version's }
+        if (Argc >= 3) and ToBool(Args[3]) then PluralType := iptOrdinal else PluralType := iptCardinal;
+        if not TryICUGetPluralCategories(SArg(Args, Argc, 2), PluralType, A) then
         begin
-          if Rules.Zero <> '' then Add('zero');
-          if Rules.One <> '' then Add('one');
-          if Rules.Two <> '' then Add('two');
-          if Rules.Few <> '' then Add('few');
-          if Rules.Many <> '' then Add('many');
+          N := 0;
+          SetLength(A, 0);
+          if TryGetPluralRules(SArg(Args, Argc, 2), PluralType = iptCardinal, Rules) then
+          begin
+            if Rules.Zero <> '' then Add('zero');
+            if Rules.One <> '' then Add('one');
+            if Rules.Two <> '' then Add('two');
+            if Rules.Few <> '' then Add('few');
+            if Rules.Many <> '' then Add('many');
+          end;
+          Add('other');
         end;
-        Add('other');
         Res := StrArray(Refused, A);
       end;
     12:

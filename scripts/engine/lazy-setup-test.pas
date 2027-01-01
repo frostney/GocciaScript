@@ -607,8 +607,8 @@ var
 
 procedure InBuild;
 begin
-  { a build runs: the register bound is RunSetup's }
-  if Armed and (StackLimit > STACK_MAX) then
+  { a build runs: the frame bound is RunSetup's }
+  if Armed and (FrameLimitBase > FRAME_MAX) then
   begin
     Inc(HookCalls);
     if SleepMs > 0 then Sleep(SleepMs);

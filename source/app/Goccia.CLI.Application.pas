@@ -206,6 +206,9 @@ type
       otherwise. Subclasses may override to confine paths derived from
       config-set outputs. }
     procedure ConfineConfigOutputPaths(const AEntries: TConfigEntryArray); virtual;
+    { Gives an import-map value from the root config the path it names, against
+      the directory of the config file that declared it. }
+    procedure ResolveConfigImportMapPath;
     { Sends an event the application itself decides through the capability
       audit log, when one is open. Main thread only. }
     procedure EmitApplicationAudit(const AKind: TGocciaCapabilityKind;
@@ -286,8 +289,8 @@ type
       const AEntryFileName: string);
     { each value of AOption as an "option=path" line: a command-line value
       as written, a root config's against the directory of the config that
-      names it, where the engines read --globals, --modules and
-      --host-environment }
+      names it, where the engines read --globals, --import-map, --modules
+      and --host-environment }
     procedure AddOptionInputs(const AInputs: TStrings; const AOption: TOptionBase);
     { A pipe can be read once: a per-file input that is not a regular file
       is refused, naming its option and path, when the run can make more than
@@ -434,12 +437,6 @@ end;
 function TPathOption.FormatForHelp: string;
 begin
   Result := '--' + LongName + '=<path>';
-end;
-
-function IsAbsoluteFilePath(const APath: string): Boolean;
-begin
-  Result := (APath <> '') and ((APath[1] = PathDelim) or
-    ((Length(APath) >= 2) and (APath[2] = ':')));
 end;
 
 { ── Config file bridge parsers ─────────────────────────────── }
@@ -1303,15 +1300,23 @@ begin
     else if not TryFindConfigEntry(AEntries, Option.LongName, Entry) then
       Continue;
     { Relative to the file that wrote it, like a permission scope. }
-    if IsAbsoluteFilePath(Value) then
-      Path := ExpandHostFileName(Value)
-    else
-      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
-        ExtractFileDir(Entry.SourcePath)) + Value);
+    Path := ResolveConfigPath(Value, Entry.SourcePath);
     ConfineConfigOutputPath(Value, Path, Entry.SourcePath, Key,
       Option.LongName);
     TStringOption(Option).Apply(Path);
   end;
+end;
+
+procedure TGocciaCLIApplication.ResolveConfigImportMapPath;
+var
+  Entries: TConfigEntryArray;
+begin
+  if not Assigned(FEngineOptions) then
+    Exit;
+  Entries := ConfigNamedEntries(FEngineOptions.ImportMap);
+  if Entries <> nil then
+    FEngineOptions.ImportMap.Apply(
+      ResolveConfigPath(Entries[0].Value, Entries[0].SourcePath));
 end;
 
 function TGocciaCLIApplication.ConfigNamedEntries(
@@ -1726,16 +1731,6 @@ begin
   Result := False;
 end;
 
-{ The path AEntry's value names, against the directory of its config file. }
-function ConfigEntryPath(const AEntry: TConfigEntry): string;
-begin
-  if IsAbsoluteFilePath(AEntry.Value) then
-    Result := ExpandHostFileName(AEntry.Value)
-  else
-    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
-      ExtractFileDir(AEntry.SourcePath)) + AEntry.Value);
-end;
-
 procedure TGocciaCLIApplication.AddOptionInputs(const AInputs: TStrings;
   const AOption: TOptionBase);
 var
@@ -1756,16 +1751,13 @@ begin
   end;
   Entries := ConfigNamedEntries(AOption);
   for I := 0 to High(Entries) do
-    AInputs.Add(AOption.LongName + '=' + ConfigEntryPath(Entries[I]));
+    AInputs.Add(AOption.LongName + '=' +
+      ResolveConfigPath(Entries[I].Value, Entries[I].SourcePath));
 end;
 
 procedure TGocciaCLIApplication.AddEngineOptionInputs(const AInputs: TStrings);
 begin
-  { an import map is read against the working directory wherever it is named
-    (ConfigureModuleResolver) }
-  if FEngineOptions.ImportMap.Present then
-    AInputs.Add(FEngineOptions.ImportMap.LongName + '=' +
-      FEngineOptions.ImportMap.Value);
+  AddOptionInputs(AInputs, FEngineOptions.ImportMap);
   if FEngineOptions.ModuleManifests.FromCommandLine then
     AddOptionInputs(AInputs, FEngineOptions.ModuleManifests);
   AddRootConfigManifestInputs(AInputs);
@@ -1793,7 +1785,7 @@ begin
     Cleared := Entry.Kind = cvkEmptyArray;
     if (Entry.Kind = cvkString) and (Entry.Value <> '') then
       AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' +
-        ConfigEntryPath(Entry));
+        ResolveConfigPath(Entry.Value, Entry.SourcePath));
   end;
 end;
 
@@ -2174,10 +2166,11 @@ begin
           (Paths.Count = 1) and IsStdinPath(Paths[0]),
           IsInputTerminal) = sdShowUsage) then
     begin
+      { first, so help that cannot be written changes nothing about it }
+      ExitCode := EXIT_CODE_USAGE;
       Write(ErrOutput, BuildHelpText);
       WriteLn(ErrOutput);
       Write(ErrOutput, NoInputAtTerminalMessage(Name, StdinUsage));
-      ExitCode := EXIT_CODE_USAGE;
       Exit;
     end;
 
@@ -2239,6 +2232,7 @@ begin
         engine through the governing config's trust verdict. }
       ApplyConfigEntries(RootConfigEntries, FAllOptions);
       ConfineConfigOutputPaths(RootConfigEntries);
+      ResolveConfigImportMapPath;
       { A malformed permissions block fails the run before anything else. }
       ReadConfigPermissionRequest(RootConfigEntries, ConfigPath);
     end

@@ -109,6 +109,13 @@ begin
     Result.Errno := ERRNO_ENOTDIR;
     Result.Description := 'not a directory';
   end
+  else if AException is ESandboxFsNotRecursive then
+  begin
+    { the code Node's rm gives, which no system call returned }
+    Result.Code := 'ERR_FS_EISDIR';
+    Result.Errno := ERRNO_EISDIR;
+    Result.Description := 'path is a directory';
+  end
   else if AException is ESandboxFsIsADirectory then
   begin
     Result.Code := 'EISDIR';

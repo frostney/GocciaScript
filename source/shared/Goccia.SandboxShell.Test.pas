@@ -129,6 +129,17 @@ type
     procedure TestCommandsEndBeforeASmallStackDoes;
     procedure TestTrBalancesMemoryWhenRefused;
     procedure TestTrRangeLimitCountsWholeCharacters;
+    procedure TestADeepCopyNeedsNoMoreOfTheStack;
+  end;
+
+  { runs one command on a small stack }
+  TShellCommandThread = class(TThread)
+  private
+    FShell: TSandboxShell;
+    FCommand: string;
+    FFailure: string;
+  protected
+    procedure Execute; override;
   end;
 
 // U+1F600 takes two UTF-16 code units; a message names it whole, names an
@@ -308,6 +319,8 @@ begin
     TestTrBalancesMemoryWhenRefused);
   Test('a tr range''s ends lie at most 4,096 characters apart, counted whole',
     TestTrRangeLimitCountsWholeCharacters);
+  Test('cp -r into a copy that is there needs no more of the stack for depth',
+    TestADeepCopyNeedsNoMoreOfTheStack);
 end;
 
 procedure TTestSandboxShell.BeforeEach;
@@ -371,6 +384,94 @@ begin
   Res := FShell.Exec('rm -f /does/not/exist');
   Expect<Integer>(Res.ExitCode).ToBe(0);
   Expect<string>(Res.ErrorOutput).ToBe('');
+
+  { A path below a file is not a missing one, but -f passes over it too. }
+  Res := FShell.Exec('rm -f a.txt/below');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.ErrorOutput).ToBe('');
+  Res := FShell.Exec('rm a.txt/below');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'rm: /work/a.txt: not a directory'#10);
+  Res := FShell.Exec('cat a.txt/below');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'cat: /work/a.txt: not a directory'#10);
+  Res := FShell.Exec('cd a.txt/below');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'cd: /work/a.txt/below: not a directory'#10);
+  Res := FShell.Exec('cd a.txt; cd missing/below');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'cd: /work/a.txt: not a directory'#10 +
+    'cd: /work/missing/below: no such file or directory'#10);
+  Res := FShell.Exec('mkdir -p a.txt');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'mkdir: /work/a.txt: already exists'#10);
+
+  { Into a directory under the source's own name, and no deeper when that
+    name is taken: a second cp -r writes into the first copy. }
+  Res := FShell.Exec('mkdir -p from/deep into && echo 1 > from/x && ' +
+    'echo f > f && cp -r from into && echo 2 > from/x && ' +
+    'cp -r from into && cat into/from/x && find into');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('2'#10'into'#10'into/from'#10 +
+    'into/from/deep'#10'into/from/x'#10);
+  Res := FShell.Exec('mkdir into/f; cp f into; mv f into; mv from into; ' +
+    'cp from into; cp -r into into/from; find into from f');
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'cp: /work/into/f: is a directory'#10 +
+    'mv: /work/into/f: is a directory'#10 +
+    'mv: /work/into/from: directory not empty'#10 +
+    'cp: /work/from: is a directory (use recursive copy)'#10 +
+    'cp: /work/into: cannot copy a directory into itself'#10);
+  Expect<string>(Res.Output).ToBe('into'#10'into/f'#10'into/from'#10 +
+    'into/from/deep'#10'into/from/x'#10'from'#10'from/deep'#10 +
+    'from/x'#10'f'#10);
+  Res := FShell.Exec('mv f into/from && mv into/f . && find into f');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('into'#10'into/from'#10 +
+    'into/from/deep'#10'into/from/f'#10'into/from/x'#10'f'#10);
+
+  { What cannot be copied costs only itself. }
+  Res := FShell.Exec('mkdir -p s/m t/s/a && echo 1 > s/a && echo 2 > s/b && ' +
+    'echo 3 > s/m/x && echo 4 > t/s/m && echo 5 > s/z && cp -r s t; ' +
+    'cat t/s/b t/s/m t/s/z; ls t/s/a');
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'cp: /work/t/s/a: is a directory'#10 +
+    'cp: /work/t/s/m: already exists'#10);
+  Expect<string>(Res.Output).ToBe('2'#10'4'#10'5'#10);
+  Expect<Integer>(FShell.Exec('cp -r s t').ExitCode).ToBe(1);
+  { The root holds every directory, so it goes into none. }
+  Res := FShell.Exec('cp -r / t; cp -r / t/new; ls t; rm -r s t');
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'cp: /: cannot copy a directory into itself'#10 +
+    'cp: /: cannot copy a directory into itself'#10);
+  Expect<string>(Res.Output).ToBe('s/'#10);
+
+  { Onto itself }
+  Res := FShell.Exec('mkdir same && echo 1 > same/x; mv same .; ' +
+    'mv same/x same; cp same/x same/x; cp -r same .; cat same/x; rm -r same');
+  Expect<string>(Res.ErrorOutput).ToBe(
+    'mv: /work/same and /work/same are the same file'#10 +
+    'mv: /work/same/x and /work/same/x are the same file'#10 +
+    'cp: /work/same/x and /work/same/x are the same file'#10 +
+    'cp: /work/same and /work/same are the same file'#10);
+  Expect<string>(Res.Output).ToBe('1'#10);
+  Expect<Integer>(FShell.Exec('mv a.txt a.txt').ExitCode).ToBe(1);
+  Expect<string>(FShell.Exec('mv no no').ErrorOutput).ToBe(
+    'mv: /work/no: no such file or directory'#10);
+
+  { Only -r deletes a directory, an empty one included. }
+  Res := FShell.Exec('rm f; rm -f into');
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe('rm: /work/f: is a directory'#10 +
+    'rm: /work/into: is a directory'#10);
+  Res := FShell.Exec('rm -r f into from && ls');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe('a.txt'#10'sub/'#10);
 
   Res := FShell.Exec('cd sub && cd - && pwd');
   Expect<Integer>(Res.ExitCode).ToBe(0);
@@ -549,6 +650,14 @@ begin
   Expect<string>(Val).ToBe('orig');
   Expect<Boolean>(FShell.GetEnvironmentVariable('TEMP', Val)).ToBe(False);
   Expect<Boolean>(FShell.GetEnvironmentVariable('LEAK', Val)).ToBe(False);
+
+  { Only a directory can be one command's working directory. }
+  FFs.WriteAllText('/dir1/f.txt', '');
+  Opt.Cwd := 'f.txt';
+  Res := FShell.Exec('pwd', Opt);
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.ErrorOutput).ToBe('cd: f.txt: not a directory'#10);
+  Expect<string>(Res.Output).ToBe('');
 end;
 
 procedure TTestSandboxShell.TestExecCallbackReceivesStdinAndCwd;
@@ -1974,6 +2083,56 @@ begin
     Expect<Boolean>(Refused > 0).ToBe(True);
   finally
     Thread.Free;
+  end;
+end;
+
+procedure TShellCommandThread.Execute;
+var
+  Res: TExecResult;
+begin
+  try
+    Res := FShell.Exec(FCommand);
+    if Res.ExitCode <> 0 then
+      FFailure := Res.ErrorOutput;
+  except
+    on E: Exception do
+      FFailure := E.Message;
+  end;
+end;
+
+procedure TTestSandboxShell.TestADeepCopyNeedsNoMoreOfTheStack;
+const
+  { Too little for a copy that calls itself for each level, which took 464
+    bytes or more. }
+  SMALL_STACK = 256 * 1024;
+  DEEP = 700;
+var
+  Fs: TSandboxVirtualFileSystem;
+  Shell: TSandboxShell;
+  Thread: TShellCommandThread;
+  Path: string;
+  Index: Integer;
+begin
+  Path := '/d';
+  for Index := 2 to DEEP do
+    Path := Path + '/d';
+  Fs := TSandboxVirtualFileSystem.Create(0, 3 * DEEP);
+  Shell := TSandboxShell.Create(Fs, False);
+  Thread := TShellCommandThread.Create(True, SMALL_STACK);
+  try
+    Fs.MakeDirectory('/s' + Path, True);
+    Fs.WriteAllText('/s' + Path + '/f', 'x');
+    Fs.MakeDirectory('/t' + Path, True);
+    Thread.FShell := Shell;
+    Thread.FCommand := 'cp -r /s/d /t';
+    LaunchThread(Thread);
+    JoinThread(Thread);
+    Expect<string>(Thread.FFailure).ToBe('');
+    Expect<string>(Fs.ReadAllText('/t' + Path + '/f')).ToBe('x');
+  finally
+    Thread.Free;
+    Shell.Free;
+    Fs.Free;
   end;
 end;
 

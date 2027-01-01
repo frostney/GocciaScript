@@ -68,6 +68,7 @@ uses
   Classes,
   SysUtils,
 
+  Goccia.ConsoleStreams,
   Goccia.FileUtils,
   Goccia.ProcessEncoding,
   Goccia.TextEncoding,
@@ -334,16 +335,20 @@ begin
   end;
 end;
 
+function ReportLine(const AExecutor: string; const AOutcome: TFuzzOutcome;
+  const ADetail: string): string;
+begin
+  Result := Format('[%s] %s', [AExecutor, OutcomeName(AOutcome)]);
+  if ADetail <> '' then
+    Result := Result + ': ' + ADetail;
+end;
+
 procedure Report(const AExecutor: string; const AOutcome: TFuzzOutcome;
   const ADetail: string);
 begin
   if not GVerbose then
     Exit;
-  if ADetail = '' then
-    WriteLn(ErrOutput, Format('[%s] %s', [AExecutor, OutcomeName(AOutcome)]))
-  else
-    WriteLn(ErrOutput, Format('[%s] %s: %s', [AExecutor,
-      OutcomeName(AOutcome), ADetail]));
+  WriteLn(ErrOutput, ReportLine(AExecutor, AOutcome, ADetail));
   Flush(ErrOutput);
 end;
 
@@ -373,8 +378,11 @@ begin
   { the run finished first when Disarm got here before the deadline }
   if InterlockedCompareExchange(FDisarmed, 2, 0) <> 0 then
     Exit;
-  Report(FExecutor, foTimeout, Format('the run passed %d ms',
-    [FMilliseconds]));
+  { a line that cannot be written must not keep this thread from ending the
+    process: the main thread waits for that (Disarm) }
+  if GVerbose then
+    WriteConsoleLine(True, UnicodeString(ReportLine(FExecutor, foTimeout,
+      Format('the run passed %d ms', [FMilliseconds]))));
   { The engine is still running on the main thread: leave without unwinding
     it or running finalization. }
   {$IFDEF UNIX}
@@ -1195,8 +1203,8 @@ begin
 
   if (FileName = '') and IsInputTerminal then
   begin
-    PrintUsage;
     ExitCode := EXIT_USAGE;
+    PrintUsage;
     Exit;
   end;
 
@@ -1283,9 +1291,17 @@ begin
   GConsole := TFuzzConsole.Create;
   GResolver := TFuzzDeniedResolver.Create;
   try
-    RunHarness;
+    try
+      RunHarness;
+    except
+      on E: EInOutError do
+        if not IsStandardStreamFailure(E) then
+          raise;
+    end;
   finally
     GResolver.Free;
     GConsole.Free;
   end;
+  { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }
+  ExitCode := StandardStreamsExitCode(ExitCode);
 end.

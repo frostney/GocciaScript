@@ -97,6 +97,8 @@ type
     { the limit that each nested run gets from OnConfigureEngine, below 0 for none and 0 to leave it as it is, and the
       most that the engines held together when a script called host("held") }
     NestedMemory, Most: Int64;
+    { Together's sum }
+    Counted: Int64;
     { the runs whose engines are alive }
     Alive: TList;
     { the memory limit that an engine of the host's own had, made for a call of host("other") }
@@ -146,6 +148,7 @@ type
     constructor Create;
     destructor Destroy; override;
     procedure Here(const AWhat: string);
+    procedure Count;
     procedure Configure(const ARun: TGocciaSandboxRun);
     procedure Act(const ARun: TGocciaSandboxRun);
     procedure StartOwn(const AWhere: string);
@@ -245,16 +248,23 @@ procedure TNeverWork.DiscardFrom(AMark: QWord);
 begin
 end;
 
+{ adds what the current engine holds of its limit; a block that engines share is none's }
+procedure TBox.Count;
+begin
+  Inc(Counted, HeapUsedBytes + HeapChargedExternalBytes - HeapExternalBytes);
+end;
+
 { what the engines of ABox's runs hold, and an attached one }
 function Together(ABox: TBox; ARun: TGocciaSandboxRun): Int64;
 var
   I: Integer;
 begin
-  Result := 0;
+  ABox.Counted := 0;
   for I := 0 to ABox.Alive.Count - 1 do
-    Inc(Result, TGocciaSandboxRun(ABox.Alive[I]).Engine.Memory.LiveBytes);
+    TGocciaSandboxRun(ABox.Alive[I]).Engine.Within(ABox.Count);
   while ARun.Parent <> nil do ARun := ARun.Parent;
-  if ABox.Alive.IndexOf(ARun) < 0 then Inc(Result, ARun.Engine.Memory.LiveBytes);
+  if ABox.Alive.IndexOf(ARun) < 0 then ARun.Engine.Within(ABox.Count);
+  Result := ABox.Counted;
 end;
 
 { an engine that has nothing to do with the sandbox, made, used and freed inside a call of a nested run's: more memory
@@ -981,6 +991,67 @@ begin
     Restores('template', '/value.js');
   finally
     Engine.Free;
+    Box.Free;
+  end;
+end;
+
+{ the limit holds for cells of any size: arrays of 130 elements take 1,032 bytes in the nursery and 2,048 in old space,
+  so what an engine holds grows when a collection moves them while it waits. The engine that has the thread may not have
+  taken those bytes by then, and gets all that is left. How full the nursery of the one that waits is depends on the
+  limit, so the programs run under many }
+procedure CheckRounding;
+const
+  FIRST_LIMIT = 12 * 1024 * 1024;
+  { no multiple of a page or of the nursery }
+  LIMIT_STEP = 1013 * 1024;
+  { what the cells in the least room of a nursery (NURSERY_MIN_ROOM) can take in old space }
+  NURSERY = 128 * 1024;
+  KEEP = 'let kept = null; const keep = () => { kept = { kept, values: new Array(130).fill(0) }; }; ';
+  THIRD = 'while (Goccia.gc.bytesAllocated < Goccia.gc.maxBytes / 3) keep(); ';
+  FILL = 'try { while (true) keep(); } catch {} host("held"); ';
+  READ = 'console.log(kept !== null);';
+var
+  Box: TBox;
+  Back: Boolean;
+  I, Failed: Integer;
+  Limit, Room, Least, Highest: Int64;
+  What: string;
+begin
+  Box := TBox.Create;
+  try
+    Box.At := 0;
+    for Back := False to True do
+    begin
+      Box.CallsBack := Back;
+      Failed := 0;
+      Least := High(Int64);
+      Highest := Low(Int64);
+      if Back then
+        { the nested run waits for its caller's function, which takes the rest, and goes on }
+        Box.Write('/odd.js', KEEP + THIRD + 'host("x"); ' + FILL + READ)
+      else
+        Box.Write('/odd.js', KEEP + FILL + READ);
+      What := BoolToStr(Back, 'a call back into the caller', 'a nested run') + ' beside arrays of 130 elements';
+      for I := 0 to IfThen(Verified, 1, 15) do
+      begin
+        Limit := FIRST_LIMIT + Int64(I) * LIMIT_STEP;
+        Box.MaxMemory := Limit;
+        Box.Most := 0;
+        Box.Deepest := 0;
+        if Back then
+          Expect(Box, NEST + KEEP + 'globalThis.spin = () => { ' + FILL + '}; runScript("/odd.js"); ' + READ, 'true', What)
+        else
+          Expect(Box, NEST + KEEP + THIRD + 'runScript("/odd.js"); ' + READ, 'true', What);
+        Room := Limit - Box.Most;
+        Least := Min(Least, Room);
+        Highest := Max(Highest, Room);
+        if Abs(Room) > (Box.Deepest + 1) * NURSERY then Inc(Failed);
+      end;
+      WriteLn(Format('  %s: from %d to %d bytes left of the limit', [What, Least, Highest]));
+      Check(Failed = 0, Format('%s: %d limits passed, or refused with room left: from %d to %d bytes left', [What, Failed,
+        Least, Highest]));
+    end;
+  finally
     Box.Free;
   end;
 end;
@@ -2258,6 +2329,7 @@ begin
   Named('stops and limits', CheckStops);
   Named('the whole', CheckWhole);
   Named('the memory', CheckMemory);
+  Named('cells of any size', CheckRounding);
   Named('garbage', CheckGarbage);
   Named('refused charges', CheckRefusedCharges);
   Named('printed text', CheckPrinted);
