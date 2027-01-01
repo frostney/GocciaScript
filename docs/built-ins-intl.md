@@ -9,7 +9,7 @@ Implements the [ECMA-402 Internationalization API](https://developer.mozilla.org
 ## Executive Summary
 
 - **ECMA-402 conformance** -- Implements the Internationalization API with locale-aware formatting for numbers, dates, lists, durations, and relative time
-- **Data strategy** -- ICU for formatting, collation and segmentation; an embedded CLDR resource for locale aliases, plural categories, relative time patterns, currency digits and parts of `Intl.Locale`'s information
+- **Data strategy** -- ICU for formatting, collation and segmentation; an embedded CLDR resource for locale aliases, relative time patterns, currency digits and parts of `Intl.Locale`'s information
 - **Locale negotiation** -- BCP 47 locale identifiers with Unicode extension keys, best-fit and lookup matching algorithms
 - **Segmentation** -- `Intl.Segmenter` provides Unicode-aware grapheme, word, and sentence segmentation
 - **Collation and display** -- `Intl.Collator` for locale-sensitive string comparison, `Intl.DisplayNames` for localized display of language, region, and script names
@@ -22,14 +22,18 @@ display-name formatting, collation, or likely subtags: without ICU, `new Intl.Nu
 `Intl.DateTimeFormat` formats a date as `Date.prototype.toString` does, `Intl.Collator` compares code units and
 `new Intl.Locale("zh").maximize()` stays `zh`.
 
-An embedded CLDR resource answers, with or without ICU, locale aliases (`iw` becomes `he`), the plural categories
-`Intl.PluralRules` reports, the patterns `Intl.RelativeTimeFormat` fills, a currency's default number of digits, and
+An embedded CLDR resource answers, with or without ICU, locale aliases (`iw` becomes `he`), the patterns
+`Intl.RelativeTimeFormat` fills, a currency's default number of digits, and
 parts of `Intl.Locale`'s information, such as its hour cycles and the numbering systems a locale uses
 (`source/engine/Goccia.Intl.pas`). A locale's default numbering system, which `Intl.NumberFormat`,
 `Intl.DateTimeFormat`, `Intl.RelativeTimeFormat` and `Intl.DurationFormat` resolve as their `numberingSystem`, comes from this resource too.
+The categories `Intl.PluralRules` lists come from ICU, as those `select()` returns do; the resource names them where ICU
+cannot.
 
 The available locales are ICU's, regional ones included (`ar-EG`, `de-AT`), so a regional tag resolves to itself and
 takes its own defaults: `new Intl.NumberFormat("ar-EG").format(123)` gives `١٢٣`, while `ar` gives `123`.
+The default digits are CLDR 49's for every locale and with every ICU version, so `ar` gives `latn` with
+ICU 74 too, whose own data has `arab`.
 
 ### Platform ICU details
 
@@ -167,7 +171,7 @@ Provides plural-sensitive formatting and plural category selection.
 |--------|-------------|
 | `select(value)` | Return the plural category (`"zero"`, `"one"`, `"two"`, `"few"`, `"many"`, `"other"`) |
 | `selectRange(start, end)` | Return the plural category for a range |
-| `resolvedOptions()` | Return an object reflecting the locale and plural options |
+| `resolvedOptions()` | Return an object reflecting the locale and plural options; `pluralCategories` lists every category `select()` can return for the locale |
 
 ## Intl.RelativeTimeFormat
 

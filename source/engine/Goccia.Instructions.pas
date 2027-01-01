@@ -382,6 +382,11 @@ function InsUpv(I: QWord): Integer; inline;
 function EncodeRegExpFlags(const Flags: UnicodeString): Integer;
 function DecodeRegExpFlags(FlagsMask: Integer): UnicodeString;
 
+{ whether the legacy function reflection (Function.prototype.caller and .arguments) serves T's functions: non-strict
+  and ordinary (no arrow, method, class, generator or async function, nor a Script's, a module's or eval code's own
+  closure, which is no function of the program's) }
+function IsSloppyOrdinary(T: PFuncTemplate): Boolean;
+
 { Every template this thread's engine made, so EngineDone can free them: templates live as long as the
   engine (closures and the code of running functions point at them). }
 procedure RegisterTemplate(T: PFuncTemplate);
@@ -416,6 +421,12 @@ implementation
 uses
   Math, SysUtils, Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState;
+
+function IsSloppyOrdinary(T: PFuncTemplate): Boolean;
+begin
+  Result := not (T^.IsStrict or T^.IsArrow or T^.IsMethod or T^.IsClassCtor or T^.IsGenerator or T^.IsAsync or
+    T^.TopLevel);
+end;
 
 function Ins(Op: TOp; A, B: Integer; C: Integer): QWord; inline;
 begin

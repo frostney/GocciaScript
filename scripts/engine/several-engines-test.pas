@@ -1822,28 +1822,80 @@ const
 type
   { a piece of the program's writable data, and what was in it }
   TGlobals = record
-    From, Till: PtrUInt;
+    From: PtrUInt;
     Words: TArray<PtrUInt>;
   end;
-  TMapped = record
-    From, Till: PtrUInt;
-    Writable, Named: Boolean;
+  { a program header of a 64-bit ELF file, and what dl_iterate_phdr says of a loaded one }
+  TProgramHeader = record
+    Kind, Flags: Cardinal;
+    Offset, Address, PhysicalAddress, FileSize, MemorySize, Alignment: QWord;
   end;
+  PProgramHeader = ^TProgramHeader;
+  TLoadedFile = record
+    Base: PtrUInt;
+    Name: PAnsiChar;
+    Headers: PProgramHeader;
+    Count: Word;
+  end;
+  PLoadedFile = ^TLoadedFile;
+  TLoadedFileCallback = function(AFile: PLoadedFile; ASize: SizeUInt; AData: Pointer): LongInt; cdecl;
+
+const
+  LOADED_PART = 1;
+  WRITABLE_PART = 2;
 
 var
   { a pointer that the look at the globals has to find }
   Planted: Pointer;
 
-{ the process's mappings; Named: the file that this program came from is mapped there, which is a library's when the
-  program was built as one (scripts/library/program-as-library.sh) }
-function ReadMappings: TArray<TMapped>;
+function dl_iterate_phdr(ACallback: TLoadedFileCallback; AData: Pointer): LongInt; cdecl; external 'c';
+
+{ copies AFile's writable data to the array at AData when AFile holds this code, and ends the walk with 1 }
+function CopyOwnData(AFile: PLoadedFile; ASize: SizeUInt; AData: Pointer): LongInt; cdecl;
+var
+  Globals: ^TArray<TGlobals>;
+  Header: PProgramHeader;
+  From, Till: PtrUInt;
+  I, N: Integer;
+begin
+  Result := 0;
+  Globals := AData;
+  for I := 0 to AFile^.Count - 1 do
+  begin
+    Header := AFile^.Headers + I;
+    if Header^.Kind <> LOADED_PART then Continue;
+    From := AFile^.Base + Header^.Address;
+    Till := From + Header^.MemorySize;
+    if (PtrUInt(@CopyOwnData) >= From) and (PtrUInt(@CopyOwnData) < Till) then Result := 1;
+    if Header^.Flags and WRITABLE_PART = 0 then Continue;
+    From := Align(From, SizeOf(PtrUInt));
+    N := Length(Globals^);
+    SetLength(Globals^, N + 1);
+    Globals^[N].From := From;
+    SetLength(Globals^[N].Words, (Till - From) div SizeOf(PtrUInt));
+    Move(Pointer(From)^, Globals^[N].Words[0], Length(Globals^[N].Words) * SizeOf(PtrUInt));
+  end;
+  if Result = 0 then Globals^ := nil;
+end;
+
+{ the program's writable data as it is now: that of the file this code came from, which is a library's when the program
+  was built as one (scripts/library/program-as-library.sh). Its program headers say where the data ends: another
+  library, and then memory of the engines, can lie right behind it }
+function CopyGlobals: TArray<TGlobals>;
+begin
+  Result := nil;
+  dl_iterate_phdr(@CopyOwnData, @Result);
+  Check(Length(Result) > 0, 'the program''s writable data was not found');
+end;
+
+{ the process's mapping that holds AAddress }
+procedure FindMapping(AAddress: Pointer; out AFrom, ATill: PtrUInt);
 var
   Stream: TFileStream;
   Lines: TStringList;
   Buffer: array[0..65535] of Byte;
   Text: RawByteString;
-  Line, Range, Own: string;
-  Files: TArray<string>;
+  Line, Range: string;
   N, Dash: Integer;
 begin
   Text := '';
@@ -1860,72 +1912,31 @@ begin
   Lines := TStringList.Create;
   try
     Lines.Text := string(Text);
-    SetLength(Result, Lines.Count);
-    SetLength(Files, Lines.Count);
-    Own := '';
-    for N := 0 to Lines.Count - 1 do
+    for Line in Lines do
     begin
-      Line := Lines[N];
       Range := Copy(Line, 1, Pos(' ', Line) - 1);
       Dash := Pos('-', Range);
-      Result[N].From := PtrUInt(StrToQWord('$' + Copy(Range, 1, Dash - 1)));
-      Result[N].Till := PtrUInt(StrToQWord('$' + Copy(Range, Dash + 1, MaxInt)));
-      Result[N].Writable := Pos(' rw-p ', Line) > 0;
-      if Pos('/', Line) > 0 then Files[N] := Copy(Line, Pos('/', Line), MaxInt);
-      if (PtrUInt(@ReadMappings) >= Result[N].From) and (PtrUInt(@ReadMappings) < Result[N].Till) then Own := Files[N];
+      AFrom := PtrUInt(StrToQWord('$' + Copy(Range, 1, Dash - 1)));
+      ATill := PtrUInt(StrToQWord('$' + Copy(Range, Dash + 1, MaxInt)));
+      if (PtrUInt(AAddress) >= AFrom) and (PtrUInt(AAddress) < ATill) then Exit;
     end;
-    Check(Own <> '', 'the program''s own file is mapped');
-    for N := 0 to High(Result) do Result[N].Named := Files[N] = Own;
   finally
     Lines.Free;
   end;
-end;
-
-{ the program's writable data as it is now: its initialized part, which is mapped from its file, and the rest, which is
-  mapped right after }
-function CopyGlobals: TArray<TGlobals>;
-var
-  Mapped: TMapped;
-  Ends: PtrUInt;
-  N: Integer;
-begin
-  Result := nil;
-  Ends := 0;
-  for Mapped in ReadMappings do
-    if Mapped.Named or (Mapped.From = Ends) then
-    begin
-      Ends := Mapped.Till;
-      if not Mapped.Writable then Continue;
-      N := Length(Result);
-      SetLength(Result, N + 1);
-      Result[N].From := Mapped.From;
-      Result[N].Till := Mapped.Till;
-      SetLength(Result[N].Words, (Mapped.Till - Mapped.From) div SizeOf(PtrUInt));
-      Move(Pointer(Mapped.From)^, Result[N].Words[0], Mapped.Till - Mapped.From);
-    end;
-  Check(Length(Result) > 0, 'the program''s writable data is mapped');
+  Check(False, 'the clone''s memory is not mapped');
 end;
 
 { how many words changed since ABefore to an address in the mapping that holds AInside, which is the memory of a clone.
   A word that did not change can look like one by chance }
 function GlobalsInto(const ABefore: TArray<TGlobals>; AInside: Pointer; out AFirst: string): Integer;
 var
-  Mapped: TMapped;
   Globals: TGlobals;
   Lo, Hi, W: PtrUInt;
   I: Integer;
 begin
   Result := 0;
   AFirst := '';
-  Lo := 0;
-  Hi := 0;
-  for Mapped in ReadMappings do
-    if (PtrUInt(AInside) >= Mapped.From) and (PtrUInt(AInside) < Mapped.Till) then
-    begin
-      Lo := Mapped.From;
-      Hi := Mapped.Till;
-    end;
-  Check(Hi > Lo, 'the clone''s memory is mapped');
+  FindMapping(AInside, Lo, Hi);
   for Globals in ABefore do
     for I := 0 to High(Globals.Words) do
     begin

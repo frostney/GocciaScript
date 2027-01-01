@@ -38,7 +38,10 @@ type
 
 proc `=destroy`(held: Held) = discard goccia_unref(held.value)
 proc `=copy`(target: var Held, source: Held) {.error.}
-proc `=destroy`(script: Script) = discard goccia_engine_free(script.engine, nil)
+proc `=destroy`(script: Script) =
+  # tells the listener of promises that the program let go of, which goccia_engine_free doesn't
+  discard goccia_run_pending(script.engine, 0, nil)
+  discard goccia_engine_free(script.engine, nil)
 proc `=copy`(target: var Script, source: Script) {.error.}
 
 proc copied(text: cstring, length: csize_t): string =

@@ -120,7 +120,7 @@ run() {
 bytecode=
 if [[ -x "build/GocciaBundler$suffix" ]]; then
   bytecode=$directory/library-test.gbc
-  echo 'const answer = 42; globalThis.fromBytecode = answer;' > "$directory/bytecode.js"
+  echo "{ const answer = 42; globalThis.fromBytecode = answer; Promise.reject('bytecode') }" > "$directory/bytecode.js"
   "build/GocciaBundler$suffix" "$directory/bytecode.js" --output="$bytecode" > /dev/null
 fi
 

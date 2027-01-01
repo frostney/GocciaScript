@@ -8,7 +8,8 @@ uses
 
   TestingPascalLibrary,
 
-  Goccia.Builtins.Testing.Snapshots;
+  Goccia.Builtins.Testing.Snapshots,
+  Goccia.StringHash;
 
 type
   TSnapshotStateTests = class(TTestSuite)
@@ -556,6 +557,15 @@ begin
   end;
 end;
 
+{ a name that does not share the byte of its hash with AName, as one of 256 does by the seed of the process: a name that
+  shares it has no number either once AName's counter had no room }
+function NameWithAnotherHashByte(const AName: string): string;
+begin
+  Result := 'other';
+  while (HashUnicodeString(UnicodeString(Result)) xor HashUnicodeString(UnicodeString(AName))) and $FF = 0 do
+    Result := Result + '+';
+end;
+
 { the test that asks for `seeded 1` has no room for the name's counter: --update-snapshots does not take that for a
   snapshot that no test has, and the test's second snapshot does not take the first one's place. Another name goes on }
 procedure TSnapshotStateTests.TestRefusedHoldKeepsUncheckedSnapshots;
@@ -567,15 +577,17 @@ var
   Host: TGocciaMemorySnapshotHost;
   HostRef: IGocciaSnapshotHost;
   Mode: TGocciaSnapshotUpdateMode;
+  Other: string;
   Refused: Boolean;
   State: TGocciaSnapshotState;
 begin
+  Other := NameWithAnotherHashByte('seeded');
   for Mode in [sumNone, sumAll] do
   begin
     Host := TGocciaMemorySnapshotHost.Create;
     HostRef := Host;
     Host.WriteSnapshotFile('// Snapshot v1' + #10#10 +
-      'exports[`other 1`] = `value`;' + #10#10 +
+      'exports[`' + Other + ' 1`] = `value`;' + #10#10 +
       'exports[`seeded 1`] = `value`;' + #10#10 +
       'exports[`seeded 2`] = `second`;' + #10);
     State := TGocciaSnapshotState.Create(HostRef, Mode);
@@ -595,12 +607,12 @@ begin
       Expect<Boolean>(State.MatchExternal('seeded', '', 'second', Failure)).ToBe(False);
       Expect<string>(Failure).ToBe('Snapshot `seeded` has no number: there was no memory to count an earlier one');
       Expect<Boolean>(State.MatchInline('seeded', '', 'second', '', False, 'example.js', 3, 5, 0, Failure)).ToBe(False);
-      Expect<Boolean>(State.MatchExternal('other', '', NEW_VALUE[Mode], Failure)).ToBe(True);
+      Expect<Boolean>(State.MatchExternal(Other, '', NEW_VALUE[Mode], Failure)).ToBe(True);
       State.Finish(Errors);
       Expect<Integer>(Errors.Count).ToBe(0);
       Expect<Boolean>(Host.SnapshotExists).ToBe(True);
       Expect<Integer>(Host.InlineEditCount).ToBe(0);
-      Expect<Boolean>(Pos('exports[`other 1`] = `' + NEW_VALUE[Mode] + '`;', Host.SnapshotContent) > 0).ToBe(True);
+      Expect<Boolean>(Pos('exports[`' + Other + ' 1`] = `' + NEW_VALUE[Mode] + '`;', Host.SnapshotContent) > 0).ToBe(True);
       Expect<Boolean>(Pos('exports[`seeded 1`] = `value`;', Host.SnapshotContent) > 0).ToBe(True);
       Expect<Boolean>(Pos('exports[`seeded 2`] = `second`;', Host.SnapshotContent) > 0).ToBe(True);
     finally

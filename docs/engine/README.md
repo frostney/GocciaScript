@@ -220,8 +220,8 @@ deadline that passes after the compile is taken at the run's first call. The ins
 compile.
 
 The memory limit is always in force: `--max-memory`, else half of the memory available to the process (a Linux
-cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room old space and the charged bytes leave below it, fitted again as either grows, so the collection that
-tests the limit runs before the heap can pass it by more than 64 KiB ([Memory Ceiling](../garbage-collector.md#memory-ceiling)). A full collection that leaves more live than the limit refuses at
+cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than 8/17 of the room (a little under half) that old space and the charged bytes leave below it, fitted again as either grows, so the collection that
+tests the limit runs, at the first refusal, before the heap can pass it by more than 128 KiB ([Memory Ceiling](../garbage-collector.md#memory-ceiling)). A full collection that leaves more live than the limit refuses at
 the next back edge or call with a catchable `RangeError: Allocation failed: GC heap size exceeds the configured
 memory limit` ([ADR 0185](../adr/0185-g2-refuses-memory-at-the-next-safe-point.md)). At a call with at least 1,024
 frames on the stack it is `RangeError: Maximum call stack size exceeded` with the stack-memory suggestion. A script
@@ -236,14 +236,14 @@ written back. `scripts/engine/limits-test.sh` checks all of this but the look at
 names are found through a table ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)), and the 10,000
 names its cases held now compile in about 20 ms, less than the smallest limit a case sets (50 ms).
 
-A built-in whose loop runs as often as the script says (an array-like's `length` up to 2^53 - 1, a `split` or a
-spread, an object's own keys) polls the same `Interrupt` each step (`PollInterrupt`), since it takes no back edge or
-call and may allocate nothing the memory limit counts: `Array.prototype.join.call({ length: 2 ** 53 - 1 })` ends at
-the deadline instead of running on. Listing own keys (`Object.keys`, `Reflect.ownKeys`) polls once per key, and so
+A built-in whose loop runs as often as the script says (an array-like's `length` up to 2^53 - 1, a `split`, an
+iterator's values, an object's own keys) polls the same `Interrupt` each step (`PollInterrupt`), since it takes no back
+edge or call and may allocate nothing the memory limit counts: `Array.prototype.join.call({ length: 2 ** 53 - 1 })` ends
+at the deadline instead of running on. Listing own keys (`Object.keys`, `Reflect.ownKeys`) polls once per key, and so
 does each built-in that then walks them (`Object.values`, `entries`, `assign`, `getOwnPropertyDescriptors`,
-`defineProperties`, `freeze`, `isFrozen`, spread, rest, `for-in`): a
-String object's millions of characters are millions of keys, whose index atoms count against the memory limit for as
-long as the engine lives.
+`defineProperties`, `freeze`, `isFrozen`, spread, rest, `for-in`): a String object's millions of characters are millions
+of keys, whose index atoms count against the memory limit for as long as the engine lives. A spread array looks once per
+1,024 values, for one unit each.
 
 `JSON.parse`, and with it a JSON module import, charges one step per value it reads, as `JSON.stringify` charges one per
 element or member it writes. It polls every 1,024 values, behind a countdown, and charges the rest when the text is
@@ -763,12 +763,13 @@ GOCCIA_QJS=/path/to/qjs GOCCIA_WT_DIR=... GOCCIA_JS_DIR=... scripts/engine/wallc
 ```
 
 `gate.sh` writes `build/engine/gate/NEW.json` and compares it with `BASE.json`, failing on a runner error, a 0-test
-run, any `WRAPPER_INFRA` result in `NEW` or `BASE`, a newly failing pair, or a Web Tooling digest mismatch (and noting
+run, any `WRAPPER_INFRA` result in `NEW` or `BASE`, a pair that passed in `BASE` and now fails or did not run, or a Web Tooling bundle that fails, is missing or whose digest `digests.txt` does not expect (and noting
 on stderr when `GOCCIA_WT_DIR` is unset and digests are skipped); `run262.py` caps each host process's address space
 where `RLIMIT_AS` can be lowered and notes on stderr when a platform such as macOS refuses it and runs without that cap.
 `gcstress.sh` runs every bundle with a 256 KB nursery and `--gc-verify`, the scripts in `scripts/engine/regress` (a first line
 `// goccia-flags: ...` adds flags), and `scripts/engine/gcstress-tests.py`, which runs every file under `tests/` plainly and under stress;
-[GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) says what its `BAD`, `FAIL` and `TIMEOUT` lines mean.
+it exits 0 only when every part ran and passed (the AWFY bundles only when given), 1 for a finding and 2 for an incomplete pass, such as one without the bundles.
+[GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) says what its lines and exit statuses mean.
 `scripts/engine/artifact-roundtrip-tests.py` and `scripts/engine/artifact-tamper-tests.py` (see
 [Bytecode files](#bytecode-files)) run with the gate. The digest bundles print `DIGEST n:hash` of each workload's result; `scripts/engine/digests.txt`
 holds the expected lines.

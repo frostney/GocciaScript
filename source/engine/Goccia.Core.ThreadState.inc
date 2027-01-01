@@ -26,7 +26,7 @@ ThreadStateAdd(HeapHeldGoneShort, SizeOf(HeapHeldGoneShort), 'Goccia.Core.HeapHe
 ThreadStateAdd(HeapRefusals, SizeOf(HeapRefusals), 'Goccia.Core.HeapRefusals');
 ThreadStateAdd(HeapRefusedBytes, SizeOf(HeapRefusedBytes), 'Goccia.Core.HeapRefusedBytes');
 ThreadStateAdd(TempRoots, SizeOf(TempRoots), 'Goccia.Core.TempRoots');
-ThreadStateAdd(TempTop, SizeOf(TempTop), 'Goccia.Core.TempTop');
+{$IFNDEF GOCCIA_COMMIT_STEPS}ThreadStateAdd(TempTop, SizeOf(TempTop), 'Goccia.Core.TempTop');{$ENDIF}
 {$IFDEF CPUWASM}ThreadStateAdd(TempCap, SizeOf(TempCap), 'Goccia.Core.TempCap');{$ENDIF}
 ThreadStateAdd(MegaICTab, SizeOf(MegaICTab), 'Goccia.Core.MegaICTab');
 ThreadStateAdd(AddICUnsafe, SizeOf(AddICUnsafe), 'Goccia.Core.AddICUnsafe');
@@ -75,6 +75,10 @@ ThreadStateAdd(EphKeyTop, SizeOf(EphKeyTop), 'Goccia.Core.EphKeyTop');
 ThreadStateAdd(RememberedList, SizeOf(RememberedList), 'Goccia.Core.RememberedList');
 ThreadStateAdd(RememberedTop, SizeOf(RememberedTop), 'Goccia.Core.RememberedTop');
 ThreadStateAdd(InMinor, SizeOf(InMinor), 'Goccia.Core.InMinor');
+ThreadStateAdd(GrayLost, SizeOf(GrayLost), 'Goccia.Core.GrayLost');
+ThreadStateAdd(EphKeysLost, SizeOf(EphKeysLost), 'Goccia.Core.EphKeysLost');
+ThreadStateAdd(YoungKept, SizeOf(YoungKept), 'Goccia.Core.YoungKept');
+ThreadStateAdd(ScanOldNext, SizeOf(ScanOldNext), 'Goccia.Core.ScanOldNext');
 ThreadStateAdd(StructBytes, SizeOf(StructBytes), 'Goccia.Core.StructBytes');
 ThreadStateAdd(PermBytes, SizeOf(PermBytes), 'Goccia.Core.PermBytes');
 ThreadStateAdd(ChargeCheckAt, SizeOf(ChargeCheckAt), 'Goccia.Core.ChargeCheckAt');

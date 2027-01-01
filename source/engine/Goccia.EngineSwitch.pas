@@ -429,7 +429,13 @@ begin
   Current.Save;
   try
     Waiting.Load;
-    HeapCollect;
+    try
+      HeapCollect;
+    except
+      { cells of its stay where they are, and its next collection is due: that is its state now, and the current
+        engine's own limit says whether it goes on }
+      on EOutOfMemory do;
+    end;
     Waiting.Save;
   finally
     Current.Load;
