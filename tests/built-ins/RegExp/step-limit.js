@@ -37,8 +37,10 @@ test("what a greedy loop passes on its way back counts toward the limit", () => 
   const text = "a".repeat(102400);
   const message = "Maximum regular expression step count exceeded";
   expect(pattern(799, ".*b").test(text)).toBe(false);
+  expect(() => pattern(800, ".*b").test(text)).toThrow(Error);
   expect(() => pattern(800, ".*b").test(text)).toThrow(message);
   // here it goes back from a place where what follows failed
   expect(pattern(799, ".*b[cd]").test(text + "b")).toBe(false);
+  expect(() => pattern(800, ".*b[cd]").test(text + "b")).toThrow(Error);
   expect(() => pattern(800, ".*b[cd]").test(text + "b")).toThrow(message);
 });
