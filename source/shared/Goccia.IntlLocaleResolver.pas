@@ -33,7 +33,8 @@ uses
   Goccia.OrderedStringMap;
 
 type
-  { canonical tags, each with the tag ICU lists it by: '' for one that is there only as the machine's locale }
+  { canonical tags, each with a tag ICU lists it by: one of them, when ICU lists the region with several scripts, and
+    '' for a tag that is there only as the machine's locale }
   TLocaleSet = TOrderedStringMap<string>;
 
 var
@@ -101,7 +102,7 @@ function LoadAvailableLocales(const AKey: string;
   out ALocales: TLocaleSet): Boolean;
 var
   Available: Goccia.IntlTypes.TStringArray;
-  Canonical, WithoutScript, Listed, Likely: string;
+  Canonical, WithoutScript: string;
   I: Integer;
 begin
   ALocales := TLocaleSet.Create;
@@ -117,14 +118,9 @@ begin
         Continue;
       ALocales.Add(Canonical, Canonical);
       // ECMA-402 ES2026 §9.1: a locale with a language, a script and a region
-      // is available without the script too. It is then the one with its likely
-      // script, when ICU lists it with several
+      // is available without the script too
       WithoutScript := LanguageAndRegion(Canonical);
-      if (WithoutScript <> '') and
-         (not ALocales.TryGetValue(WithoutScript, Listed) or
-          (Listed <> WithoutScript) and
-          TryICUMaximizeLocale(WithoutScript, Likely) and
-          (Likely = Canonical)) then
+      if (WithoutScript <> '') and not ALocales.ContainsKey(WithoutScript) then
         ALocales.Add(WithoutScript, Canonical);
     end;
     ALocales.Add(UNLISTED_AVAILABLE_LOCALE, UNLISTED_AVAILABLE_LOCALE);
@@ -154,11 +150,18 @@ begin
 end;
 
 function ListedLocale(const ATag: string): string;
+var
+  Likely: string;
 begin
   AvailableLocalesCache.Ensure('', @LoadAvailableLocales);
   if not AvailableLocalesCache.Data.TryGetValue(ATag, Result) or
      (Result = '') then
-    Result := ATag;
+    Exit(ATag);
+  // ICU may list the region with several scripts. Its table of likely scripts
+  // takes milliseconds to load, so only a tag that needs it asks for it
+  if (Result <> ATag) and TryICUMaximizeLocale(ATag, Likely) and
+     AvailableLocalesCache.Data.ContainsKey(Likely) then
+    Result := Likely;
 end;
 
 function SplitBySeparator(const AValue: string; const ASeparator: Char): Goccia.IntlTypes.TStringArray;
