@@ -2040,6 +2040,7 @@ begin
     where less than that stack can be used: Windows takes up to 40 KiB of it. }
   TryGetThreadStackBounds(Bottom, Size);
   FScriptsEnd := Bottom + Max(Size, SMALLEST_NATIVE_STACK) div 4;
+  WriteLn('usable ', Size, ', goes down to ', FScriptsEnd - Bottom, ', shell refuses below ', NativeStackWalkLimit - Bottom);
   GoDown;
 end;
 
@@ -2082,6 +2083,9 @@ begin
     Expect<string>(Thread.FFailure).ToBe('');
     { `echo hi` runs from the deepest call of a script. How many of the others
       do not depends on the processor and the system. }
+    for Index := 0 to High(Thread.FCommands) do
+      Write(Thread.FRefusals[Index], ' ');
+    WriteLn('refusals');
     Expect<Integer>(Thread.FRefusals[0]).ToBe(0);
     Refused := 0;
     for Index := 1 to High(Thread.FCommands) do

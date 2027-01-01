@@ -1,0 +1,45 @@
+name: Probe
+on:
+  push:
+    branches: ['probe/shell-on-windows']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  shell:
+    name: Shell tests (${{ matrix.target }})
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-win64, i386-win32]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+      - name: Install FPC
+        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
+        with:
+          targets: ${{ matrix.target }}
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+        with:
+          target: ${{ matrix.target }}
+      - name: The test as it was
+        continue-on-error: true
+        run: lwpt test --mode release source/shared/Goccia.SandboxShellBefore.Test.pas
+      - name: The test now, in both modes
+        if: always()
+        run: |
+          e=0
+          T="source/shared/Goccia.SandboxShell.Test.pas source/shared/Goccia.SandboxVirtualFileSystem.Test.pas source/shared/Goccia.SandboxHostInputs.Test.pas source/shared/Goccia.NativeStackBounds.Test.pas source/units/Goccia.Sandbox.Modules.Test.pas"
+          for i in 1 2 3; do lwpt test --mode release $T || e=1; done
+          lwpt test $T || e=1
+          exit $e
+      - name: What each run said
+        if: always()
+        run: grep -rhE "usable|refusals|small native stack" .lwpt/sessions/*/logs || true
