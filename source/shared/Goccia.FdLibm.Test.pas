@@ -820,8 +820,8 @@ end;
 type
   TFdLibmReductionTests = class(TTestSuite)
   private
-    procedure CheckBits(const AName: string; AValue: Double;
-      AExpected: UInt64);
+    procedure CheckBits(const AName: string; const AValue: Double;
+      const AExpected: UInt64);
     procedure TestHardestReduction;
   public
     procedure SetupTests; override;
@@ -833,8 +833,8 @@ begin
     TestHardestReduction);
 end;
 
-procedure TFdLibmReductionTests.CheckBits(const AName: string; AValue: Double;
-  AExpected: UInt64);
+procedure TFdLibmReductionTests.CheckBits(const AName: string;
+  const AValue: Double; const AExpected: UInt64);
 begin
   Expect<string>(AName + ' ' + IntToHex(DoubleToBits(AValue), 16)).ToBe(
     AName + ' ' + IntToHex(AExpected, 16));
