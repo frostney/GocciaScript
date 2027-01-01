@@ -1,9 +1,9 @@
 unit Goccia.NativeStackBounds;
 
 {$I Goccia.inc}
-// Addresses of two stacks are subtracted here to see whether one holds the other's frame, and on Windows the runtime
-// library's StackBottom is below 0 for a thread whose stack is near the start of memory. A result that wraps is the
-// right one.
+// On Windows the runtime library's StackBottom is below 0 for a thread whose stack is near the start of memory. The sum
+// that wraps is the right one. Whether a stack holds a frame is asked with comparisons and not with a difference that
+// wraps: a 32-bit target subtracts two NativeUInts as an Int64, which is then negative.
 {$overflowchecks off}
 {$IFDEF DARWIN}
   // For `external` after a variable, and only here does the compiler take it.
@@ -213,7 +213,7 @@ begin
   if not Assigned(GetCurrentThreadStackLimits) then
     Exit(NothingKnown);
   GetCurrentThreadStackLimits(Low, High);
-  if APosition - Low >= High - Low then
+  if (APosition < Low) or (APosition >= High) then
     Exit(StackWithoutEnd(APosition));
   Result := KnownStack(nskThread, Low, High);
   if not IsThreadsStack(Low, High) then
@@ -775,7 +775,7 @@ var
   Low, High: NativeUInt;
   {$ENDIF}
 begin
-  Result := NativeUInt(@Marker) - ALow >= AHigh - ALow;
+  Result := (NativeUInt(@Marker) < ALow) or (NativeUInt(@Marker) >= AHigh);
   {$IFDEF MSWINDOWS}
   // Two fibers can have had the same addresses for a part of their stacks.
   if Result or not Assigned(GetCurrentThreadStackLimits) then
@@ -847,8 +847,12 @@ begin
 end;
 
 procedure RefreshNativeStack;
+var
+  Position: NativeUInt;
 begin
-  if (GNativeStackSize <> 0) and (NativeStackPosition - GNativeStackBottom >= GNativeStackSize) then
+  Position := NativeStackPosition;
+  if (GNativeStackSize <> 0) and
+     ((Position < GNativeStackBottom) or (Position >= GNativeStackBottom + GNativeStackSize)) then
     ForgetNativeStack;
   NeedNativeStack;
 end;
@@ -913,8 +917,7 @@ function NativeStackQuarterUsed: Boolean;
 begin
   NeedNativeStack;
   Result := (GNativeStackBottom <> 0) and
-    (NativeStackPosition - GNativeStackBottom <
-      GNativeStackSize - GNativeStackSize div 4);
+    (NativeStackPosition < GNativeStackBottom + GNativeStackSize - GNativeStackSize div 4);
 end;
 
 initialization

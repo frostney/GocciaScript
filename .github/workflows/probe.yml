@@ -29,26 +29,21 @@ jobs:
         uses: ./.github/actions/setup-lwpt
         with:
           target: ${{ matrix.target }}
-      - name: A development build as it was
+      - name: The bounds as they were
         continue-on-error: true
         run: |
-          sed -i '/overflowchecks off/d' source/shared/Goccia.NativeStackBounds.pas
-          lwpt test source/shared/Goccia.SandboxShell.Test.pas
-          git checkout source/shared/Goccia.NativeStackBounds.pas
+          cp source/shared/Goccia.NativeStackBounds.pas after.txt
+          cp before.txt source/shared/Goccia.NativeStackBounds.pas
+          lwpt test --mode release source/shared/Goccia.NativeStackBounds.Test.pas
       - name: With the fix, in both modes
         if: always()
         run: |
-          git checkout source/shared/Goccia.NativeStackBounds.pas
+          cp after.txt source/shared/Goccia.NativeStackBounds.pas
           e=0
-          T="source/shared/Goccia.SandboxShell.Test.pas source/shared/Goccia.SandboxVirtualFileSystem.Test.pas source/shared/Goccia.SandboxHostInputs.Test.pas source/shared/Goccia.NativeStackBounds.Test.pas source/units/Goccia.Sandbox.Modules.Test.pas source/units/Goccia.DataTree.Test.pas"
-          for i in 1 2 3; do lwpt test $T || e=1; done
+          T="source/shared/Goccia.SandboxShell.Test.pas source/shared/Goccia.NativeStackBounds.Test.pas source/units/Goccia.Sandbox.Modules.Test.pas source/units/Goccia.DataTree.Test.pas"
+          lwpt test $T || e=1
           lwpt test --mode release $T || e=1
           exit $e
-      - name: What each run said
+      - name: What the tests said
         if: always()
-        run: grep -rhE "RTL bottom|bounds:|usable|refusals|small native stack|needs no more of the stack" .lwpt/sessions/*/logs || true
-      - name: Every unit test as a development build
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 25
-        run: lwpt test
+        run: grep -rhE "NativeStackBounds ›|Error:" .lwpt/sessions/*/logs || true
