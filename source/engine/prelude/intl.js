@@ -832,12 +832,9 @@
       }
       return s.opts;
     }
-    // parenthesized negative currency amounts for currencySign accounting (CLDR: not in German)
-    function usesAccounting(s) { return s.style === "currency" && s.currencySign === "accounting" && StringPrototypeSlice(s.locale, 0, 2) !== "de"; }
     function FormatNumeric(s, x) {
       var r = typeof x === "number" ? intlOp(20, icuLocale(s), nfOpts(s), x, false, false) : intlOp(20, icuLocale(s), nfOpts(s), x.d, true, false);
       if (r === undefined) r = "" + (typeof x === "number" ? x : x.d);
-      if (usesAccounting(s) && r[0] === "-") r = "(" + StringPrototypeSlice(r, 1) + ")";
       return r;
     }
     // the part types ICU leaves to the caller
@@ -846,15 +843,6 @@
       for (var i = 0; i < p.length; i++) {
         if (p[i][0] === "integer" && (nan || inf)) p[i][0] = nan ? "nan" : "infinity";
         else if (s.style === "unit" && p[i][0] === "percentSign") p[i][0] = "unit";
-      }
-      if (usesAccounting(s)) {
-        for (i = 0; i < p.length; i++) if (p[i][0] === "minusSign") break;
-        if (i < p.length) {
-          var q = [["literal", "("]];
-          for (var j = 0; j < p.length; j++) if (j !== i) append(q, p[j]);
-          append(q, ["literal", ")"]);
-          p = q;
-        }
       }
       return p;
     }

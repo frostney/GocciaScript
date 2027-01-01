@@ -5,6 +5,8 @@ features: [Intl]
 
 const isIntl = typeof Intl !== "undefined";
 const hasFullICU = isIntl && new Intl.NumberFormat("en-US").format(NaN) === "NaN";
+// without ICU a number has no locale's format
+const hasLocaleFormats = isIntl && new Intl.NumberFormat("en-US").format(1234) === "1,234";
 
 describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatRange", () => {
   test("formatRange is exposed", () => {
@@ -92,5 +94,20 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatRange", () => {
     const nf = new Intl.NumberFormat("en", { minimumFractionDigits: 2, trailingZeroDisplay: "stripIfInteger" });
     expect(nf.formatRange(1, 2)).toBe("1–2");
     expect(nf.formatRange(1, 2.5)).toBe("1–2.50");
+  });
+
+  test.runIf(hasLocaleFormats)("formatRange writes brackets around a negative accounting amount in English", () => {
+    const nf = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", currencySign: "accounting" });
+    expect(nf.formatRange(-3, 5)).toBe("($3.00) – $5.00");
+  });
+
+  test.runIf(hasLocaleFormats)("formatRange writes no brackets around a negative accounting amount in German", () => {
+    const nf = new Intl.NumberFormat("de", { style: "currency", currency: "USD", currencySign: "accounting" });
+    expect(nf.formatRange(-3, 5)).toBe("-3,00\u00A0$ – 5,00\u00A0$");
+  });
+
+  test.runIf(!hasLocaleFormats)("formatRange without ICU gives plain numbers for accounting amounts", () => {
+    const nf = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", currencySign: "accounting" });
+    expect(nf.formatRange(-3, 5)).toBe("-3–5");
   });
 });
