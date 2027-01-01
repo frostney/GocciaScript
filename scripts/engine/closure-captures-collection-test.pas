@@ -1,11 +1,11 @@
 program ClosureCapturesCollectionTest;
 
-{ A closure over many variables, named in another order than they were declared, with a single minor collection at
-  each allocation of the run in turn (GCStressAt), and the heap verified (GCVerify). The engine opens the captures
-  that lie below more than 64 others together (OpenCaptures in Goccia.VM): it makes a cell for each before it puts
-  them into the list of open ones, so a collection between two of them has to find the ones made so far, and the
-  list has to be whole all the while. Closures made before and after share variables with it, and write to them
-  while their function runs and after it returned. }
+{ Closures over many variables, named in another order than they were declared, with a single minor collection at each
+  allocation of the run in turn (GCStressAt), and the heap verified (GCVerify). The captures that lie below more than
+  64 others wait in a second list (AsideUpvals in Goccia.VM), where a collection has to find them as in the first, and
+  which is sorted into the first when the function returns or is full. Closures made before and after the large one
+  share variables with it, and write to them while their function runs and after it returned. With GOCCIA_JIT_HOT=1
+  the function is compiled. }
 
 {$mode delphiunicode}{$H+}
 
@@ -32,8 +32,7 @@ begin
 end;
 
 { a0 .. a69 and b0 .. b69, each with its own number, so that a wrong variable and a stale one both show. `all` names
-  b0 .. b69 and then a69 .. a0: a69 lies below 70 captured ones, so it and the rest of the a are opened together,
-  except a60 and a0, which `before` has open }
+  b0 .. b69 and then a69 .. a0, each of which lies below 70 captured ones }
 function TestSource: UnicodeString;
 var I: Integer; Lets, Names: UnicodeString;
 begin
@@ -140,13 +139,13 @@ begin
       if not RunAt(Engine, N, Output, Fired) then Halt(1);
       if not Fired then Break;
     end;
-    { each capture is an allocation, so a run with fewer did not make the closure }
+    { each capture is an allocation, so a run with fewer did not make them }
     if Fired or (N <= 2 * PAIRS) then
     begin
       WriteLn(ErrOutput, 'FAIL: ', N, ' runs do not cover the script''s allocations');
       Halt(1);
     end;
-    WriteLn('ok   a closure over ', 2 * PAIRS, ' variables: a single collection at each of the run''s ', N - 1, ' allocations');
+    WriteLn('ok   closures over ', 2 * PAIRS, ' variables: one collection at each of the run''s ', N - 1, ' allocations');
   finally
     GCVerify := False;
     Engine.Free;

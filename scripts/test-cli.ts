@@ -2420,10 +2420,12 @@ console.log("Closures over many variables (time that follows the count)...");
 {
   // The engine keeps the captured variables of running functions in the order
   // of their places on the stack. A variable captured below others moved all
-  // of those up, so a closure over n variables that names two groups of them
-  // in turn, as the initializer of a class of private methods does, took time
-  // in n squared, all inside one instruction (#4098). On x86-64 Linux the
-  // fixed engine gave 1.4 to 2.2, and the moves gave 6.0 to 6.6.
+  // of those up, so closures that name n variables in another order took time
+  // in n squared: one closure that names two groups of them in turn, as the
+  // initializer of a class of private methods does, all inside one instruction
+  // (#4098), or one closure for each, from the last to the first (#4100). On
+  // x86-64 Linux the fixed engine gave 1.4 to 2.2 and 1.3 to 1.7, and the moves
+  // gave 6.0 to 6.6 and 6.9 to 8.0.
   const tmp = mkdtemp("goccia-closure-captures-");
   try {
     const small = 1_000;
@@ -2447,6 +2449,28 @@ const work = (make) => make();`,
       unit: "pairs of variables",
       run: "closure",
       runs: "closures",
+    }, small, { bound: 3.6, timeout: 300_000 });
+    for (const size of [small, small * GROWTH_FACTOR]) {
+      const indexes = Array.from({ length: size }, (_, i) => i);
+      writeFileSync(join(tmp, `each-${size}.js`), `export const each = () => {
+  let ${indexes.map((i) => `v${i} = ${i}`).join(", ")};
+  let last;
+  ${indexes.map((i) => `last = () => v${size - 1 - i};`).join("\n  ")}
+  return last;
+};\n`);
+    }
+    expectGrowsLinearly("a closure for each variable, from the last to the first", tmp, {
+      source: `import { each as eachSmall } from "./each-${small}.js";
+import { each as eachLarge } from "./each-${small * GROWTH_FACTOR}.js";
+const prepare = (size) => {
+  const each = size === ${small} ? eachSmall : eachLarge;
+  if (each()() !== 0) throw new Error("the last closure should read the first variable");
+  return each;
+};
+const work = (each) => each();`,
+      unit: "variables",
+      run: "function",
+      runs: "functions",
     }, small, { bound: 3.6, timeout: 300_000 });
   } finally {
     clean(tmp);

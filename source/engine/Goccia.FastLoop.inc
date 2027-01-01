@@ -1008,6 +1008,7 @@ LSetPropSlow:
                (PByte(PtrUInt(VB and PTR_MASK)) >= NS) and (PByte(PtrUInt(VB and PTR_MASK)) < NL) then goto LBail;
             Dec(J);
           end;
+          if (OpenCount > J) and (AsideCount > 0) then goto LBail;   { CloseUpvalsAside's }
           while OpenCount > J do
           begin
             U := PUpval(PtrOf(OpenUpvals[OpenCount - 1]));

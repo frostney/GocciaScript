@@ -6,18 +6,19 @@ description: >
 features: [Function]
 ---*/
 
-// A closure's capture that lies below more than 64 captured variables makes the
-// engine capture the rest of the closure's variables with it, in one pass,
-// beside those that earlier closures captured. A variable put in the wrong
-// place there would read as another one, or keep an old value when its function
-// returns.
+// The engine keeps the captured variables of running functions in the order of
+// their places on the stack. One captured below more than 64 others waits in a
+// second list, which is sorted into the first when it holds 512. A variable in
+// the wrong place there would read as another one, or keep an old value when
+// its function or block ends.
 
-const COUNT = 400;
+const COUNT = 1400;
 const range = (count, item = (i) => i) => Array.from({ length: count }, (_, i) => item(i));
 const names = (indexes) => indexes.map((i) => `v${i}`).join(", ");
 const half = COUNT / 2;
 
 const ORDERS = {
+  "in order": range(COUNT),
   "two groups in turn": range(half).flatMap((i) => [i, i + half]),
   "from the last to the first": range(COUNT).reverse(),
   "from the last to the first, a third of them": range(COUNT).filter((i) => i % 3 === 1).reverse(),
@@ -29,7 +30,7 @@ const EARLIER = {
   "closures over every fifth before it": range(COUNT).filter((i) => i % 5 === 0).reverse(),
 };
 
-// v0 to v399 hold their own numbers, the first quarter in a function further
+// v0 to v1399 hold their own numbers, the first quarter in a function further
 // out. `read` names them in `order`, after closures over those of `earlier`.
 const make = (order, earlier) => new Function(`
   ${range(COUNT / 4, (i) => `let v${i} = ${i};`).join(" ")}
