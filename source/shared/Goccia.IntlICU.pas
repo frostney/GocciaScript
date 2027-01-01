@@ -1370,6 +1370,17 @@ begin
 end;
 
 { AParts has room for one more after ACount }
+procedure AddFormatPart(var AParts: TIntlFormatPartArray;
+  var ACount: Integer; const APartType, AValue, ASource: string);
+begin
+  AParts[ACount].PartType := APartType;
+  AParts[ACount].Value := AValue;
+  AParts[ACount].Source := ASource;
+  AParts[ACount].UnitIdentifier := '';
+  Inc(ACount);
+end;
+
+{ adds the text to the last part when that is of the same type and source }
 procedure AppendFormatPart(var AParts: TIntlFormatPartArray;
   var ACount: Integer; const APartType, AValue, ASource: string);
 var
@@ -1378,16 +1389,9 @@ begin
   Index := ACount - 1;
   if (Index >= 0) and (AParts[Index].PartType = APartType) and
      (AParts[Index].Source = ASource) then
-  begin
-    AParts[Index].Value := AParts[Index].Value + AValue;
-    Exit;
-  end;
-
-  AParts[ACount].PartType := APartType;
-  AParts[ACount].Value := AValue;
-  AParts[ACount].Source := ASource;
-  AParts[ACount].UnitIdentifier := '';
-  Inc(ACount);
+    AParts[Index].Value := AParts[Index].Value + AValue
+  else
+    AddFormatPart(AParts, ACount, APartType, AValue, ASource);
 end;
 
 { ASpans grows ahead of ACount: whoever collects the spans cuts it to ACount }
@@ -1644,7 +1648,7 @@ function BuildPartsFromFieldSpans(const AFormatted: string;
 var
   Starts, FieldSpans, RangeSpans: TIndexArray;
   I, Count: Integer;
-  Value, Source: string;
+  PartType, Value, Source: string;
 begin
   Starts := SegmentStarts(ASpans, Length(AFormatted));
   FieldSpans := ContainingSpans(ASpans, SpansByLength(ASpans), AFieldCategory,
@@ -1667,8 +1671,13 @@ begin
           1: Source := 'endRange';
         end;
     end;
-    AppendFormatPart(AParts, Count,
-      SegmentPartType(ASpans, FieldSpans[I], Value, AMapper), Value, Source);
+    PartType := SegmentPartType(ASpans, FieldSpans[I], Value, AMapper);
+    // two items of a list with nothing between them are two parts
+    if (PartType = 'element') and (I > 0) and
+       (FieldSpans[I] <> FieldSpans[I - 1]) then
+      AddFormatPart(AParts, Count, PartType, Value, Source)
+    else
+      AppendFormatPart(AParts, Count, PartType, Value, Source);
   end;
   SetLength(AParts, Count);
   Result := True;
