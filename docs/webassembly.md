@@ -343,8 +343,9 @@ bun scripts/test.ts --package /tmp/gocciascript node
 ```
 
 `scripts/test.ts` also takes `bun`, `eve` (an agent in development and as a deployment) and `browser` (Vite and Next.js
-in Chromium, Firefox and WebKit, after `npx playwright install`). The job `npm-package` of `pr.yml` runs them on the
-modules of the `wasm` job.
+in Chromium, Firefox and WebKit, or the ones `BROWSERS` names, after `npx playwright install`). The job `npm-package` of
+`pr.yml` runs them on the modules of the `wasm` job: WebKit on Windows, where it needs no system packages, the rest on
+Linux.
 
 ### Publishing the npm package
 
