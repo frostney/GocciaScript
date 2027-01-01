@@ -98,6 +98,7 @@ type
     FFirst: array[0..7] of UInt32;
     FFirstScan: TScanSet;            { FFirst, as a scan reads it }
     FPrefix: UnicodeString;          { what every match starts with, '' when that is not known }
+    FPrefixPair: Int64;              { its first two code units as they stand in the subject, -1 when it has fewer }
     FUseBits: Boolean;               { the current subject uses the bit-set memo }
     FStride: Integer;
     FEmpty: Boolean;
@@ -1668,6 +1669,7 @@ var Seen: array of Boolean; Paths: TPathsToFollow; I: Integer;
     end;
   end;
 begin
+  FPrefixPair := -1;
   FFirstOn := False;
   FFirstHigh := False;
   FillChar(FFirst, SizeOf(FFirst), 0);
@@ -1699,6 +1701,7 @@ begin
     Exit;
   end;
   FPrefix := TextFrom(0);
+  if Length(FPrefix) >= 2 then FPrefixPair := Unaligned(PUInt32(PWideChar(FPrefix))^);
   for I := 0 to $FF do FFirstScan.Has[I] := ((FFirst[I shr 5] shr (I and 31)) and 1) <> 0;
   if FFirstHigh then FFirstScan.High := shAll else FFirstScan.High := shNone;
   ListScanValues(FFirstScan);
@@ -2088,29 +2091,34 @@ end;
 { the first position at or after P where an attempt can succeed; FLen + 1 when there is none, or when the thread's
   Interrupt stopped the search on the way there (FErr) }
 function TRegexMatcher.Candidate(P: Integer): Integer;
-var Near: Integer; U: Cardinal; Possible: Boolean;
+var Near, Last: Integer; U, Pair: Cardinal; Possible: Boolean;
 begin
-  if FAnchor <> 2 then
+  if FAnchor = 2 then Exit(ScanToCandidate(P));
+  if not FFirstOn then Exit(P);
+  { often one of the next positions can start a match, sooner than a scan pays off }
+  Near := P + NEAR_UNITS;
+  if FPrefixPair >= 0 then
   begin
-    if not FFirstOn then Exit(P);
-    { often one of the next positions can start a match, sooner than a scan pays off }
-    Near := P + NEAR_UNITS;
-    while P < FLen do
+    { the attempt compares the rest of the prefix }
+    Pair := Cardinal(FPrefixPair);
+    Last := FLen - 1;
+    while P < Last do
     begin
-      U := Ord(FIn[P]);
-      if U > $FF then Possible := FFirstHigh else Possible := FFirstScan.Has[U];
-      if Possible then
-      begin
-        if FPrefix = '' then Exit(P);
-        if (FIn[P] = FPrefix[1]) and ((Length(FPrefix) = 1) or ((P + 1 < FLen) and (FIn[P + 1] = FPrefix[2]) and
-           ((Length(FPrefix) = 2) or StartsWith(FPrefix, P)))) then Exit(P);
-      end;
+      if Unaligned(PUInt32(FIn + P)^) = Pair then Exit(P);
       Inc(P);
       if P = Near then Exit(ScanToCandidate(P));
     end;
     Exit(FLen + 1);
   end;
-  Result := ScanToCandidate(P);
+  while P < FLen do
+  begin
+    U := Ord(FIn[P]);
+    if U > $FF then Possible := FFirstHigh else Possible := FFirstScan.Has[U];
+    if Possible and ((FPrefix = '') or (FIn[P] = FPrefix[1])) then Exit(P);
+    Inc(P);
+    if P = Near then Exit(ScanToCandidate(P));
+  end;
+  Result := FLen + 1;
 end;
 
 { Candidate's scan. It looks at the thread's Interrupt every SCAN_POLL_UNITS code units }
