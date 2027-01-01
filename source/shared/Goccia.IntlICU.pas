@@ -2554,12 +2554,22 @@ begin
     inugAlways: AddSkeletonToken(Result, 'group-on-aligned');
   end;
 
-  case AOptions.SignDisplay of
-    insdNever: AddSkeletonToken(Result, 'sign-never');
-    insdAlways: AddSkeletonToken(Result, 'sign-always');
-    insdExceptZero: AddSkeletonToken(Result, 'sign-except-zero');
-    insdNegative: AddSkeletonToken(Result, 'sign-negative');
-  end;
+  if (AOptions.Style = insCurrency) and
+     (AOptions.CurrencySign = incsAccounting) then
+    case AOptions.SignDisplay of
+      insdAuto: AddSkeletonToken(Result, 'sign-accounting');
+      insdNever: AddSkeletonToken(Result, 'sign-never');
+      insdAlways: AddSkeletonToken(Result, 'sign-accounting-always');
+      insdExceptZero: AddSkeletonToken(Result, 'sign-accounting-except-zero');
+      insdNegative: AddSkeletonToken(Result, 'sign-accounting-negative');
+    end
+  else
+    case AOptions.SignDisplay of
+      insdNever: AddSkeletonToken(Result, 'sign-never');
+      insdAlways: AddSkeletonToken(Result, 'sign-always');
+      insdExceptZero: AddSkeletonToken(Result, 'sign-except-zero');
+      insdNegative: AddSkeletonToken(Result, 'sign-negative');
+    end;
 
   case AOptions.RoundingMode of
     inrmCeil: AddSkeletonToken(Result, 'rounding-mode-ceiling');

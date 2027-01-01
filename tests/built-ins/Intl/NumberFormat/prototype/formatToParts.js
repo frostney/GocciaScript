@@ -29,4 +29,25 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatToParts", () => {
     expect(nf.formatToParts(1.5).map((part) => part.type)).toEqual(["integer", "decimal", "fraction"]);
     expect(partsString(nf.formatToParts(1.5))).toBe("1.50");
   });
+
+  // ar and he begin with a mark for the writing direction and not with the sign (#4130)
+  for (const locale of ["en-US", "de", "sv", "ar", "ar-EG", "he", "et", "fa"]) {
+    const isAvailable = new Intl.NumberFormat(locale).resolvedOptions().locale === locale;
+    test.runIf(hasFullICU && isAvailable)(`the parts of a negative accounting amount are the text of format: ${locale}`, () => {
+      const nf = new Intl.NumberFormat(locale, { style: "currency", currency: "USD", currencySign: "accounting" });
+      expect(partsString(nf.formatToParts(-1234.5))).toBe(nf.format(-1234.5));
+    });
+  }
+
+  test.runIf(hasFullICU)("the brackets of a negative accounting amount are literals", () => {
+    const nf = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", currencySign: "accounting" });
+    expect(nf.formatToParts(-987)).toEqual([
+      { type: "literal", value: "(" },
+      { type: "currency", value: "$" },
+      { type: "integer", value: "987" },
+      { type: "decimal", value: "." },
+      { type: "fraction", value: "00" },
+      { type: "literal", value: ")" },
+    ]);
+  });
 });

@@ -93,4 +93,14 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatRange", () => {
     expect(nf.formatRange(1, 2)).toBe("1–2");
     expect(nf.formatRange(1, 2.5)).toBe("1–2.50");
   });
+
+  test.runIf(hasFullICU)("formatRange writes brackets around a negative accounting amount in English", () => {
+    const nf = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", currencySign: "accounting" });
+    expect(nf.formatRange(-3, 5)).toBe("($3.00) – $5.00");
+  });
+
+  test.runIf(hasFullICU)("formatRange writes no brackets around a negative accounting amount in German", () => {
+    const nf = new Intl.NumberFormat("de", { style: "currency", currency: "USD", currencySign: "accounting" });
+    expect(nf.formatRange(-3, 5)).toBe("-3,00\u00A0$ – 5,00\u00A0$");
+  });
 });

@@ -329,4 +329,33 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.format", () => {
     expect(format({ notation: "scientific", minimumFractionDigits: 2 }, 1000)).toBe("1E3");
     expect(format({ maximumFractionDigits: 0 }, 1.5)).toBe("2");
   });
+
+  // ES2026 402 §16.5.11 GetNumberFormatPattern takes the accounting pattern from the locale's data (#4130)
+  for (const [locale, text] of [
+    ["en-US", "($1,234.50)"],
+    ["ja", "($1,234.50)"],
+    ["de", "-1.234,50\u00A0$"],
+    ["sv", "\u22121\u00A0234,50\u00A0US$"],
+    ["et", "(1234,50\u00A0$)"],
+  ]) {
+    const isAvailable = new Intl.NumberFormat(locale).resolvedOptions().locale === locale;
+    test.runIf(hasFullICU && isAvailable)(`currencySign accounting follows the locale: ${locale} gives ${text}`, () => {
+      const nf = new Intl.NumberFormat(locale, { style: "currency", currency: "USD", currencySign: "accounting" });
+      expect(nf.format(-1234.5)).toBe(text);
+    });
+  }
+
+  for (const [signDisplay, texts] of [
+    ["auto", ["($987.00)", "($0.00)", "$0.00", "$987.00"]],
+    ["always", ["($987.00)", "($0.00)", "+$0.00", "+$987.00"]],
+    ["exceptZero", ["($987.00)", "$0.00", "$0.00", "+$987.00"]],
+    ["negative", ["($987.00)", "$0.00", "$0.00", "$987.00"]],
+    ["never", ["$987.00", "$0.00", "$0.00", "$987.00"]],
+  ]) {
+    test.runIf(hasFullICU)(`currencySign accounting works with signDisplay ${signDisplay}`, () => {
+      const options = { style: "currency", currency: "USD", currencySign: "accounting", signDisplay };
+      const nf = new Intl.NumberFormat("en-US", options);
+      expect([-987, -0.0001, 0, 987].map((value) => nf.format(value))).toEqual(texts);
+    });
+  }
 });

@@ -835,12 +835,9 @@ const
     '      }'#10 +
     '      return s.opts;'#10 +
     '    }'#10 +
-    '    // parenthesized negative currency amounts for currencySign accounting (CLDR: not in German)'#10 +
-    '    function usesAccounting(s) { return s.style === "currency" && s.currencySign === "accounting" && StringPrototypeSlice(s.locale, 0, 2) !== "de"; }'#10 +
     '    function FormatNumeric(s, x) {'#10 +
     '      var r = typeof x === "number" ? intlOp(20, icuLocale(s), nfOpts(s), x, false, false) : intlOp(20, icuLocale(s), nfOpts(s), x.d, true, false);'#10 +
     '      if (r === undefined) r = "" + (typeof x === "number" ? x : x.d);'#10 +
-    '      if (usesAccounting(s) && r[0] === "-") r = "(" + StringPrototypeSlice(r, 1) + ")";'#10 +
     '      return r;'#10 +
     '    }'#10 +
     '    // the part types ICU leaves to the caller'#10 +
@@ -849,15 +846,6 @@ const
     '      for (var i = 0; i < p.length; i++) {'#10 +
     '        if (p[i][0] === "integer" && (nan || inf)) p[i][0] = nan ? "nan" : "infinity";'#10 +
     '        else if (s.style === "unit" && p[i][0] === "percentSign") p[i][0] = "unit";'#10 +
-    '      }'#10 +
-    '      if (usesAccounting(s)) {'#10 +
-    '        for (i = 0; i < p.length; i++) if (p[i][0] === "minusSign") break;'#10 +
-    '        if (i < p.length) {'#10 +
-    '          var q = [["literal", "("]];'#10 +
-    '          for (var j = 0; j < p.length; j++) if (j !== i) append(q, p[j]);'#10 +
-    '          append(q, ["literal", ")"]);'#10 +
-    '          p = q;'#10 +
-    '        }'#10 +
     '      }'#10 +
     '      return p;'#10 +
     '    }'#10 +
