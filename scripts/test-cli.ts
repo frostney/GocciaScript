@@ -2391,6 +2391,35 @@ console.log("Symbols and private names with one description (time that follows t
   }
 }
 
+console.log("Objects that each have another first key (time that follows the count)...");
+{
+  // Each such object adds a transition to one shape, which was looked for
+  // twice: through the shape's table of them, and then by a walk over all of
+  // them (#4140). Every pass starts from a first key of its own, whose shape
+  // has no transitions yet, and adds as many as its size says. On x86-64 Linux, by both readings of
+  // scripts/test-cli/growth.ts, the fixed engine gave at most 1.4, and with
+  // the walk it gave 4.7 or more.
+  const tmp = mkdtemp("goccia-first-keys-");
+  try {
+    expectGrowsLinearly("objects that each have another first key", tmp, {
+      source: [
+        "let passes = 0;",
+        "const prepare = (size) => Array.from({ length: size }, (_, i) => i);",
+        "const work = (values) => {",
+        "  passes++;",
+        '  const own = "pass" + passes;',
+        '  const objects = values.map((value) => ({ [own]: 0, ["k" + value]: value }));',
+        "  const last = values.length - 1;",
+        '  if (objects[last]["k" + last] !== last) throw new Error("the last object has another value");',
+        "};",
+      ].join("\n"),
+      unit: "objects", run: "pass", runs: "passes",
+    }, 2_000, { bound: 2.6, timeout: 120_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("Classes of many private names (time that follows the count)...");
 {
   // A class's private names were each checked against every name declared

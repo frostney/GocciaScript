@@ -4850,15 +4850,13 @@ begin
   S^.EdgeHash[J] := E + 1;
 end;
 
-{ a new transition, or a dictionary's in-place add: out of ShapeAdd's frame (its Copy calls need one) }
+{ a new transition, or a dictionary's in-place add: out of ShapeAdd's frame (its Copy calls need one). Only ShapeAdd
+  calls it, having found no transition for Key with Flags: a second look would walk over every one S has }
 function ShapeAddSlow(S: PShape; Key: PStr; Flags: Byte): PShape; noinline;
-var I, J: Integer; N: PShape; MakeDict: Boolean; Idx64: Int64;
+var J: Integer; N: PShape; MakeDict: Boolean; Idx64: Int64;
 begin
   { very wide objects get a private dictionary shape, so they stop minting shared shapes }
   MakeDict := (S^.Count >= 64) and not S^.IsDict;
-  if not S^.IsDict and not MakeDict then
-    for I := 0 to S^.EdgeCount - 1 do
-      if (S^.Edges[I].Key = Key) and (S^.Edges[I].Flags = Flags) then Exit(S^.Edges[I].Child);
   if S^.IsDict then
   begin
     N := S;

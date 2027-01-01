@@ -701,6 +701,12 @@ scripts/engine/unit-fpc.sh engine \
 timeout 60 build/free-templates-test
 STEP
 
+step "A shape has one transition for a key with its flags, however many others it has" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/shape-transitions-test scripts/engine/shape-transitions-test.pas
+timeout 60 build/shape-transitions-test
+STEP
+
 step "An embedder's bytecode is read function by function, on the first call" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/lazy-bytecode-bodies-test scripts/engine/lazy-bytecode-bodies-test.pas
