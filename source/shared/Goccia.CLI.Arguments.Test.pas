@@ -819,12 +819,16 @@ procedure TGocciaArgumentsTests.TestUnpairedSurrogateIsRefused;
 const
   REASON = ' (it has a character that the program''s text encoding lacks)';
   PAIR = Char($D83D) + Char($DE00);
+  UNPAIRED: array[0..1] of Char = (Char($D800), Char($DC00));
+  { an exception's message is UTF-8 }
+  SHOWN = 'a' + Char($FFFD) + '.js';
 var
   Repeatable: TRepeatableOption;
   Scopes: TScopeListOption;
   Options: TOptionArray;
   Positionals: TStringList;
-  Name, Shown: string;
+  Surrogate: Char;
+  Name: string;
   IsUsageError: Boolean;
 begin
   Repeatable := TRepeatableOption.Create('global', 'Global');
@@ -833,21 +837,19 @@ begin
     SetLength(Options, 2);
     Options[0] := Repeatable;
     Options[1] := Scopes;
-    for Name in TStringArray.Create('a' + Char($D800) + '.js',
-      'a' + Char($DC00) + '.js') do
+    for Surrogate in UNPAIRED do
     begin
-      { an exception's message is UTF-8 }
-      Shown := 'a' + Char($FFFD) + '.js';
+      Name := 'a' + Surrogate + '.js';
       Expect<string>(ParseMessage([Name], Options, IsUsageError))
-        .ToBe('Invalid argument: ' + Shown + REASON);
+        .ToBe('Invalid argument: ' + SHOWN + REASON);
       Expect<string>(ParseMessage(['--', Name], Options, IsUsageError))
-        .ToBe('Invalid argument: ' + Shown + REASON);
+        .ToBe('Invalid argument: ' + SHOWN + REASON);
       Expect<string>(ParseMessage(['--global=' + Name], Options, IsUsageError))
-        .ToBe('Invalid value for --global: ' + Shown + REASON);
+        .ToBe('Invalid value for --global: ' + SHOWN + REASON);
       Expect<string>(ParseMessage(['--global', Name], Options, IsUsageError))
-        .ToBe('Invalid value for --global: ' + Shown + REASON);
+        .ToBe('Invalid value for --global: ' + SHOWN + REASON);
       Expect<string>(ParseMessage(['--allow-read=b.js,' + Name], Options,
-        IsUsageError)).ToBe('Invalid value for --allow-read: b.js,' + Shown +
+        IsUsageError)).ToBe('Invalid value for --allow-read: b.js,' + SHOWN +
         REASON);
     end;
     Expect<Integer>(Repeatable.Values.Count).ToBe(0);
