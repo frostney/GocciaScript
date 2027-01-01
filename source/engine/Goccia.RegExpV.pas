@@ -316,7 +316,7 @@ end;
   matches again. Each retry gets further than the last; a refusal the collection made no room for leaves the matcher
   Failed with MemoryExhausted, for MatchFailed }
 function ExecMatchAfterCollecting(C: PCompiled; var Re: TValue; var S: PStr; Start: Integer;
-  RequireStart: Boolean): Boolean;
+  RequireStart, BeforeEnd: Boolean): Boolean;
 var Sc: TRegexMatcher; Wanted: Int64; Room: Boolean;
 begin
   Sc := C^.M;
@@ -334,16 +334,17 @@ begin
     PopRoots(2);
     Dec(C^.Pins);
     if not Room then Exit(False);
-    Result := Sc.Exec(StrChars(S), S^.Len, Start, RequireStart);
+    Result := Sc.Exec(StrChars(S), S^.Len, Start, RequireStart, BeforeEnd);
   end;
 end;
 
 { C's matcher on S from Start. A match reads S in place, so it cannot collect: when its storage cannot grow without a
   collection (GrowthRefused), ExecMatchAfterCollecting collects and matches again }
-function ExecMatch(C: PCompiled; var Re: TValue; var S: PStr; Start: Integer; RequireStart: Boolean): Boolean; inline;
+function ExecMatch(C: PCompiled; var Re: TValue; var S: PStr; Start: Integer; RequireStart: Boolean;
+  BeforeEnd: Boolean = False): Boolean; inline;
 begin
-  Result := C^.M.Exec(StrChars(S), S^.Len, Start, RequireStart);
-  if C^.M.GrowthRefused then Result := ExecMatchAfterCollecting(C, Re, S, Start, RequireStart);
+  Result := C^.M.Exec(StrChars(S), S^.Len, Start, RequireStart, BeforeEnd);
+  if C^.M.GrowthRefused then Result := ExecMatchAfterCollecting(C, Re, S, Start, RequireStart, BeforeEnd);
 end;
 
 { UpdateLegacyRegExpStaticProperties / InvalidateLegacyRegExpStaticProperties after a successful match }
@@ -1589,8 +1590,8 @@ end;
   lastIndex, the prototype RegExp.prototype), while RegExp.prototype has its original exec, flags, flag getters,
   constructor, @@match and @@split, RegExp its original @@species, and the limit is undefined or a number: no script
   code can see the splitter that 22.2.6.14 makes, nor its tries. That one tries the pattern at each position of the
-  text. The first at which it matches is what a search from there finds, so this searches. Everything else runs the
-  steps as written, in the prelude }
+  text, but not at its end. The first at which it matches is what a search from there finds, so this searches.
+  Everything else runs the steps as written, in the prelude }
 function Str_Split(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, En, G, SLen: Integer;
   PollLeft, Owed, Weight: Integer;
@@ -1633,12 +1634,10 @@ begin
     if (PollLeft <= 0) and not PollMatchLoop(PollLeft, Owed) then begin PopRoots(1); Exit(False); end;
     S := StrOf(Args[0]);
     Sc := C^.M;
-    Ok := ExecMatch(C, Args[1], S, Q, False);
+    Ok := ExecMatch(C, Args[1], S, Q, False, True);
     if Sc.Failed then begin PopRoots(1); Exit(MatchFailed(Sc)); end;
     if not Ok then Break;
     Sc.TryGetGroup(0, Q, En);
-    { 22.2.6.14 tries no match at the text's end }
-    if Q >= SLen then Break;
     RecordLegacy(RegExpProto, Sc, StrOf(Args[0]));
     if En = P then begin Q := NextIndex(S, Q, C^.Unicode); Continue; end;
     if not SubStringValue(S, P, Q - P, V) then begin PopRoots(1); Exit(False); end;

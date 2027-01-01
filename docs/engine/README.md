@@ -304,17 +304,16 @@ search the positions that cannot start a match (under `m`, `^` goes from line to
 character, such as `[^;]*?`, the characters that what follows it cannot start with.
 
 The native loops over a search's matches look at all the limits every 1,024 matches, behind a countdown. These are
-`match` with a global pattern, `replace` and `replaceAll` with a pattern or a string, and `split` with a pattern, which
-searches for each separator where no script code can tell that from the specification's try at every position. A `split`
-pushes all of a pattern's groups for each part, so it looks sooner by one search per 8 groups. The searches
-between two looks of the loop share the matcher's countdown, so together they take at most 65,536 steps without a look.
-Each match, or each part a `split` makes, costs one step of an instruction limit, as each part of a `split` with a
-string does; a `replace` of one match costs its one step. The matcher's own steps cost nothing: a search is one call, as
-an `indexOf` is. So a single long search under `--max-instructions` alone runs to its end, and a deadline or the host's
-abort stops it. The loop that builds a replacement looks sooner the longer its template is. A replacer function is
-script code called for each match, and `matchAll` hands out one match each time script code asks for the next: both stop
-as script code does. A `Symbol` method called directly and a subclass's `exec` run through the prelude's JavaScript,
-which does too.
+`match` with a global pattern, `replace` and `replaceAll` with a pattern or a string, and `split` with a pattern (a
+search where no script code can tell). A `split` pushes all of a pattern's groups for each part, so it looks sooner by
+one search per 8 groups. The searches between two looks of the loop share the matcher's countdown, so together they take
+at most 65,536 steps without a look. Each match, or each part a `split` makes, costs one step of an instruction limit,
+as each part of a `split` with a string does; a `replace` of one match costs its one step. The matcher's own steps cost
+nothing: a search is one call, as an `indexOf` is. So a single long search under `--max-instructions` alone runs to its
+end, and a deadline or the host's abort stops it. The loop that builds a replacement looks sooner the longer its
+template is. A replacer function is script code called for each match, and `matchAll` hands out one match each time
+script code asks for the next: both stop as script code does. A `Symbol` method called directly and a subclass's `exec`
+run through the prelude's JavaScript, which does too.
 
 `repeat`, `padStart` and `padEnd` write a long text in pieces of at most 65,536 code units, and look at the limits
 after each full one, for one step of an instruction limit (`RepeatCodeUnits`). A text of 500 million code units is 1 GB of fresh memory, and on a

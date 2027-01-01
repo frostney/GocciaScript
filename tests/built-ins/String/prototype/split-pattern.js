@@ -69,8 +69,11 @@ test("a separator that is found only far on, or never", () => {
   expect(text.split(/,/)).toEqual([text]);
   expect((text + ",b").split(/,/)).toEqual([text, "b"]);
   expect((text + ",").split(/,/)).toEqual([text, ""]);
-  // a match at the end of the text separates nothing
+  // a match at the end of the text separates nothing, and the pattern is not tried there: this one would reach the
+  // matcher's step limit
   expect(text.split(/$/)).toEqual([text]);
+  const short = "a".repeat(100);
+  expect(short.split(/$(?<=b(a|aa)*)\1/)).toEqual([short]);
 });
 
 test("RegExp's legacy properties hold the last separator, not a match at the end of the text", () => {
