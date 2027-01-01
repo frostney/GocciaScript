@@ -2892,7 +2892,7 @@ static void limits_of_the_whole(void) {
     sprintf(child, "%s for (let n = 0; %s; n++);", BEGAN, i ? "true" : "n < 10000");
     /* the second run that never ends gets about 160 ms, and a machine can pause for longer than that: measure again */
     for (tries = times = 0; times < 2; tries++) {
-      if (tries == 5) fail("at most one nested run began in 1000 ms, five times");
+      if (tries == (i ? 5 : 1)) fail("%lu nested runs began in 1000 ms, at try %d", times, tries);
       config = config_with_files(0, 0);
       WORKS(goccia_config_set_time_limit, config, 1000);
       before = now_ms();
