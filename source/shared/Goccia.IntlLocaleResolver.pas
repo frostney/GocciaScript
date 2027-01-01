@@ -151,7 +151,7 @@ end;
 
 function ListedLocale(const ATag: string): string;
 var
-  Likely: string;
+  Likely, LikelyListed: string;
 begin
   AvailableLocalesCache.Ensure('', @LoadAvailableLocales);
   if not AvailableLocalesCache.Data.TryGetValue(ATag, Result) or
@@ -160,8 +160,9 @@ begin
   // ICU may list the region with several scripts. Its table of likely scripts
   // takes milliseconds to load, so only a tag that needs it asks for it
   if (Result <> ATag) and TryICUMaximizeLocale(ATag, Likely) and
-     AvailableLocalesCache.Data.ContainsKey(Likely) then
-    Result := Likely;
+     AvailableLocalesCache.Data.TryGetValue(Likely, LikelyListed) and
+     (LikelyListed <> '') then
+    Result := LikelyListed;
 end;
 
 function SplitBySeparator(const AValue: string; const ASeparator: Char): Goccia.IntlTypes.TStringArray;
