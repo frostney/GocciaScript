@@ -963,9 +963,10 @@ threadvar
     TCachedDateTimeFormatter;
   { thread-owned: DateTimeFormatterCache's next slot }
   DateTimeFormatterCacheNext: Integer;
-  { thread-owned: the last numbering system ICUHasNumberingSystem was asked for
-    and its answer; cleared with the cache above }
+  { thread-owned: the last numbering system ICUHasNumberingSystem was asked for;
+    cleared with the cache above }
   LastNumberingSystem: string;
+  { thread-owned: the answer for LastNumberingSystem }
   LastNumberingSystemKnown: Boolean;
 
 function ICUSucceeded(const AStatus: TICUErrorCode): Boolean;
