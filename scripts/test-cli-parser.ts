@@ -14248,6 +14248,19 @@ console.log("Nesting limit...");
       throw new Error(`${desc} printed ${JSON.stringify(res.json.output)}`);
   }
 
+  // The key of an arrow function's return type is a type, which the parse reads
+  // without levels of nesting. The arrow probes go past the limit in this one, and
+  // read more than they may there in code whose nesting the parse refuses.
+  {
+    const level = "`${c ? async (a) : x => ";
+    const nest = `${level.repeat(450)}await / 2${"}`".repeat(450)}`;
+    const res = runLoaderJson(
+      `const c = false;\nconst r = async () => ${level}[c ? (a): { [${nest}]: 1 } => 1 : 2]}\`;\nconsole.log(typeof r);\n`,
+      [], { timeout: 60_000 });
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "function\n")
+      throw new Error(`450 async arrow functions in templates in the key of a return type should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+  }
+
   // A regular expression literal compiles its pattern when it is evaluated.
   {
     const { exitCode, json } = runLoaderJson(`/${"(".repeat(deep)}a${")".repeat(deep)}/.test("a");\n`);
@@ -19691,7 +19704,7 @@ const work = (text) => {
         ["lists in the bodies of async arrow functions in templates, with a long list in each key", 12, 7, { ...alone, open: `c ? (a) : ({ [\`\${c ? async (a) : x => f<{ [[${"1,".repeat(300)}1], `, inner: "1", close: "]: 1 }> /x/}`]: 1 })" }],
         ["templates in defaults in a conditional's other branch, before a division", 25, 16, { before: "const h = async () => ", after: ";\n", open: "c ? (a) : (f<(p = `${", inner: "await / 2", close: "}`) => T>())" }],
         // 640 levels go past the limit, and each of them scanned the rest of the nest
-        // again (0.7; 8 without the budget that ends this, and up to 18.3 in the
+        // again (0.1; 8 without the budget that ends this, and up to 18.3 in the
         // 32-bit Windows build, where an exception costs more).
         ["async arrow functions in templates, past the nesting limit", 80, 1.8, { ...alone, open: "`${c ? async (a) : x => ", inner: "await / 2", close: "}`" }],
       ] as [string, number, number, NestedText][])

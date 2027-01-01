@@ -416,6 +416,9 @@ const
   // much, and so much for each code unit.
   OTHER_READINGS_BASE = 131072;
   OTHER_READINGS_PER_CODE_UNIT = 8;
+  // How many tokens one meeting with the nesting limit in a template counts as:
+  // it raises several exceptions, of which each costs as much as many tokens.
+  LIMIT_READING_COST = 256;
   // How many levels of nesting a look (TGocciaParser.SplitReturnTypeEnd) reads
   // before it settles every ':' it guesses about at the next template.
   LOOK_NESTING_BASE = 8;
@@ -1074,12 +1077,15 @@ type
     FScanWork, FOtherReadings, FOtherReadingStart: Int64;
     FListReadings, FListReadingStart: Int64;
     // How much there was when something first went past the nesting limit, or -1,
-    // and how many tokens the scans stepped over since then in templates, by
-    // their braces. FRefusesNest says that this is all they may read
-    // (MayReadPastLimit) in code whose nesting the parse refuses too, which is
-    // only what its arrow probes read (FInArrowProbe).
+    // and what the scans did since then that it does not count: the tokens they
+    // stepped over in templates, by their braces, and LIMIT_READING_COST for each
+    // template that went past the limit.
     FLimitReadingStart, FLimitReadings: Int64;
-    FRefusesNest, FInArrowProbe: Boolean;
+    // Where the arrow probe that runs began, or -1. FRefusesNest says that it
+    // read all that it may past the limit (MayReadPastLimit), in code whose
+    // nesting the parse refuses too.
+    FProbeStart: Integer;
+    FRefusesNest: Boolean;
     // What the arrow probe's reads of a return type found, for the reads
     // after them (CollectTypeAnnotationTokens). FArrowReturnTypeRead asks the
     // next CollectTypeAnnotationTokens to keep and take them; FTypeRead* is
@@ -1550,6 +1556,7 @@ type
       out ARead: TGocciaSplitRead): Boolean;
     function MayReadOtherwise(const AOffset: Integer): Boolean;
     function MayReadPastLimit(const AOffset: Integer): Boolean;
+    function ProbeHoldsNoType: Boolean;
     function MayReadListAgain(const AOffset: Integer): Boolean;
     function AskSplit(const AState: TScanLexicalState;
       const ASplit: TScanSplit; const ALevel: Integer): Integer;
@@ -2674,6 +2681,7 @@ begin
   FScannedGroupStart := -1;
   FOtherReadingStart := -1;
   FLimitReadingStart := -1;
+  FProbeStart := -1;
   FListReadingStart := -1;
   FAllowInExpression := True;
   FConditionalConsequentDepth := 0;
@@ -2724,6 +2732,7 @@ begin
   FScannedGroupStart := -1;
   FOtherReadingStart := -1;
   FLimitReadingStart := -1;
+  FProbeStart := -1;
   FListReadingStart := -1;
   FAllowInExpression := True;
   FConditionalConsequentDepth := 0;
@@ -18506,7 +18515,7 @@ begin
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
-  FInArrowProbe := True;
+  FProbeStart := FCurrent;
   Result := False;
   LexError := False;
   HasReturnType := False;
@@ -18652,7 +18661,7 @@ begin
       end;
     end;
   finally
-    FInArrowProbe := False;
+    FProbeStart := -1;
     RewindTo(SavedCurrent);
     // Keep the probe's look-ahead tokens cached unless one of them is
     // goal-sensitive (a '/' or template-tail scanned under the probe's Div
@@ -20216,12 +20225,17 @@ var
         on E: TGocciaSyntaxError do
         begin
           // Past the nesting limit the scan goes on after this template, and
-          // reads the rest of the nest again, at each level of it. Erased code
-          // may go deeper than the parse, which has no levels in it.
-          if (E.Suggestion = SSuggestNestingLimitExceeded) and
-             FInArrowProbe and not ScanState.IsErased and
-             not MayReadPastLimit(StartOffset) then
-            FRefusesNest := True;
+          // reads the rest of the nest again, at each level of it. What may be a
+          // type is read on all the same: the parse has no levels in one.
+          if E.Suggestion = SSuggestNestingLimitExceeded then
+          begin
+            Inc(FLimitReadings, LIMIT_READING_COST);
+            if (FProbeStart >= 0) and not MayReadPastLimit(StartOffset) then
+            begin
+              FRefusesNest := ProbeHoldsNoType;
+              FProbeStart := -1;
+            end;
+          end;
           if FRefusesNest or EndsOutermostList(E) then
             raise;
           Result := False;
@@ -33214,6 +33228,32 @@ function TGocciaParser.MayReadPastLimit(const AOffset: Integer): Boolean;
 begin
   Result := FLimitReadings + FScanWork - FLimitReadingStart <=
     OTHER_READINGS_BASE + Int64(AOffset) * OTHER_READINGS_PER_CODE_UNIT;
+end;
+
+// Whether all that the arrow probe has read, up to the cursor, is made of tokens
+// that neither start nor hold a type, and that every reader lexes alike. A scan
+// can take a type for code while it guesses, but not where this holds: the type
+// in `c ? async (a) : x => 1` ends before all that follows.
+function TGocciaParser.ProbeHoldsNoType: Boolean;
+const
+  PLAIN_TOKENS = [gttNumber, gttString, gttTemplate, gttTemplateHead,
+    gttTemplateMiddle, gttTemplateTail, gttIdentifier, gttQuestion, gttLeftParen,
+    gttRightParen, gttLeftBracket, gttRightBracket, gttComma, gttDot, gttArrow];
+var
+  I: Integer;
+begin
+  for I := FProbeStart to Min(FCurrent, FTokens.Count - 1) do
+    if FTokens[I].TokenType = gttColon then
+    begin
+      if (I + 2 >= FTokens.Count) or
+         (FTokens[I + 1].TokenType <> gttIdentifier) or
+         (FTokens[I + 2].TokenType <> gttArrow) then
+        Exit(False);
+    end
+    else if not (FTokens[I].TokenType in PLAIN_TOKENS) or
+       (FTokens[I].Lexeme = KEYWORD_SATISFIES) then
+      Exit(False);
+  Result := True;
 end;
 
 // Whether a type argument list that failed at the source offset AOffset may be
