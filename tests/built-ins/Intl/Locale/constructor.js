@@ -17,6 +17,10 @@ describe.runIf(isIntl && typeof Intl.Locale !== "undefined")("Intl.Locale constr
     expect(locale.language).toBe("en");
   });
 
+  test("the subtags are those of the canonical tag", () => {
+    expect(new Intl.Locale("sgn-DE").language).toBe("gsg");
+  });
+
   test("region property returns the region subtag", () => {
     const locale = new Intl.Locale("en-US");
     expect(locale.region).toBe("US");

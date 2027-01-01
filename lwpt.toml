@@ -2,7 +2,7 @@
 
 [package]
 name = "gocciascript"
-version = "0.24.0"
+version = "0.24.1"
 units = ["source/engine", "source/units", "source/shared", "source/generated", "source/app"]
 
 # lwpt's packages, committed in .lwpt/ (docs/build-system.md).
@@ -214,8 +214,9 @@ postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-F
 # which finish-library.pas compares with goccia.h. A library cannot run itself, so GocciaRunner's recorder writes its
 # prelude snapshot, the sandbox's prelude included. In the source's first line the name is the Windows file's, with an
 # underscore for the hyphen.
-# -Cg: without it Free Pascal links GCC's crtbegin.o for programs into an ARM64 Linux library, and an older GCC's has text
-# relocations. The other systems compile a library this way anyway, or ignore the flag with a warning (Windows).
+# -Cg (position-independent code) makes a difference only on ARM64 Linux, where the library works without it too: the code
+# is then smaller, because it loads the address of a thread variable once per access, not twice. The other systems compile
+# a library this way anyway, or ignore the flag with a warning (Windows).
 [build.goccia]
 source = "source/library/GocciaLibrary.dpr"
 output = "build/library/goccia"

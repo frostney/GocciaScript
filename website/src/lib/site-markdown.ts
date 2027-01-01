@@ -47,7 +47,7 @@ import {
   USES_TITLE,
 } from "@/lib/home";
 import { type Figure, homeFigures } from "@/lib/home-figures";
-import { INSTALL_WAYS } from "@/lib/install-commands";
+import { INSTALL_WAYS, NPM_INSTALL } from "@/lib/install-commands";
 import {
   DOWNLOADS,
   downloads,
@@ -61,6 +61,7 @@ import {
   WASM,
 } from "@/lib/installation";
 import { latestRelease } from "@/lib/latest-release";
+import { fetchNpmVersion } from "@/lib/npm";
 import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
   HOW_MEASURED,
@@ -100,9 +101,11 @@ import {
   RESULTS_READING,
   RESULTS_TITLE,
 } from "@/lib/results-text";
+import { outputLines, type RunOption, type RunSample } from "@/lib/run-sample";
 import {
   ADD,
   ADD_TITLE,
+  type CommandOption,
   commandLine,
   HOSTS_TEXT,
   HOSTS_TITLE,
@@ -111,9 +114,7 @@ import {
   LIMITS_MORE,
   LIMITS_TITLE,
   ONE_CALL,
-  outputLines,
   PROGRAMS,
-  type RunSample,
   SANDBOX_DESCRIPTION,
   SANDBOX_INTRO,
   SANDBOX_TITLE,
@@ -133,6 +134,42 @@ import {
   type Test262DashboardData,
 } from "@/lib/test262-dashboard";
 import { dayAndTime } from "@/lib/utc-date";
+import { packageModules } from "@/lib/vendor-manifest";
+import {
+  AGENT_TEXT,
+  AGENT_TITLE,
+  CROSSING_TEXT,
+  CROSSING_TITLE,
+  DIFFERENCES,
+  DIFFERENCES_TEXT,
+  DIFFERENCES_TITLE,
+  EXTEND_STEPS,
+  EXTEND_TEXT,
+  EXTEND_TITLE,
+  FRAMEWORKS,
+  hostText,
+  type ModuleSizes,
+  moduleSizes,
+  moduleText,
+  NEEDS,
+  NEEDS_MORE,
+  NEEDS_TITLE,
+  npmVersionText,
+  packageCall,
+  SESSION,
+  SESSION_TEXT,
+  SESSION_TITLE,
+  SIZE_TITLE,
+  sizeFigures,
+  sizeText,
+  WASM_DESCRIPTION,
+  FIRST_RUN as WASM_FIRST_RUN,
+  HOSTS as WASM_HOSTS,
+  HOSTS_TEXT as WASM_HOSTS_TEXT,
+  HOSTS_TITLE as WASM_HOSTS_TITLE,
+  WASM_INTRO,
+  WASM_TITLE,
+} from "@/lib/webassembly";
 
 export type MarkdownRoute =
   | { kind: "home" }
@@ -144,7 +181,8 @@ export type MarkdownRoute =
   | { kind: "results" }
   | { kind: "playground" }
   | { kind: "sandbox" }
-  | { kind: "examples" };
+  | { kind: "examples" }
+  | { kind: "webassembly" };
 
 const EMPTY_EXAMPLE: Example = {
   id: "",
@@ -216,6 +254,7 @@ export function resolveMarkdownRoute(
   if (section === "playground") return { kind: "playground" };
   if (section === "sandbox") return { kind: "sandbox" };
   if (section === "examples") return { kind: "examples" };
+  if (section === "webassembly") return { kind: "webassembly" };
   return null;
 }
 
@@ -269,7 +308,11 @@ async function homeMarkdown(): Promise<string> {
 }
 
 /** A code sample, and what it printed. */
-function sampleLines({ code, language, output }: CodeSample): string[] {
+function sampleLines({
+  code,
+  language,
+  output,
+}: Pick<CodeSample, "code" | "language" | "output">): string[] {
   const lines = [fence(code, language === "bash" ? "sh" : language)];
   if (output) {
     lines.push("", fence(output.map(({ text }) => text).join("\n"), "text"));
@@ -437,6 +480,10 @@ export function renderInstallationMarkdown(
     WASM.text,
     "",
     ...samples(WASM.samples(release)),
+    WASM.npm,
+    "",
+    fence(NPM_INSTALL, "sh"),
+    "",
     `## ${SOURCE.title}`,
     "",
     SOURCE.text,
@@ -629,18 +676,24 @@ function playgroundMarkdown(searchParams: URLSearchParams): string {
   ].join("\n");
 }
 
-function sandboxMarkdown(): string {
-  const sample = (one: RunSample) => [
-    ...one.files.flatMap(({ name, language, text }) => [
-      `\`${name}\`:`,
-      "",
-      fence(text.trimEnd(), language),
-      "",
-    ]),
+/** A script with its files, and what each choice for it prints. */
+function runSampleLines<Option extends RunOption>(
+  one: RunSample<Option>,
+  call: (sample: RunSample<Option>, option: Option) => string,
+): string[] {
+  return [
+    ...[...one.files, ...(one.program ? [one.program] : [])].flatMap(
+      ({ name, language, text }) => [
+        `\`${name}\`:`,
+        "",
+        fence(text.trimEnd(), language),
+        "",
+      ],
+    ),
     ...one.options.flatMap((option) => [
       fence(
         [
-          `$ ${commandLine(one, option)}`,
+          call(one, option),
           ...outputLines(option.output).map(({ text }) => text),
         ].join("\n"),
         "text",
@@ -648,6 +701,11 @@ function sandboxMarkdown(): string {
       "",
     ]),
   ];
+}
+
+function sandboxMarkdown(): string {
+  const sample = (one: RunSample<CommandOption>) =>
+    runSampleLines(one, (...run) => `$ ${commandLine(...run)}`);
   return [
     frontmatter("Sandbox - GocciaScript", SANDBOX_DESCRIPTION),
     "",
@@ -735,6 +793,105 @@ function examplesMarkdown(): string {
   ].join("\n");
 }
 
+export function renderWebAssemblyMarkdown(
+  release: ReleaseInfo | null,
+  npmVersion: string | null,
+  sizes: ModuleSizes | null,
+): string {
+  const paragraphs = (texts: readonly string[]) =>
+    texts.flatMap((text) => [text, ""]);
+  return [
+    frontmatter("WebAssembly - GocciaScript", WASM_DESCRIPTION),
+    "",
+    `# ${WASM_TITLE}`,
+    "",
+    WASM_INTRO,
+    "",
+    fence(NPM_INSTALL, "sh"),
+    "",
+    ...(npmVersion ? [npmVersionText(npmVersion), ""] : []),
+    moduleText(release),
+    "",
+    ...runSampleLines(WASM_FIRST_RUN, packageCall),
+    `## ${EXTEND_TITLE}`,
+    "",
+    EXTEND_TEXT,
+    "",
+    ...EXTEND_STEPS.flatMap(({ step, sample }, index) => [
+      `${index + 1}. ${step}`,
+      "",
+      ...sampleLines(sample),
+      "",
+    ]),
+    `### ${CROSSING_TITLE}`,
+    "",
+    ...paragraphs(CROSSING_TEXT),
+    `## ${WASM_HOSTS_TITLE}`,
+    "",
+    WASM_HOSTS_TEXT,
+    "",
+    ...WASM_HOSTS.flatMap((host) => [
+      `### ${host.label}`,
+      "",
+      ...paragraphs(hostText(host, release)),
+      ...sampleLines(host),
+      "",
+    ]),
+    `## ${NEEDS_TITLE}`,
+    "",
+    NEEDS_MORE,
+    "",
+    ...NEEDS.flatMap((need) => [
+      `### ${need.label}: ${optionsOf(need)}`,
+      "",
+      need.text,
+      "",
+      ...runSampleLines(need, packageCall),
+    ]),
+    ...(sizes
+      ? [
+          `## ${SIZE_TITLE}`,
+          "",
+          sizeText(sizes),
+          "",
+          list(
+            sizeFigures(sizes).map(({ value, text }) => `**${value}** ${text}`),
+          ),
+          "",
+        ]
+      : []),
+    `## ${AGENT_TITLE}`,
+    "",
+    ...paragraphs(AGENT_TEXT),
+    ...FRAMEWORKS.flatMap((framework) => [
+      `### ${framework.label}`,
+      "",
+      ...paragraphs(framework.text),
+      ...framework.steps.flatMap((step) => [
+        `${step.title.includes(".") ? `\`${step.title}\`` : step.title}:`,
+        "",
+        ...sampleLines(step),
+        "",
+      ]),
+    ]),
+    `## ${SESSION_TITLE}`,
+    "",
+    SESSION_TEXT,
+    "",
+    ...SESSION.flatMap((turn) => [
+      `**${turn.label}** (${optionsOf(turn)}): ${turn.text}`,
+      "",
+      ...sampleLines(turn),
+      "",
+    ]),
+    `## ${DIFFERENCES_TITLE}`,
+    "",
+    DIFFERENCES_TEXT,
+    "",
+    list(DIFFERENCES.map(({ title, text }) => `**${title}.** ${text}`)),
+  ].join("\n");
+}
+
 export async function createSiteMarkdown(
   segments: readonly string[] | undefined,
   searchParams = new URLSearchParams(),
@@ -772,5 +929,21 @@ export async function createSiteMarkdown(
       return sandboxMarkdown();
     case "examples":
       return examplesMarkdown();
+    case "webassembly": {
+      // Loads on a server only, and this file is tested without one.
+      const { getVendorManifest } = await import(
+        "@/lib/vendor-manifest-server"
+      );
+      const [release, npmVersion] = await Promise.all([
+        latestRelease(),
+        fetchNpmVersion(),
+      ]);
+      const vendored = packageModules(getVendorManifest());
+      return renderWebAssemblyMarkdown(
+        release,
+        npmVersion,
+        vendored && moduleSizes(vendored),
+      );
+    }
   }
 }

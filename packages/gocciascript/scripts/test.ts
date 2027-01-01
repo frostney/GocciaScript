@@ -22,6 +22,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -100,9 +101,45 @@ function checkSteps(project: string, command: string): void {
   deepStrictEqual(lines(printed), lines(expected));
 }
 
+/** The code and the outputs of the website's WebAssembly page. */
+async function pageSamples() {
+  const lib = path.resolve(import.meta.dirname, "../../../website/src/lib");
+  // not a literal, or the type-check here would read the website too
+  const page = await import(path.join(lib, "webassembly.ts"));
+  type Framework = { id: string; steps: { code: string }[] };
+  type Sample = { id: string; code: string; output: { text: string }[] };
+  const sample = ({ code, output }: Sample) => ({
+    code,
+    output: output.map(({ text }) => text).join("\n"),
+  });
+  const named = <T extends { id: string }>(items: T[], id: string) => {
+    const item = items.find((one) => one.id === id);
+    if (!item) throw new Error(`the page has no ${id}`);
+    return item;
+  };
+  return {
+    files: Object.fromEntries(
+      [page.PRICE, ...page.FIRST_RUN_WITHOUT_FUNCTIONS.files].map(
+        ({ name, text }: Record<string, string>) => [name, text],
+      ),
+    ),
+    justBash: named(page.FRAMEWORKS as Framework[], "just-bash").steps.at(-1)
+      ?.code,
+    node: sample(named(page.HOSTS as Sample[], "node")),
+    steps: page.EXTEND_STEPS.map(({ sample: one }: { sample: Sample }) =>
+      sample(one),
+    ),
+    session: page.SESSION.map(sample),
+  };
+}
+
 const groups: Record<string, () => Promise<void> | void> = {
-  node() {
+  async node() {
     const project = install("node");
+    writeFileSync(
+      path.join(project, "page.json"),
+      JSON.stringify(await pageSamples()),
+    );
     const files = readdirSync(project).filter((file) =>
       file.endsWith(".test.mjs"),
     );
@@ -199,13 +236,9 @@ const groups: Record<string, () => Promise<void> | void> = {
   browser() {
     const project = install("browser");
     // On a developer's machine this would remove browsers other projects use.
+    // Without --with-deps, which installs Ubuntu packages (pr.yml).
     if (process.env.CI)
-      run(project, "npx", [
-        "playwright",
-        "install",
-        "--with-deps",
-        ...browsers,
-      ]);
+      run(project, "npx", ["playwright", "install", ...browsers]);
     run(project, "node", ["node_modules/vite/bin/vite.js", "build"]);
     run(project, "node", ["node_modules/next/dist/bin/next", "build"]);
     run(project, "node", ["--test", "browser.test.mjs"], {

@@ -1,7 +1,7 @@
 // Three steps in C#: run a line of JavaScript, give the script a function, and call one of the script's. The first page of
 // gocciascript.dev shows what follows each `step` comment.
 //
-// On Linux, with the package of libgoccia unpacked in $GOCCIA_DIR, an absolute path:
+// With the package of libgoccia unpacked in $GOCCIA_DIR, an absolute path:
 // dotnet run --property:AssemblyName=steps
 
 using System;

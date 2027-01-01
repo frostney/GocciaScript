@@ -546,10 +546,11 @@ begin
     EmitApplicationAudit(gckImportProviderInstall, gcdDeny, ASubject, AReason);
 end;
 
-{ The import map is --import-map when given, which install mode never edits, else the goccia.json found walking up
-  from the working directory (created by --add when there is none). A root config in another format keeps the
-  import map from being edited too. The capability set is the command line's plus the trusted requests of the
-  config governing the import map, as for a run. }
+{ The import map is the one that the import-map option names, which install mode never edits, else the goccia.json
+  found walking up from the working directory (created by --add when there is none). A root config in another format
+  keeps the import map from being edited too. The capability set is the command line's plus the trusted requests of
+  the config governing the import map, as for a run. The root config governs a map that a config names: the config
+  nearest to that map can be another one, or none when a base config outside the project declares it. }
 procedure TGocciaRunnerApp.RunInstallMode;
 var
   Capabilities: TGocciaCapabilities;
@@ -561,7 +562,8 @@ var
   Keys: TStringList;
   I: Integer;
 begin
-  if EngineOptions.ImportMap.Present then
+  { an empty value names no map, as for a run (ConfigureModuleResolver) }
+  if EngineOptions.ImportMap.ValueOr('') <> '' then
   begin
     ImportMapPath := ExpandHostFileName(EngineOptions.ImportMap.Value);
     Editable := False;
@@ -569,12 +571,12 @@ begin
   else
   begin
     ImportMapPath := TGocciaModuleResolver.DiscoverProjectConfig(HostCurrentDirectory);
-    { runs read imports only from goccia.json or --import-map, so a root config in another format holds no import
-      map install mode could maintain }
+    { runs read imports only from goccia.json or a named import map, so a root config in another format holds no
+      import map install mode could maintain }
     if (RootConfigPath <> '') and ((ImportMapPath = '') or
        not SameFileName(ExpandFileName(RootConfigPath), ImportMapPath)) then
       raise TCLIUsageError.CreateFmt('%s is the root config, but imports are read only from goccia.json or ' +
-        '--import-map; put them in a goccia.json, or pass --import-map', [RootConfigPath]);
+        'an import map; put them in a goccia.json, or name a map with --import-map or its "import-map"', [RootConfigPath]);
     if ImportMapPath = '' then
       ImportMapPath := IncludeTrailingPathDelimiter(HostCurrentDirectory) + PROJECT_IMPORT_MAP_NAME;
     Editable := True;
@@ -617,8 +619,16 @@ begin
   Request.CheckRefs := FCheckRefs.Present;
   Request.AcceptMovedTags := FAcceptMovedTags.Present;
 
-  ValidateFileConfig(ImportMapPath);
-  Capabilities := ResolveEngineCapabilities(DiscoverFileConfigPath(ImportMapPath), ImportMapPath);
+  if not Editable and not EngineOptions.ImportMap.FromCommandLine then
+  begin
+    VerifyRootConfig;
+    Capabilities := ResolveEngineCapabilities('');
+  end
+  else
+  begin
+    ValidateFileConfig(ImportMapPath);
+    Capabilities := ResolveEngineCapabilities(DiscoverFileConfigPath(ImportMapPath), ImportMapPath);
+  end;
 
   Transport := TGocciaHTTPProviderTransport.Create;
   try
@@ -721,16 +731,12 @@ end;
   engines (the root and each runScript child, ConfigureSandboxEngine) read only the import map and the command line's
   --modules }
 procedure TGocciaRunnerApp.AddPerFileInputs(const AInputs: TStrings);
-var
-  I: Integer;
 begin
   if FSandboxActive then
   begin
-    if EngineOptions.ImportMap.Present then
-      AInputs.Add(EngineOptions.ImportMap.LongName + '=' + EngineOptions.ImportMap.Value);
+    AddOptionInputs(AInputs, EngineOptions.ImportMap);
     if EngineOptions.ModuleManifests.FromCommandLine then
-      for I := 0 to EngineOptions.ModuleManifests.Values.Count - 1 do
-        AInputs.Add(EngineOptions.ModuleManifests.LongName + '=' + EngineOptions.ModuleManifests.Values[I]);
+      AddOptionInputs(AInputs, EngineOptions.ModuleManifests);
     Exit;
   end;
   AddEngineOptionInputs(AInputs);
@@ -1059,7 +1065,7 @@ begin
     if Entry.Value <> '' then
     begin
       Written := Entry.Value;
-      Result := ConfigInputPath(Entry.Value, Entry.SourcePath);
+      Result := ResolveConfigPath(Entry.Value, Entry.SourcePath);
     end;
   end;
   if Result = '' then
@@ -2072,7 +2078,7 @@ var
   Entries: TConfigEntryArray;
   Entry: TConfigEntry;
   Limits: array[0..1] of TInt64Option;
-  I: Integer;
+  I, J: Integer;
 begin
   if RootConfigPath = '' then
     Exit;
@@ -2081,8 +2087,15 @@ begin
   Limits[1] := SandboxOptions.MaxFsNodes;
   for I := 0 to High(Limits) do
   begin
-    if Limits[I].FromCommandLine or not TryFindConfigEntry(Entries, Limits[I].LongName, Entry) then
+    if Limits[I].FromCommandLine then
       Continue;
+    { TryFindConfigEntry would pass over a null or an object, and the sandbox would run with the default limit. }
+    J := 0;
+    while (J <= High(Entries)) and (Entries[J].Key <> Limits[I].LongName) do
+      Inc(J);
+    if J > High(Entries) then
+      Continue;
+    Entry := Entries[J];
     if Entry.InArray or (Entry.Kind in [cvkObject, cvkUnsupported, cvkEmptyArray]) then
       raise TParseError.CreateFmt('%s: "%s" must be a single value', [Entry.SourcePath, Entry.Key]);
     try
@@ -2122,8 +2135,8 @@ begin
         Break;
       end;
     end;
-  { sandbox mode resolves only the command line's import map, so the root config's provider entries do nothing
-    there }
+  { sandbox mode resolves only a map that --import-map or the root config's import-map names, so the provider entries
+    of the root config's own imports do nothing there }
   for J := 0 to High(Entries) do
     if (Copy(Entries[J].Key, 1, Length(IMPORTS_CONFIG_PREFIX)) = IMPORTS_CONFIG_PREFIX) and
        IsProviderAddress(Entries[J].Value) then

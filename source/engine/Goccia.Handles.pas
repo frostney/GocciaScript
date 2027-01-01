@@ -78,7 +78,7 @@ type
     FStatus: TGocciaValueStatus;
     FValues: IGocciaValues;
     FThrown: TGocciaHandle;
-    FErrorName, FErrorText, FStack, FFileName: UnicodeString;
+    FErrorName, FErrorText, FStack, FFileName, FErrorFeature: UnicodeString;
     FLine, FColumn: Integer;
     FSandboxLimit: Boolean;
     { AOther's failure in place of its own }
@@ -100,6 +100,8 @@ type
     property FileName: UnicodeString read FFileName;
     property Line: Integer read FLine;
     property Column: Integer read FColumn;
+    { as TGocciaRunResult.ErrorFeature }
+    property ErrorFeature: UnicodeString read FErrorFeature;
   end;
 
   { a host's function (NewFunction). This and Args belong to a scope that closes when it returns, as every handle it
@@ -303,6 +305,8 @@ type
     FBlocks: array[0..HANDLE_BLOCKS - 1] of PHandleSlot;
     { the slots made; a slot below it has its block }
     FSlotCount: LongInt;
+    { the slot that Holds found last }
+    FFoundAt: Integer;
     FFree: UInt32;
     { the slots other threads emptied (index + 1), and those of them this thread has taken over to use again, one as
       each is needed: however many there are, taking a handle touches one }
@@ -400,10 +404,19 @@ type
     function PromisesOpen: Boolean;
     { those promises stay pending for good: the run they belong to was dropped }
     procedure DropPromises;
+    { Call for the shared library. AWanted False: the host drops the result, so it gets no handle, and is told inside the
+      call of a promise that is rejected (Holds) }
+    function CallFor(AWanted: Boolean; const AFunction, AThis: TGocciaHandle;
+      const AArgs: array of TGocciaHandle): TGocciaHandle;
     { a clean-up is running: the engine takes no entry }
     property Cleaning: Boolean read FCleaning;
     { the engine's number in every handle and scope it gives: no other engine of the process has or gets it }
     property Number: Int64 read FNumber;
+    { Goccia.Promise THostHolds: whether a handle holds the promise AValue; APlace is the handle's slot }
+    function Holds(AValue: TValue; var APlace: Int32): Boolean;
+    { lets go of a result that the host never got, because a limit or a stop request ended the entry that gave it. A
+      rejection goes with the entry's other work then, unless the host holds the promise by another handle }
+    procedure DropGiven(const AHandle: TGocciaHandle);
     { Release for the shared library, whose callers' threads are not all Free Pascal's: False when AHandle, which is this
       engine's, has no hold left. It raises nothing and touches no thread variable, so that a thread that only lets go
       of values keeps nothing of the library's. AHere: the calling thread is the engine's }
@@ -493,7 +506,7 @@ function HostPromisesOpen: Boolean;
 implementation
 
 uses
-  Math, Goccia.BigIntV, Goccia.JSON, Goccia.ObjModel, Goccia.Promise, Goccia.Thrown, Goccia.Typed,
+  Math, Goccia.BigIntV, Goccia.JSON, Goccia.Modules, Goccia.ObjModel, Goccia.Promise, Goccia.Thrown, Goccia.Typed,
   Goccia.TypedArrays, Goccia.EngineFault, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection, {$ENDIF}Goccia.ThreadState;
 
 const
@@ -546,6 +559,7 @@ begin
   FErrorText := AOther.FErrorText;
   FStack := AOther.FStack;
   FFileName := AOther.FFileName;
+  FErrorFeature := AOther.FErrorFeature;
   FLine := AOther.FLine;
   FColumn := AOther.FColumn;
   FSandboxLimit := AOther.FSandboxLimit;
@@ -708,6 +722,7 @@ begin
   end;
   S^.Value := AValue;
   S^.Count := 1;
+  NoteHandle(AValue);
   if IsPtr(AValue) and not S^.Young and GCIsYoung(PtrOf(AValue)) then
   begin
     FYoung[FYoungCount] := I;
@@ -782,7 +797,7 @@ end;
 
 { the collector's: every handle's value is a root }
 procedure TGocciaValues.Visit;
-var I: Integer; S: PHandleSlot;
+var I, Kept: Integer; S: PHandleSlot;
 begin
   FreeReleased;
   if GCInMinor then
@@ -799,9 +814,17 @@ begin
       if GCVerify then CheckRoot(S^.Value, 'handle', I);
       GCVisitValue(S^.Value);
     end;
-  { what lives on has left the nursery }
-  for I := 0 to FYoungCount - 1 do SlotAt(FYoung[I])^.Young := False;
-  FYoungCount := 0;
+  { what lives on has left the nursery, unless the system had no memory to move it }
+  Kept := 0;
+  for I := 0 to FYoungCount - 1 do
+  begin
+    S := SlotAt(FYoung[I]);
+    S^.Young := IsPtr(S^.Value) and GCIsYoung(PtrOf(S^.Value));
+    if not S^.Young then Continue;
+    FYoung[Kept] := FYoung[I];
+    Inc(Kept);
+  end;
+  FYoungCount := Kept;
 end;
 
 procedure VisitHandles;
@@ -855,6 +878,45 @@ begin
     ReadWriteBarrier;
     Head := InterlockedCompareExchange(FReleased, LongInt(AHandle.FSlot + 1), Was);
   until Head = Was;
+end;
+
+function TGocciaValues.Holds(AValue: TValue; var APlace: Int32): Boolean;
+var I, N: Integer; S: PHandleSlot;
+begin
+  if not HostHadHandle(AValue) then Exit(False);
+  { another thread may let go of a slot at any time: one whose count it lowered no longer holds, whatever is in it }
+  if (APlace >= 0) and (APlace < FSlotCount) then
+  begin
+    S := SlotAt(APlace);
+    if (S^.Value = AValue) and (S^.Count > 0) then Exit(True);
+    { it never had another }
+    if not HostHadHandles(AValue) then Exit(False);
+  end;
+  { promises that reject one after the other often have handles next to each other }
+  I := FFoundAt;
+  for N := 1 to FSlotCount do
+  begin
+    Inc(I);
+    if I >= FSlotCount then I := 0;
+    S := SlotAt(I);
+    if (S^.Value = AValue) and (S^.Count > 0) then
+    begin
+      APlace := I;
+      FFoundAt := I;
+      Exit(True);
+    end;
+  end;
+  Result := False;
+end;
+
+procedure TGocciaValues.DropGiven(const AHandle: TGocciaHandle);
+var V: TValue; Place: Int32;
+begin
+  if not AHandle.IsSet then Exit;
+  V := ValueOf(AHandle);
+  Release(AHandle);
+  Place := -1;
+  if IsPromiseValue(V) and not Holds(V, Place) then ForgetRejection(V);
 end;
 
 procedure TGocciaValues.GrowScoped;
@@ -955,10 +1017,11 @@ end;
 
 procedure TGocciaValues.BeginUse(out AUse: TValuesUse; ARunsScript: Boolean);
 begin
-  if (ValuesNow <> Self) or FCleaning then BeginOther(AUse, ARunsScript) else StartUse(AUse, ARunsScript);
+  if (ValuesNow <> Self) or FCleaning or FState.RunsOffItsStack then BeginOther(AUse, ARunsScript)
+  else StartUse(AUse, ARunsScript);
 end;
 
-{ a use that makes its engine current }
+{ a use that makes its engine current, or runs on another stack than the engine's limits are for }
 procedure TGocciaValues.BeginOther(out AUse: TValuesUse; ARunsScript: Boolean);
 var Use: TEngineUse;
 begin
@@ -1025,9 +1088,11 @@ begin
     raise;
   end;
   if E = nil then Exit;
-  { the use worked, but its entry ended with a limit: the caller never gets the handle }
-  Release(AUse.Given);
+  { its entry ended with a limit: the caller never gets the handle of the result, or of what the script threw }
+  DropGiven(AUse.Given);
   if AUse.Error = nil then raise E;
+  DropGiven(AUse.Error.FThrown);
+  AUse.Error.FThrown := Default(TGocciaHandle);
   AUse.Error.Become(E);
   E.Free;
 end;
@@ -1067,7 +1132,7 @@ begin
 end;
 
 function TGocciaValues.ScriptError: EGocciaValueError;
-var D: TThrownError; Text: UnicodeString;
+var D: TThrownError; LoadFailed: TModuleLoadFailure; Text: UnicodeString;
 begin
   { a spent limit refuses every call: its error is the limit's own, whatever is pending }
   if AbortKind <> 0 then
@@ -1080,7 +1145,16 @@ begin
   Text := ThrownText(RootAt(TempTop - 1));
   if Text = '' then Text := 'uncaught exception';
   D := Default(TThrownError);
-  DescribeThrown(RootAt(TempTop - 1), D);
+  { a module that did not parse, as a run's result describes it }
+  if not DescribeThrown(RootAt(TempTop - 1), D) and DescribeLoadFailure(RootAt(TempTop - 1), LoadFailed) and
+    LoadFailed.Parse then
+  begin
+    D.Name := LoadFailed.Name;
+    D.FileName := LoadFailed.Path;
+    D.Line := LoadFailed.Line;
+    D.Column := LoadFailed.Column;
+    D.Feature := LoadFailed.Feature;
+  end;
   Result := ValueError(gvsThrown, Text);
   Result.FValues := Self;
   Result.FThrown := TakeUnscoped(RootAt(TempTop - 1));
@@ -1088,6 +1162,7 @@ begin
   if D.IsError then Result.FErrorText := D.Text else Result.FErrorText := Text;
   Result.FStack := D.Stack;
   Result.FFileName := D.FileName;
+  Result.FErrorFeature := D.Feature;
   Result.FLine := D.Line;
   Result.FColumn := D.Column;
   PopRoots(1);
@@ -1728,13 +1803,20 @@ begin
 end;
 
 function TGocciaValues.Call(const AFunction, AThis: TGocciaHandle; const AArgs: array of TGocciaHandle): TGocciaHandle;
+begin
+  Result := CallFor(True, AFunction, AThis, AArgs);
+end;
+
+function TGocciaValues.CallFor(AWanted: Boolean; const AFunction, AThis: TGocciaHandle;
+  const AArgs: array of TGocciaHandle): TGocciaHandle;
 var U: TValuesUse; V: TValue; Ok: Boolean;
 begin
+  Result := Default(TGocciaHandle);
   BeginUse(U, True);
   try
     PushArgs(AArgs);
     Ok := CallValue(ValueOf(AFunction), ValueOf(AThis), @TempRoots[U.Base], Length(AArgs), V);
-    Result := Give(U, Ok, V);
+    if AWanted then Result := Give(U, Ok, V) else Need(U, Ok);
   finally
     EndUse(U);
   end;
@@ -2102,7 +2184,8 @@ begin
     for I := 0 to FYoungFunctionCount - 1 do Look(FYoungFunctions[I])
   else
     for I := 0 to FFunctionCount - 1 do Look(I);
-  FYoungFunctionCount := 0;
+  { an object that stayed in the nursery is looked at again }
+  if not GCYoungKept then FYoungFunctionCount := 0;
 end;
 
 procedure SweepHostFunctions;
@@ -2116,9 +2199,9 @@ procedure TGocciaValues.RunCleanUps;
 var Row: Integer; CleanUp: TGocciaCleanUp; Data: Pointer; U: TEngineUse;
 begin
   if FCleaning then Exit;
+  { a clean-up may use another engine. What it is for has happened, so it runs on any stack }
+  FState.BeginUseAnywhere(U);
   FCleaning := True;
-  { a clean-up may use another engine }
-  FState.BeginUse(U);
   try
     while FDueFunction <> 0 do
     begin
@@ -2144,9 +2227,9 @@ begin
     ACleanUp(AData);
     Exit;
   end;
+  FState.BeginUseAnywhere(U);
   Was := FCleaning;
   FCleaning := True;
-  FState.BeginUse(U);
   try
     ACleanUp(AData);
   finally

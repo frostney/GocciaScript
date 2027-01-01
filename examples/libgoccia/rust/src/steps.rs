@@ -1,7 +1,7 @@
 //! Three steps in Rust: run a line of JavaScript, give the script a function, and call one of the script's. The first page
 //! of gocciascript.dev shows what follows each `step` comment.
 //!
-//! On Linux and macOS, with the package of libgoccia unpacked in $GOCCIA_DIR, an absolute path: cargo run --bin steps
+//! With the package of libgoccia unpacked in $GOCCIA_DIR, an absolute path: cargo run --bin steps
 
 mod goccia;
 mod script;

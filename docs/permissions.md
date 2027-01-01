@@ -755,7 +755,7 @@ The guest reaches files only through the virtual filesystem, so `net` is the
 one capability sandbox mode grants. `--allow-net` and `--deny-net` apply as in
 host mode. `--allow-read`, `--allow-import`, and `--allow-ffi` are usage errors
 (exit 2); `--deny-read`, `--deny-import`, and `--deny-ffi` are accepted and
-change nothing. Sandbox mode does not apply the root config's import map, and
+change nothing. Sandbox mode does not apply the root config's `imports`, and
 warns once when it has [provider entries](provider-imports.md#authorization).
 A config that requests `read`, `import`, or `ffi` gets a warning instead:
 
@@ -802,8 +802,8 @@ never reachable from the guest.
   (exit 2). The rule is not only sandbox mode's: it holds for every program
   built on `Goccia.CLI.Application`, for `GocciaScriptLoaderBare` and for the
   `goccia` binary ([Build System](build-system.md#executive-summary)), while
-  the development tools that read `ParamStr` themselves, the test262 runner
-  among them, read their arguments as ADR 0340 describes.
+  the development tools, the test262 runner among them, read their arguments
+  as ADR 0340 describes.
 - A config path is read as written there.
 - The default target is `/<basename>`, for files and directories alike, so
   `--copy src` lands at `/src`. `dir=/x` copies the directory's contents into

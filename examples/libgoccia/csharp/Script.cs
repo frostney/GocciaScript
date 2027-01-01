@@ -1,5 +1,5 @@
-// A script engine for a .NET program, on top of Goccia.cs. Copy both files into your own, and the item in
-// checkout.csproj that puts libgoccia.so beside the program.
+// A script engine for a .NET program, on top of Goccia.cs. Copy both files into your own, and the items
+// in checkout.csproj that put the library beside the program.
 //
 // Who owns what:
 // - Script owns the engine, and Dispose frees it. Use it on the thread that made it only, so not across an await.
@@ -63,16 +63,35 @@ public sealed class Script : IDisposable
 
     private readonly ulong engine;
 
-    public Script()
+    /// <summary>An engine for this thread. Each call into it may take at most this many milliseconds, or any time for
+    /// 0.</summary>
+    public Script(long timeLimit = 0)
     {
         // a library with another number can have other functions, or the same ones with other parameters
         if (goccia_interface_version() != InterfaceVersion)
             throw new InvalidOperationException($"Goccia.cs is for version {InterfaceVersion} of the interface, "
                 + $"not {goccia_interface_version()}");
-        Check(goccia_engine_new(0, out engine, out var error), error);
+        Check(goccia_config_new(out var config, out var error), error);
+        try
+        {
+            Check(goccia_config_set_time_limit(config, timeLimit, out error), error);
+            Check(goccia_engine_new(config, out engine, out error), error);
+        }
+        finally
+        {
+            goccia_config_free(config);
+        }
     }
 
-    public void Dispose() => goccia_engine_free(engine, 0);
+    public ulong Engine => engine;
+
+    public void Dispose()
+    {
+        // tells the listener of promises that the program let go of, which goccia_engine_free doesn't
+        goccia_run_pending(engine, 0, out var error);
+        goccia_error_free(error);
+        goccia_engine_free(engine, 0);
+    }
 
     public Held Run(string name, string source)
     {
@@ -159,18 +178,25 @@ public sealed class Script : IDisposable
         return text;
     }
 
+    /// <summary>The promise's value, or null while it is not settled. It throws what the promise was rejected with.
+    /// </summary>
+    public Held? ResultOf(Held promise)
+    {
+        Check(goccia_promise_result(engine, promise.Value, out var state, out var value, out var error), error);
+        GC.KeepAlive(promise);
+        var result = new Held(value);
+        if (state == PromiseFulfilled) return result;
+        using (result)
+            return state == PromiseRejected ? throw new ScriptException(Thrown, "", Text(result), "", 0) : null;
+    }
+
     /// <summary>Runs what is left to do until the promise is settled, and gives its value. It throws what it was
     /// rejected with.</summary>
     public Held Settled(Held promise)
     {
         while (true)
         {
-            Check(goccia_promise_result(engine, promise.Value, out var state, out var value, out var error), error);
-            GC.KeepAlive(promise);
-            var result = new Held(value);
-            if (state == PromiseFulfilled) return result;
-            using (result)
-                if (state == PromiseRejected) throw new ScriptException(Thrown, "", Text(result), "", 0);
+            if (ResultOf(promise) is { } result) return result;
             if (!RunNext()) throw new ScriptException(Thrown, "", "nothing is left that could settle the promise", "", 0);
         }
     }
@@ -192,7 +218,7 @@ public sealed class Script : IDisposable
 
     /// <summary>Waits for the next timer or promise, and runs its callbacks. It gives false when there is none to wait
     /// for.</summary>
-    private bool RunNext()
+    public bool RunNext()
     {
         Check(goccia_pending_state(engine, out var state, out _, out var error), error);
         if (state != PendingWork) return false;

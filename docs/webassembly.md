@@ -2,6 +2,9 @@
 
 *For contributors building or testing the applications as WebAssembly modules.*
 
+To use the modules or the npm package, start with the
+[WebAssembly page](https://www.gocciascript.dev/webassembly).
+
 ## Executive Summary
 
 - **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1 and use native WebAssembly exceptions (`exnref` / `try_table`); `HostPlatform.inc` names what a WASI host lacks
@@ -315,8 +318,9 @@ whose module does not start; a visitor who ticked Run in browser sees that error
 
 <!-- search: npm install, use from JavaScript, Node.js, Bun or a browser -->
 `packages/gocciascript` is the source of the npm package `gocciascript`
-([ADR 0319](adr/0319-one-npm-package-runs-the-engine-as-webassembly.md)). The package is not published yet. Its
-[README](../packages/gocciascript/README.md) is what npm will show, and describes the interface.
+([ADR 0319](adr/0319-one-npm-package-runs-the-engine-as-webassembly.md)). Its
+[README](../packages/gocciascript/README.md), which npm shows, describes the interface, and the website's
+[WebAssembly page](https://www.gocciascript.dev/webassembly) shows how to use it.
 
 - **The host is shared.** `src/wasi-shim.ts`, `src/fetch-device.ts`, `src/icu-data.ts`, `src/load-module.ts` and
   `src/wasm-capabilities.ts` serve the playground too, whose worker imports them. The website's tests cover them, except
@@ -329,6 +333,8 @@ whose module does not start; a visitor who ticked Run in browser sees that error
   [function](#functions-of-the-host), and blocks until the answer is there. `scripts/lib/fetch-device-perform.mjs` makes the requests, as it does for
   `scripts/run-wasi.js --fetch-device`. **In a browser** the worker loads the data and makes the
   requests itself, and the page calls its functions.
+- **The website** runs that page's scripts with the package's own code: `src/browser-runner.ts` takes the addresses of
+  the module and of the locale data, which `browser.ts` has inside the package and the website serves itself.
 - **`browser.ts`, `node.ts`, `just-bash.ts`, `eve.ts` and `cli.ts`** are the entry points. The last one runs the module
   on `node:wasi` instead, on the real files.
 
@@ -343,8 +349,9 @@ bun scripts/test.ts --package /tmp/gocciascript node
 ```
 
 `scripts/test.ts` also takes `bun`, `eve` (an agent in development and as a deployment) and `browser` (Vite and Next.js
-in Chromium, Firefox and WebKit, after `npx playwright install`). The job `npm-package` of `pr.yml` runs them on the
-modules of the `wasm` job.
+in Chromium, Firefox and WebKit, or the ones `BROWSERS` names, after `npx playwright install`). The job `npm-package` of
+`pr.yml` runs them on the modules of the `wasm` job: WebKit on Windows, where it needs no system packages, the rest on
+Linux.
 
 ### Publishing the npm package
 
@@ -372,6 +379,8 @@ file name, this repository and the environment `npm`.
   `gh workflow run npm-publish.yml -f release=nightly -f version=0.22.0-pre.1`. It gets the tag `next`, or `latest` as
   long as npm has no release of the package. `-f dry-run=true` does everything but publish.
 - **A repeated run** for a version that npm has does nothing and succeeds.
+- **A new version** can take about five minutes to show up on npm after `npm publish` has succeeded.
+- **The version `0.0.0-stage`** in npm's list is a placeholder that the first publish made. It is not a release.
 - **To approve each version by hand,** change `npm publish` to `npm stage publish` in the workflow.
 
 ## Testing
@@ -399,7 +408,7 @@ later `import()` loads a module again after every save, also within one second.
 A walk of a nested value started again from inside it has to end in a `RangeError`. With `--icu-data` it checks that `GocciaRunner`
 formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
-a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
+a compressed one, a 404, redirects, the ceiling and its largest value, timeouts, a refused host, a refused middle hop, an unnamed private
 address, a name only `private` allows, and `.invalid` and `localhost` names), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
 ICU, or restores it from its cache, builds the modules with `--mode release` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also

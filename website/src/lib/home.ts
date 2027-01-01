@@ -2,9 +2,9 @@
 // alternate. The texts have their code and their links in them
 // (inline-text.ts). The steps of the programs and what they print come from
 // files that CI runs (`scripts/lib/program-steps.ts`). The other examples
-// printed what is shown here when they ran on 0.23.0; for an error, the page
-// has its first line, and the runner may add a suggestion and the place in the
-// code.
+// printed what is shown here when they ran on 0.23.0, but the error for `==`
+// has the words it got in 0.25.0; for an error, the page has its first line,
+// and the runner may add a suggestion and the place in the code.
 
 import programSteps from "@/generated/program-steps.json";
 import type { ProgramSteps } from "../../scripts/lib/program-steps";
@@ -40,6 +40,7 @@ export const INSTALLS =
 const { output, programs } = programSteps as ProgramSteps;
 const SHARED_LIBRARY =
   "[shared library](/docs/installation#the-shared-library)";
+const TUTORIAL = "/docs/libgoccia-tutorial";
 const inRepository = (file: string) => `${GITHUB_REPO_URL}/blob/main/${file}`;
 
 /** What a program is that uses the library through a wrapper of two files. */
@@ -52,7 +53,7 @@ const withWrapper = (
     (file) =>
       `[\`${file}\`](${inRepository(`examples/libgoccia/${folder}/${file}`)})`,
   );
-  return `These three steps come from one ${program}. It uses ${wrapper} and ${declarations}, a small wrapper around the ${SHARED_LIBRARY} that you can copy.`;
+  return `These three steps come from one ${program}. It uses ${wrapper} and ${declarations}, a small wrapper around the ${SHARED_LIBRARY} that you can copy. The [tutorial](${TUTORIAL}#the-same-in-rust-c-and-nim) shows how to build a program with one.`;
 };
 
 /** The languages the example is in, each with a program of its own that does the
@@ -63,7 +64,7 @@ const LANGUAGES = [
     id: "c",
     label: "C",
     text: (program: string) =>
-      `These three steps come from one ${program}, which uses the ${SHARED_LIBRARY}. \`STR\` and \`check\` are two short helpers in the same file.`,
+      `These three steps come from one ${program}, which uses the ${SHARED_LIBRARY}. \`STR\` and \`check\` are two short helpers in the same file. The [tutorial](${TUTORIAL}) shows how to build a program like it.`,
   },
   {
     id: "csharp",
@@ -75,7 +76,7 @@ const LANGUAGES = [
     id: "javascript",
     label: "JavaScript",
     text: (program: string) =>
-      `These three steps come from one ${program}. It uses the npm package [\`gocciascript\`](https://www.npmjs.com/package/gocciascript), which runs in Node, Bun and the browser. Each \`run\` starts afresh and can't hand a function back to your program, so the last step runs the script's function together with its argument.`,
+      `These three steps come from one ${program}. It uses the npm package [\`gocciascript\`](https://www.npmjs.com/package/gocciascript), which runs in Node, Bun and the browser. Each \`run\` starts afresh and can't hand a function back to your program, so the last step runs the script's function together with its argument. The [WebAssembly page](/webassembly) explains the rest.`,
   },
   {
     id: "nim",
@@ -128,7 +129,7 @@ export const samplesOf = ({ id, title }: ExampleStep): CodeSample[] =>
  *  two lines, with the script's name and the times; the text names the times. */
 export const OTHER_WAYS_TITLE = "Other ways to run it";
 export const OTHER_WAYS_TEXT =
-  "You can also run the engine from the command line or as WebAssembly. Both print how long the run took as well, which isn't shown here.";
+  "You can also run the engine from the command line or [as WebAssembly](/webassembly). Both print how long the run took as well, which isn't shown here.";
 export const HOSTS: readonly CodeSample[] = [
   {
     id: "cli",
@@ -233,7 +234,7 @@ console.log(discount("20", "TEN"));`,
         label: "By default",
         options: "",
         output: {
-          text: "SyntaxError: '==' (loose equality) is not supported in GocciaScript",
+          text: "SyntaxError: '==' (loose equality) is not supported by default in GocciaScript",
           tone: "failed",
         },
       },

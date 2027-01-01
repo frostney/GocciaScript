@@ -2,7 +2,6 @@
 
 import { Divider } from "@astryxdesign/core/Divider";
 import { Grid } from "@astryxdesign/core/Grid";
-import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
 import { VStack } from "@astryxdesign/core/VStack";
 import { useRouter } from "next/navigation";
@@ -14,6 +13,7 @@ import {
   PanelFrame,
   PanelOutput,
 } from "@/components/code-panel";
+import { ExampleStep } from "@/components/example-step";
 import { Prose, SectionHeading } from "@/components/page-section";
 import { useVisitorOs } from "@/components/visitor-system";
 import {
@@ -23,7 +23,6 @@ import {
   type Control,
   choiceCommand,
   EXAMPLE,
-  type ExampleStep,
   HOSTS,
   MOVED_SECTIONS,
   samplesOf,
@@ -47,17 +46,17 @@ export function HostTabs() {
   );
 }
 
-/** One step of the example: what happens in it, its code in the chosen
- *  language, and what that printed. */
-function Step({ step, language }: { step: ExampleStep; language: string }) {
+/** One step of the example in the chosen language. */
+function Step({ index, language }: { index: number; language: string }) {
+  const step = EXAMPLE.steps[index];
   const samples = samplesOf(step);
   return (
-    <VStack gap={3}>
-      <Heading level={3}>
-        {EXAMPLE.steps.indexOf(step) + 1}. {step.title}
-      </Heading>
-      <CodePanel sample={byId(samples, language)} others={samples} />
-    </VStack>
+    <ExampleStep
+      number={index + 1}
+      step={step.title}
+      sample={byId(samples, language)}
+      others={samples}
+    />
   );
 }
 
@@ -65,7 +64,6 @@ function Step({ step, language }: { step: ExampleStep; language: string }) {
  *  chooses. `children` come after the last step. */
 export function ProgramExample({ children }: { children: ReactNode }) {
   const [id, setId] = useState<string>(EXAMPLE.languages[0].id);
-  const [first, second, third] = EXAMPLE.steps;
   return (
     <VStack gap={8}>
       <VStack gap={5}>
@@ -87,11 +85,11 @@ export function ProgramExample({ children }: { children: ReactNode }) {
       </VStack>
       <Grid columns={{ minWidth: 340, max: 2 }} columnGap={10} rowGap={8}>
         <VStack gap={8}>
-          <Step step={first} language={id} />
-          <Step step={second} language={id} />
+          <Step index={0} language={id} />
+          <Step index={1} language={id} />
         </VStack>
         <VStack gap={8}>
-          <Step step={third} language={id} />
+          <Step index={2} language={id} />
           <VStack gap={3}>{children}</VStack>
         </VStack>
       </Grid>

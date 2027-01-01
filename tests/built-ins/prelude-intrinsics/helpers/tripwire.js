@@ -49,7 +49,7 @@ export const DEFERRED_SETUP = [
 // the realm's globals that are not intrinsics: the test framework's
 const FRAMEWORK = [
   "describe", "test", "it", "expect", "beforeEach", "afterEach", "beforeAll", "afterAll", "vi", "jest", "mock",
-  "fn", "spyOn", "onTestFinished", "bench", "suite",
+  "fn", "spyOn", "onTestFinished", "onTestFailed", "bench", "suite",
 ];
 
 const keyName = (k) => (typeof k === "symbol" ? `[${apply(symDescription, k, [])}]` : k);

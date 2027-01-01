@@ -7,7 +7,7 @@
 
 import { readFileSync, realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
+import { BUNDLER, RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, runLoaderText, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
@@ -942,7 +942,7 @@ console.log("A skipped statement is read as the parser reads it...");
       "Expected expression", 2, 10],
     ["a var statement that runs on into the next line without ASI",
       'console.log("before");\nconst o = { n: 8 };\nvar a = o.n! / 2\nconsole.log("after");\n', [],
-      'Expected ";" after variable declaration', 4, 1],
+      'Expected ";" after variable declaration (automatic semicolon insertion is off by default)', 4, 1],
     ["a skipped function whose parameter list does not close",
       'function f(a = () => { if (a) {} /)/.test("x"); ) {}\n', [], "Expected expression", 1, 49],
     ["a name declared twice in a skipped function", "function f() { let a; let a; }\n", [],
@@ -1106,7 +1106,6 @@ console.log("A skipped statement is read as the parser reads it...");
     const errors = [
       ["super.x outside a method", "() => super.x"],
       ["a cover initialized name", "[{ y = 1 }]"],
-      ["new import()", 'new import("x")'],
       ["a second constructor", "class { constructor() {} constructor() {} }"],
       ["arguments in a class field", "class { x = arguments; }"],
       ["a reserved word as a name", "() => { yield; }"],
@@ -1324,14 +1323,14 @@ console.log("A skipped statement is read as the parser reads it...");
   for (const source of ["with ({}) ]\n", "with ({}) { return; }\n", "with ({}) { let a = ; }\n",
     "with ({}) { await 1; }\n", "with ({}) { import.meta; }\n"]) {
     const { exitCode, json } = runLoaderJson(source, []);
-    if (exitCode !== 1 || json.error?.message !== "'with' statements require --compat-non-strict-mode" ||
+    if (exitCode !== 1 || json.error?.message !== "'with' statements are not supported by default in GocciaScript" ||
         json.error?.line !== 1 || json.error?.column !== 1)
       throw new Error(`${JSON.stringify(source)} without flags should be refused for its with statement at 1:1, got exit=${exitCode} json=${JSON.stringify(json.error)}`);
   }
   // The refusal names the source's first `with`, when a later one's body
   // does not parse.
   for (const [source, message] of [
-    ["with ({}) {}\nwith ({}) { ) }\n", "'with' statements require --compat-non-strict-mode"],
+    ["with ({}) {}\nwith ({}) { ) }\n", "'with' statements are not supported by default in GocciaScript"],
     ["with ({}) {}\nexport const z = 1;\nwith ({}) { ) }\n", "'with' statements are not allowed in strict mode"],
   ] as const) {
     const { exitCode, json } = runLoaderJson(source, []);
@@ -1763,7 +1762,7 @@ console.log("[no LineTerminator here] restrictions...");
     "static followed by line break and decorator without ASI",
     [],
     {
-      messageIncludes: "Expected method or property name",
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 4,
       column: 1,
     },
@@ -1773,8 +1772,7 @@ console.log("[no LineTerminator here] restrictions...");
     "accessor followed by line break and field without ASI",
     [],
     {
-      messageIncludes:
-        'Expected "(" for method, "=" for property assignment, or ";" for property declaration',
+      messageIncludes: 'Expected "(" for method, "=" for property assignment, or ";" for property declaration (automatic semicolon insertion is off by default)',
       line: 3,
       column: 1,
     },
@@ -1804,7 +1802,7 @@ console.log("[no LineTerminator here] restrictions...");
     "public static followed by line break and decorator without ASI",
     [],
     {
-      messageIncludes: "Expected method or property name",
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 4,
       column: 1,
     },
@@ -2009,13 +2007,13 @@ console.log("Unsupported/default-disabled syntax errors by default...");
     {
       desc: "with statement",
       source: 'with ({ value: 1 }) { console.log(value); }\nconsole.log("after");\n',
-      message: "'with' statements require --compat-non-strict-mode",
+      message: "'with' statements are not supported by default in GocciaScript",
       expectedWarningOutput: "after\n",
     },
     {
       desc: "label statement",
       source: 'label: console.log("skip");\nconsole.log("after");\n',
-      message: "Labeled statements are not supported",
+      message: "Labeled statements are not supported by default",
       expectedWarningOutput: "skip\nafter\n",
     },
   ];
@@ -2038,6 +2036,175 @@ console.log("Unsupported/default-disabled syntax errors by default...");
       throw new Error(
         `${desc}: expected warning recovery output ${JSON.stringify(expectedWarningOutput)}, got ${JSON.stringify(warningRes.json.output)}`,
       );
+  }
+
+  // An error for what is off by default names the switch that lets the source through: as the `feature` of the JSON
+  // error, which is null for any other error, and with its flag in the suggestion a person reads (#1270, #1566).
+  const asiOff = "(automatic semicolon insertion is off by default)";
+  const strictSwitch = "Strict mode is on by default; --compat-non-strict-mode turns it off";
+  const lineNeedsSemicolon = `Expected ";" before this line ${asiOff}`;
+  const useRest = "Use rest parameters (...args), or enable --compat-arguments-object";
+  const noArguments = "arguments is not defined";
+  const inMethod = (body: string) => `const o = { m() { ${body} } };\no.m(1, 2);\n`;
+  const named: ReadonlyArray<readonly [source: string, feature: string | null, message: string, suggestion: string, flags?: string[]]> = [
+    ["for (var i = 0; i < 1; i++) {}\n", "compat-var", "'var' declarations", "Use 'let' or 'const', or enable --compat-var"],
+    ["for (var i = 0; i < 1; i++) {}\n", "compat-traditional-for-loop", "Traditional 'for(;;)' loops",
+      "or enable --compat-traditional-for-loop", ["--compat-var"]],
+    ["for (var i = 0; i < 1; i++) {}\n", "compat-var", "'var' declarations", "or enable --compat-var",
+      ["--compat-traditional-for-loop"]],
+    ["for (var k in {}) {}\n", "compat-var", "'var' declarations", "or enable --compat-var"],
+    ["for (const k in {}) {}\n", "compat-for-in-loop", "'for...in' loops", "or enable --compat-for-in-loop"],
+    ["for (var x of []) {}\n", "compat-var", "'var' declarations", "or enable --compat-var"],
+    ["const f = async () => { for await (var x of []) {} };\n", "compat-var", "'var' declarations", "or enable --compat-var"],
+    ["export var x = 1;\n", "compat-var", "'var' declarations", "or enable --compat-var"],
+    ["function* g() {}\n", "compat-function", "'function*' declarations", "const { name } = { *name(...) {} }, or enable --compat-function"],
+    ["export function* g() {}\n", "compat-function", "'function*' declarations", "or enable --compat-function"],
+    ["export default function () {}\n", "compat-function", "'function' expressions", "or enable --compat-function"],
+    ["export default function* () {}\n", "compat-function", "'function*' expressions", "or enable --compat-function"],
+    ["const g = function* () {};\n", "compat-function", "'function*' expressions", "({ *m(...) {} }).m, or enable --compat-function"],
+    ["const f = function () {};\n", "compat-function", "'function' expressions", "or enable --compat-function"],
+    ["async function* g() {}\n", "compat-function", "'async function*'", "({ async *m(...) {} }).m, or enable --compat-function"],
+    ["const f = async function () {};\n", "compat-function", "'async function'", "or enable --compat-function"],
+    ["while (false) {}\n", "compat-while-loops", "'while' loops", "or enable --compat-while-loops"],
+    ["do {} while (false);\n", "compat-while-loops", "'do...while' loops", "or enable --compat-while-loops"],
+    ["1 == 1;\n", "compat-loose-equality", "'==' (loose equality)", "Use '===' (strict equality), or enable --compat-loose-equality"],
+    ["1 != 1;\n", "compat-loose-equality", "'!=' (loose inequality)", "Use '!==' (strict inequality), or enable --compat-loose-equality"],
+    ["a: for (const x of []) {}\n", "compat-label", "Labeled statements", "or enable --compat-label"],
+    ["with ({}) {}\n", "compat-non-strict-mode", "'with' statements", "or enable --compat-non-strict-mode"],
+    // Automatic semicolon insertion ends a statement at a line break only.
+    ["const a = 1\nconst b = 2;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "End the statement with ';', or enable --compat-asi"],
+    ["class A {\n  x\n  y = 1;\n}\n", "compat-asi", `Expected "(" for method, "=" for property assignment, or ";" for property declaration ${asiOff}`, "or enable --compat-asi"],
+    ["class A {\n  x = 1\n  y = 1;\n}\n", "compat-asi", `Expected ";" after property ${asiOff}`, "or enable --compat-asi"],
+    ["const f = (a) => {\n  if (a) return\n  const b = 1;\n};\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["const f = () => {\n  throw 1\n  f();\n};\n", "compat-asi", asiOff, "or enable --compat-asi"],
+    ["do {} while (false)\n1;\n", "compat-asi", asiOff, "or enable --compat-asi", ["--compat-while-loops"]],
+    // After a type, on the lines that TypeScript reads as the next statement or member.
+    ["let v: number\nv = 1;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["const v = 1 as number\nv;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["let v = 1;\nv = 2 as number\nv;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["type A = number\nconst v = 1;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["type A = number\n/a/.test('a');\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["declare const c: number\n1;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["class A {\n  x: number\n  y = 1;\n}\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["class A {\n  m(): void\n  m() {}\n}\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["class A {\n  x: number\n  [k] = 1;\n}\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["class A {\n  x: number\n  static {}\n}\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["let i = 0;\nlet v: number\n++i;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["let v: number\n{ 1; }\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["{ let v: number\n}\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    // In a statement's own clauses, after a comment, and in a template and a JSX container.
+    ["const f = (a) => {\n  switch (a) {\n    case 1: return\n    case 2: return 2;\n  }\n};\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["const a = 1 /* one\n */ const b = 2;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
+    ["const a = 1\n/* für /* km/h */ const b = 2;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
+    ["const a = 1\n\u00a0/* 日本 */const b = 2;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
+    ["const a = 1 /* für */ const b = 2;\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement"],
+    ["`${(() => {\n  const a = 1\n  return a;\n})()}`;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
+    // What only strict code refuses, unless the code is strict in any case.
+    ["010;\n", "compat-non-strict-mode", `Legacy octal integer literals are not allowed in strict mode`, "(1_000). Strict mode is on by default; --compat-non-strict-mode turns it off"],
+    ["let a = 1;\ndelete a;\n", "compat-non-strict-mode", `Delete of an unqualified identifier in strict mode`, "--compat-non-strict-mode"],
+    ["if (1) function f() {}\n", "compat-non-strict-mode", "Function declarations cannot be used as unbraced if-statement bodies in strict mode",
+      "Suggestion: Strict mode is on by default; --compat-non-strict-mode turns it off", ["--compat-function"]],
+    ["let = 5;\n", "compat-non-strict-mode", "Expected variable name", strictSwitch],
+    ["function f(a, a) {}\n", "compat-non-strict-mode", "Duplicate parameter name not allowed", strictSwitch, ["--compat-function"]],
+    ["lbl: function f() {}\n", "compat-non-strict-mode", "Invalid labeled declaration", strictSwitch, ["--compat-function", "--compat-label"]],
+    ["for (var i = 0 in {}) {}\n", "compat-non-strict-mode", 'Expected "of" or "in"', strictSwitch, ["--compat-var"]],
+    // Both switches are needed, and each is named in turn: a `with` is reported once the whole source is read, and an
+    // old octal number at the token after it.
+    ["with ({}) {}\nconst a = 1\na;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi"],
+    ["with ({}) {}\nconst a = 1\na;\n", "compat-non-strict-mode", "'with' statements", "or enable --compat-non-strict-mode", ["--compat-asi"]],
+    ["const a = 0755\na;\n", "compat-non-strict-mode", "Legacy octal integer literals are not allowed in strict mode", strictSwitch],
+    ["const a = 0755\na;\n", "compat-asi", `Expected ";" after variable declaration ${asiOff}`, "or enable --compat-asi", ["--compat-non-strict-mode"]],
+    ["interface\nD\n1;\n", "compat-asi", lineNeedsSemicolon, "or enable --compat-asi"],
+    ["interface\nD\n1;\n", "compat-non-strict-mode", "Strict mode code must not use reserved word 'interface'", strictSwitch, ["--compat-asi"]],
+    ["with ({}) {}\nconst a = 1\nexport const b = 1;\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement"],
+    // The rest of the source decides: it is a module, or refused in non-strict code as well.
+    ["let = ;\n", null, "Expected variable name", ""],
+    ["export const q = 010;\nvar z = 1;\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
+    ["010;\nvar z = 1;\nexport const q = 1;\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
+    ["const f = () => { 'use strict'; return 010; };\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
+    ["010;\nexport const a = 1;\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
+    ["class A { m() { return 010; } }\n", null, "Legacy octal integer literals are not allowed in strict mode", "Valid formats"],
+    // The line break ends no statement here, or the next line is refused with the switch on as well.
+    ["const f = (a: number\n b) => a;\n", null, 'Unexpected "b" after the type "number"', ""],
+    ["let v: Map<string\n number>;\n", null, 'Unexpected "number" after the type "string"', ""],
+    ["const a = 1\ncatch {}\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement"],
+    ["declare namespace\n'm' {}\n", null, "Expected namespace name", ""],
+    ["const a = 1\n);\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement"],
+    ["class A {\n  x\n  !: number;\n}\n", null, 'Expected "(" for method', ""],
+    ["const a = 1 const b = 2;\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement"],
+    ["const a = 1 2;\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement"],
+    ["const a = 1 2;\n", null, 'Expected ";" after variable declaration', "Add a ';' at the end of the statement", ["--compat-asi"]],
+    ["class A { x y = 1; }\n", null, 'Expected "(" for method', ""],
+    // Inside a function that is no arrow function the switch defines `arguments`; elsewhere it does not.
+    [inMethod("return arguments.length;"), "compat-arguments-object", noArguments, useRest],
+    [inMethod("return (() => () => arguments[0])()();"), "compat-arguments-object", noArguments, useRest],
+    [inMethod("const { a = arguments } = {}; return a;"), "compat-arguments-object", noArguments, useRest],
+    ["class A { constructor() { arguments; } }\nnew A();\n", "compat-arguments-object", noArguments, useRest],
+    ["const f = function () { return arguments; };\nf();\n", "compat-arguments-object", noArguments, useRest, ["--compat-function"]],
+    ["new Function('return arguments')();\n", "compat-arguments-object", noArguments, useRest, ["--unsafe-function-constructor"]],
+    // Read by compiled code: a global of that name goes away after many calls.
+    ["globalThis.arguments = [1];\n" + inMethod("return arguments.length;") +
+      "for (const i of Array(100000).keys()) o.m();\ndelete globalThis.arguments;\no.m();\n",
+      "compat-arguments-object", noArguments, useRest],
+    ["arguments;\n", null, noArguments, "Check the spelling"],
+    ["const f = () => arguments;\nf();\n", null, noArguments, "Check the spelling"],
+    [inMethod("return missing;"), null, "missing is not defined", "Check the spelling"],
+    [inMethod("return missing(arguments);"), null, "missing is not defined", "Check the spelling"],
+    // No switch lets these through.
+    ["with ({}) {}\nexport const a = 1;\n", null, "'with' statements are not allowed in strict mode", ""],
+    ["class A { m() { with ({}) {} } }\n", null, "Strict mode code must not include a with statement", ""],
+    ["throw new RangeError('x');\n", null, "x", ""],
+  ];
+  for (const [source, feature, message, suggestion, flags = []] of named) {
+    const about = `${JSON.stringify(source)} (${mode(flags)})`;
+    const { exitCode, json } = runLoaderJson(source, flags);
+    const error = json.error;
+    if (exitCode !== 1 || !String(error?.message).startsWith(message) && !(message === asiOff && String(error?.message).endsWith(asiOff)) ||
+        error.feature !== feature || !("feature" in (json.files?.[0]?.error ?? {})) || json.files[0].error.feature !== feature)
+      throw new Error(`${about} should be the error "${message}" with the feature ${feature}, got exit=${exitCode} ${JSON.stringify(json)}`);
+    const { text } = runLoaderText(source, flags);
+    if (!text.toLowerCase().includes(suggestion.toLowerCase()) || (feature === null && text.includes("--compat-")))
+      throw new Error(`${about} should suggest "${suggestion}", got: ${text}`);
+    if (feature !== null) {
+      const on = runLoaderJson(source, [...flags, `--${feature}`]).json.error;
+      if (on?.feature === feature) throw new Error(`${about} names ${feature}, which does not settle it: ${JSON.stringify(on)}`);
+    }
+  }
+
+  // The line before the error is stepped over once, however many comments it has (the bound is a hang's, not a time's).
+  const { exitCode: commented, json: commentedJson } = runLoaderJson(`const a = 1\n${"/* */".repeat(200_000)}const b = 2;\n`, []);
+  if (commented !== 1 || commentedJson.error?.feature !== "compat-asi")
+    throw new Error(`a missing semicolon before many comments should name compat-asi, got exit=${commented} ${JSON.stringify(commentedJson.error)}`);
+
+  // What a script sees of a missing `arguments` is what it was, and a program that defines the name runs.
+  const sees = 'const show = (f) => { try { console.log(f()); } catch (e) { console.log(e.name, e.message, Object.getOwnPropertyNames(e).join()); } };\n';
+  const seen = runLoaderJson(sees +
+    "show({ m() { return typeof arguments; } }.m);\nshow({ m() { return arguments; } }.m);\nshow({ m() { return missing; } }.m);\n" +
+    'globalThis.arguments = "mine";\nshow({ m() { return arguments; } }.m);\nshow({ m() { return typeof arguments; } }.m);\n');
+  const lines = normalizeLineEndings(seen.json.output).split("\n");
+  if (seen.exitCode !== 0 || lines[0] !== "undefined" || lines[1] !== lines[2].replace("missing", "arguments") ||
+      !lines[1].startsWith("ReferenceError arguments is not defined ") || lines[3] !== "mine" || lines[4] !== "string")
+    throw new Error(`a script should see arguments as any name that is not defined, got ${JSON.stringify(seen.json)}`);
+
+  // The error of an imported module names its switch too, and so does an artifact's.
+  const namedTmp = mkdtemp("goccia-off-by-default-");
+  try {
+    writeFileSync(join(namedTmp, "off.mjs"), "export var x = 1;\n");
+    const source = join(namedTmp, "args.js");
+    writeFileSync(source, inMethod("return arguments.length;"));
+    const artifact = join(namedTmp, "args.gbc");
+    await $`${BUNDLER} ${source} --output=${artifact}`.quiet();
+    for (const [args, code, feature] of [
+      [["-"], `import { x } from ${JSON.stringify(join(namedTmp, "off.mjs"))};\nx;\n`, "compat-var"],
+      [["-"], `import(${JSON.stringify(join(namedTmp, "off.mjs"))});\n`, "compat-var"],
+      [[artifact], "", "compat-arguments-object"],
+    ] as const) {
+      const { exitCode, json } = runLoaderJson(code, [`--allow-read=${namedTmp}`, ...args]);
+      if (exitCode !== 1 || json.error?.feature !== feature)
+        throw new Error(`${code || "the artifact"} should fail with the feature ${feature}, got exit=${exitCode} ${JSON.stringify(json.error)}`);
+    }
+  } finally {
+    clean(namedTmp);
   }
 
   const sourceBeforeDeclaration = [
@@ -2113,7 +2280,7 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   // Without ASI the skipped `var` is read as --compat-var reads it, which
   // needs a `;` before the next line (#3585).
   if (nonNullVarNoAsiRes.exitCode !== 1 || nonNullVarNoAsiRes.json.output?.length ||
-      nonNullVarNoAsiRes.json.error?.message !== 'Expected ";" after variable declaration' ||
+      nonNullVarNoAsiRes.json.error?.message !== 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)' ||
       nonNullVarNoAsiRes.json.error?.line !== 4 || nonNullVarNoAsiRes.json.error?.column !== 1)
     throw new Error(
       `warning recovery without ASI after var non-null division should be the --compat-var SyntaxError at 4:1, got exit=${nonNullVarNoAsiRes.exitCode} json=${JSON.stringify(nonNullVarNoAsiRes.json)}`,
@@ -3285,11 +3452,11 @@ console.log("Code inside or beside a type...");
       { desc: "a ';' in an object literal joined to an asserted type by '^'", source: "let a: (x = n as Foo ^ { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 30 },
       { desc: "a ';' in an object literal searched for an asserted type", source: "let a: (x = n as Foo in { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
       { desc: "a ';' in an object literal after an asserted type and instanceof", source: "let a: (x = n as Foo instanceof { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 39 },
-      { desc: "a ';' in an object literal subtracted inside an asserted type's parentheses", source: "let a: (x = n as (Foo - { a: 1; b: n++ })) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
-      { desc: "a ';' in an object literal added inside an asserted tuple", source: "let a: (x = n as [Foo + { a: 1; b: n++ }]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
+      { desc: "an object literal subtracted inside an asserted type's parentheses", source: "let a: (x = n as (Foo - { a: 1; b: n++ })) => void = null;", message: 'Unexpected "-" after the type "Foo"', column: 23 },
+      { desc: "an object literal added inside an asserted tuple", source: "let a: (x = n as [Foo + { a: 1; b: n++ }]) => void = null;", message: 'Unexpected "+" after the type "Foo"', column: 23 },
       { desc: "a ';' in an object literal at the end of a chain of comparisons", source: "let a: (x = n < 1 > { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 27 },
-      { desc: "a ';' in braces after an asserted type's type arguments", source: "let a: (x = n as Foo<Bar> { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 33 },
-      { desc: "a ';' in braces after an asserted type's name", source: "let a: (x = n as Foo { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 28 },
+      { desc: "braces after an asserted type's type arguments", source: "let a: (x = n as Foo<Bar> { a: 1; b: n++ }) => void = null;", message: 'Unexpected "{" in expression', column: 27 },
+      { desc: "braces after an asserted type's name", source: "let a: (x = n as Foo { a: 1; b: n++ }) => void = null;", message: 'Unexpected "{" in expression', column: 22 },
       { desc: "a ';' in an object literal between two shifts", source: "let a: (x = n << { a: 1; b: n++ } >> 2) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 24 },
       { desc: "a ';' in an object literal compared in a class's property", source: "let a: (x = [{ class: n < 1 > { a: 1; b: n++ } }]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 37 },
       { desc: "a ';' in an object literal in a default inside an asserted function type", source: "let a: (x = n as (y = { a: 1; b: n++ }) => void) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 29 },
@@ -3515,14 +3682,14 @@ console.log("Code inside or after a skipped declaration...");
     // --compat-asi the declaration ends at the line break and the code runs,
     // as TypeScript reads it (#2693, #3070).
     const nextLine: { decl: string; message: string }[] = [
-      { decl: "type T = number", message: 'Unexpected "n" after the type "number"' },
-      { decl: "type T<U> = U[]", message: 'Unexpected "n" after a type' },
-      { decl: "declare const c: number", message: 'Unexpected "n" after the type "number"' },
-      { decl: "declare let c = 1", message: 'Expected ";" after variable declaration' },
-      { decl: "declare function h(): void", message: 'Unexpected "n" after the type "void"' },
-      { decl: 'import type { A } from "./m.js"', message: 'Expected ";" after import declaration' },
-      { decl: 'import type A = require("m")', message: 'Expected ";" after import declaration' },
-      { decl: "import type A = N.B", message: 'Expected ";" after import declaration' },
+      { decl: "type T = number", message: 'Expected ";" before this line (automatic semicolon insertion is off by default)' },
+      { decl: "type T<U> = U[]", message: 'Expected ";" before this line (automatic semicolon insertion is off by default)' },
+      { decl: "declare const c: number", message: 'Expected ";" before this line (automatic semicolon insertion is off by default)' },
+      { decl: "declare let c = 1", message: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)' },
+      { decl: "declare function h(): void", message: 'Expected ";" before this line (automatic semicolon insertion is off by default)' },
+      { decl: 'import type { A } from "./m.js"', message: 'Expected ";" after import declaration (automatic semicolon insertion is off by default)' },
+      { decl: 'import type A = require("m")', message: 'Expected ";" after import declaration (automatic semicolon insertion is off by default)' },
+      { decl: "import type A = N.B", message: 'Expected ";" after import declaration (automatic semicolon insertion is off by default)' },
     ];
     for (const { decl, message } of nextLine) {
       const path = join(tmp, "next-line.ts");
@@ -3637,9 +3804,8 @@ console.log("Code inside or after a skipped declaration...");
     }, 6250, { bound: 2.8, timeout: 180_000 });
 
     // A type nested 20,000 levels deep still parses in each place: past the
-    // reader's depth limit the run is left to the token-level check, as
-    // ADR 0344 has it for an annotation, so code after a type that deep is
-    // still erased (ADR 0356's consequences).
+    // reader's depth limit only its brackets and a ';' are checked (ADR 0412),
+    // so code after a type that deep is still erased (ADR 0356's consequences).
     const deep = 20_000;
     const nestedArray = "Array<".repeat(deep) + "number" + ">".repeat(deep);
     const nestedObject = "{ a: ".repeat(deep) + "number" + " }".repeat(deep);
@@ -3658,6 +3824,30 @@ console.log("Code inside or after a skipped declaration...");
       const res = runLoaderJson("", [path], { timeout: 60_000 });
       if (res.exitCode !== 0 || JSON.stringify(res.json.output) !== JSON.stringify(["ok"]))
         throw new Error(`${source.slice(0, 30)}... nested ${deep} levels deep should parse, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+
+    // A scan that settles what a conditional's ':' starts goes back before its
+    // cursor and reads a type there, which splits the '>' off a '>='. It puts
+    // the tokens back (ADR 0417), so each source is refused where the
+    // conditional lacks its first branch, not at a token that is gone. The '>='
+    // before a '>' becomes a '>' and a '=>', as many tokens as before.
+    for (const [desc, source] of [
+      ["a '>=' and a '>' that a return type's read joins to a '=>'", "(a=?():[()<>=>u<abstract new(a="],
+      ["a '>=' before a bracket that may be in a call's type arguments", "(p=?():<<>=[a<b>/"],
+    ]) {
+      const path = join(tmp, "taken.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], { message: "Expected expression", line: 1, column: 4 });
+    }
+    // So does a look at a parameter list that a scan has passed, which reads the
+    // list by its tokens' places.
+    for (const [desc, fileName, column, source] of [
+      ["a '<>=' in a default of a list looked at again", "taken.js", 4, "([[):(a=b<(a=<A<>=[[]]])=>"],
+      ["a '<>=' in a nest of such defaults", "taken.tsx", 5, "(a=():(a=b<(a=b<(a=<>={[((({[(({[(())]}))]})))]})))=>"],
+    ] as const) {
+      const path = join(tmp, fileName);
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], { message: "Expected expression", line: 1, column });
     }
   } finally {
     clean(tmp);
@@ -3789,7 +3979,7 @@ console.log("Malformed type annotations...");
     {
       desc: "a statement in parentheses after an annotation with no semicolon",
       source: "class Foo {}\nlet ran = false;\nlet v: Foo\n(() => { ran = true; })();\nconsole.log(ran);\n",
-      messageIncludes: 'Unexpected "(" after the type "Foo"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 4,
     },
     // An asserted type is held to the same checks, so what follows it is not
@@ -3812,13 +4002,13 @@ console.log("Malformed type annotations...");
     {
       desc: "a statement in parentheses after an asserted type with no semicolon",
       source: "class Foo {}\nlet ran = false;\nconst x = 1 as Foo\n(() => { ran = true; })();\nconsole.log(ran);\n",
-      messageIncludes: 'Unexpected "(" after the type "Foo"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 4,
     },
     {
       desc: "a statement after an asserted type with no semicolon",
       source: 'class Foo {}\nconst v = 1 as Foo\nconsole.log("ran");\nconsole.log(v);\n',
-      messageIncludes: 'Unexpected "console" after the type "Foo"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
@@ -3847,13 +4037,13 @@ console.log("Malformed type annotations...");
     {
       desc: "a statement in parentheses after a void annotation with no semicolon",
       source: "let x = 1;\nlet v: void\n(x = 5);\nconsole.log(x);\n",
-      messageIncludes: 'Unexpected "(" after the type "void"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
       desc: "a statement in parentheses after an asserted void with no semicolon",
       source: "let x = 1;\nconst w = 0 as void\n(x = 5);\nconsole.log(x);\n",
-      messageIncludes: 'Unexpected "(" after the type "void"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
@@ -3889,19 +4079,19 @@ console.log("Malformed type annotations...");
     {
       desc: "a statement after an asserted array type with no semicolon",
       source: "let n = 0;\nconst v = 1 as Foo[]\nn++;\nconsole.log(n);\n",
-      messageIncludes: 'Unexpected "n" after a type',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
       desc: "a statement after an asserted type argument list with no semicolon",
       source: "let n = 0;\nconst v = 1 as Foo<Bar>\nn++;\nconsole.log(n);\n",
-      messageIncludes: 'Unexpected "n" after a type',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
       desc: "an assignment after an array annotation with no semicolon",
       source: "let ran = false;\nlet v: Foo[]\nran = true;\nconsole.log(ran, v);\n",
-      messageIncludes: 'Unexpected "ran" after a type',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
@@ -3920,31 +4110,31 @@ console.log("Malformed type annotations...");
     {
       desc: "an if statement after an asserted type with no semicolon",
       source: "let n = 0;\nconst v = 1 as Foo\nif (true) { n = 2; }\nconsole.log(n);\n",
-      messageIncludes: 'Unexpected "if" after the type "Foo"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
       desc: "a declaration after an asserted type with no semicolon",
       source: "const v = 1 as Foo\nconst w = 2;\nconsole.log(w);\n",
-      messageIncludes: 'Unexpected "const" after the type "Foo"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 2,
     },
     {
       desc: "a return after an asserted type with no semicolon",
       source: "const g = () => {\n  const v = 1 as Foo\n  return 7;\n};\nconsole.log(g());\n",
-      messageIncludes: 'Unexpected "return" after the type "Foo"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
       desc: "a new expression after an annotation with no semicolon",
       source: "class Foo {}\nlet v: Foo\nnew Foo();\nconsole.log(v);\n",
-      messageIncludes: 'Unexpected "new" after the type "Foo"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
       desc: "an overload signature with no semicolon",
       source: "function f(x: number): number\nfunction f(x: any): any { return x; }\nconsole.log(f(1));\n",
-      messageIncludes: 'Unexpected "function" after the type "number"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 2,
       args: ["--compat-function"],
     },
@@ -3976,7 +4166,7 @@ console.log("Malformed type annotations...");
     {
       desc: "a statement in parentheses after a type named asserts with no semicolon",
       source: "let x = 1;\nlet v: asserts\n(x = 5);\nconsole.log(x);\n",
-      messageIncludes: 'Unexpected "(" after the type "asserts"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     {
@@ -4064,7 +4254,7 @@ console.log("Malformed type annotations...");
     {
       desc: "a new expression on the line after typeof abstract with no semicolon",
       source: "class Box {}\nconst abstract = 1;\nlet v: typeof abstract\nnew Box();\nconsole.log(v);\n",
-      messageIncludes: 'Unexpected "new" after the type "abstract"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 4,
       column: 1,
     },
@@ -4167,7 +4357,7 @@ console.log("Malformed type annotations...");
     {
       desc: "a template literal on the line after an annotation with no semicolon",
       source: "let x = 1;\nlet a: Foo\n`${x++}`;\nconsole.log(x);\n",
-      messageIncludes: 'Unexpected template literal after the type "Foo"',
+      messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
     },
     // After an asserted type, `++`, `--`, `~`, `?.` and a `=>` with no
@@ -4190,15 +4380,15 @@ console.log("Malformed type annotations...");
     // A block after a complete type: without ASI the statement before it has
     // no end, and on one line it has none with ASI either (#2688).
     ...[
-      ["let a: Foo\n{ x++; log(); }", 3, 1, '"{" after the type "Foo"', [[]]],
-      ["const w = 0 as Foo\n{ x++; log(); }", 3, 1, '"{" after the type "Foo"', [[]]],
-      ["let a: Foo { x++; log(); }", 2, 12, '"{" after the type "Foo"', [[], ["--compat-asi"]]],
-      ["const w = 0 as Foo { x++; log(); }", 2, 20, '"{" after the type "Foo"', [[], ["--compat-asi"]]],
-      ["class A {\n  x: Foo\n  static { x++; }\n}", 4, 3, '"static" after the type "Foo"', [[]]],
+      ["let a: Foo\n{ x++; log(); }", 3, 1, 'Expected ";" before this line (automatic semicolon insertion is off by default)', [[]]],
+      ["const w = 0 as Foo\n{ x++; log(); }", 3, 1, 'Expected ";" before this line (automatic semicolon insertion is off by default)', [[]]],
+      ["let a: Foo { x++; log(); }", 2, 12, 'Unexpected "{" after the type "Foo"', [[], ["--compat-asi"]]],
+      ["const w = 0 as Foo { x++; log(); }", 2, 20, 'Unexpected "{" after the type "Foo"', [[], ["--compat-asi"]]],
+      ["class A { x: Foo static { x++; } }", 2, 18, 'Unexpected "static" after the type "Foo"', [[], ["--compat-asi"]]],
     ].flatMap(([lines, line, column, message, flagSets]) => (flagSets as string[][]).map((args) => ({
       desc: `${JSON.stringify(lines)} (#2688, ${args.join(" ") || "no flags"})`,
       source: `let x = 1; const log = () => console.log(x);\n${lines}\n`,
-      messageIncludes: `Unexpected ${message}`,
+      messageIncludes: message as string,
       line: line as number,
       column: column as number,
       args,
@@ -4217,6 +4407,34 @@ console.log("Malformed type annotations...");
 
   for (const { desc, source, messageIncludes, line, column, args } of malformed)
     assertSyntaxError(source, desc, [...(args ?? [])], { messageIncludes, line, column });
+
+  // A scan that meets a lexer error in a group hands it to the reading after
+  // it, which starts at the end of the last token (#3763). A number that a name
+  // or a digit follows was added as a token before it was refused, so its error
+  // was lost, and `1in x` ran as `1 in x`. The rows after those are the other
+  // errors of the lexer.
+  const NUMBER = "Identifier starts immediately after a numeric literal";
+  for (const [text, message, column] of [
+    ["1in x", NUMBER, 17], ["1as T", NUMBER, 17], ["1instanceof x", NUMBER, 17], ["3of", NUMBER, 17],
+    ["1nx", NUMBER, 18], ["0x1g", NUMBER, 19], ["0b12", NUMBER, 19], ["0o8", "Invalid octal number", 18],
+    ["1.5x", NUMBER, 19], [".5in x", NUMBER, 18], ["08.x", NUMBER, 19], ["1e3x", NUMBER, 19],
+    ["1_0$", NUMBER, 19], ["1\\u0061", NUMBER, 17],
+    ["07n", "Invalid BigInt literal", 18], ["1_", "Numeric separator must be between digits", 18],
+    ["1e", "Invalid scientific notation", 18],
+    ["/x/zz", "Invalid regular expression flag: z", 21], ["/x/gg", "Duplicate regular expression flag: g", 21],
+    ["`x${1in y}`", NUMBER, 21], ["\\u0031a", "Invalid identifier escape", 22],
+    ["a\\u{110000}", "Invalid unicode code point", 27], ['"x\\u{110000}"', "Invalid unicode code point", 28],
+  ] as const)
+    assertSyntaxError(`f=(a=[b as {[ [${text}] ]:1}])=>a`, `the error of ${text} in a group behind a scan`, [],
+      { messageIncludes: message, line: 1, column });
+  // The look at the token after `using of`, for the '=' of a declaration named
+  // `of`, gives a token that does not scan back whole: `1x` would run as `x`.
+  for (const [text, message, column] of [
+    ["1x", NUMBER, 15], ["1nx", NUMBER, 16], ["0x1g", NUMBER, 17],
+    ["1__0", "Numeric separator must be between digits", 16], ["1e 1", "Invalid scientific notation", 16],
+  ] as const)
+    assertSyntaxError(`for(using of ${text});`, `the error of ${text} after 'using of' in a for head`,
+      ["--compat-traditional-for-loop"], { messageIncludes: message, line: 1, column });
 
   // A line break is found in the characters between two tokens (ADR 0344), so
   // every line terminator, and a comment that holds one, ends a type under ASI
@@ -4558,6 +4776,7 @@ console.log("Class member modifiers, declare fields and a field's definite assig
   // that run are in tests/language/types-as-comments/ and tests/language/asi/.
   const ASI = ["--compat-asi"];
   const MEMBER = 'Expected "(" for method, "=" for property assignment, or ";" for property declaration';
+  const PROPERTY_END = 'Expected "(" for method, "=" for property assignment, or ";" for property declaration (automatic semicolon insertion is off by default)';
   const DECLARE_KIND = '"declare" can only be used on a field without a private name';
   const cases: [string, string, string[], string, number, number][] = [
     // A field's `!` (#2768): TypeScript's TS1263, TS1264 and TS1255.
@@ -4595,7 +4814,7 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["two typed fields with no semicolon between them", "class C { x: number y: string }\n", [],
       'Unexpected "y" after the type "number"', 1, 21],
     ["two typed fields on two lines without ASI", "class C { x: number\ny: string }\n", [],
-      'Unexpected "y" after the type "number"', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     // Under ASI a line break after a field's type ends the field, before a
     // `(` too: the next line is no method of the field's name, and a field's
     // type takes no call (ADR 0344). The `<` forms are with the `.ts` cases
@@ -4605,20 +4824,20 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     // TypeScript reads a conditional type's `extends` only on the line of the
     // type before it, and refuses a conditional type without `?` or `:`.
     ["a method named extends on the line after a typed field without ASI", "class C {\nx: string\nextends(a) { return a; }\n}\n", [],
-      'Unexpected "extends" after the type "string"', 3, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 3, 1],
     // Nor does it continue a type with `as`, `in`, `instanceof`, `satisfies`
     // or `is` on the next line: each starts the next member, which a missing
     // ';' would erase with the type.
     ["a method named as on the line after a typed field without ASI", "class C { x: number\nas() { return 1; } }\n", [],
-      'Unexpected "as" after the type "number"', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     ["a field named in on the line after a typed field without ASI", "class C { x: number\nin = 5 }\n", [],
-      'Unexpected "in" after the type "number"', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     ["a method named instanceof as the last member after a typed field without ASI", "class C { x: number\ninstanceof(a) { return a; } }\n", [],
-      'Unexpected "instanceof" after the type "number"', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     ["a method named satisfies on the line after a typed field without ASI", "class C { x: number\nsatisfies() { return 1; } }\n", [],
-      'Unexpected "satisfies" after the type "number"', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     ["a field named is as the last member after a typed field without ASI", "class C { x: number\nis }\n", [],
-      'Unexpected "is" after the type "number"', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     // In a JavaScript file the class body's `}` does not end a field's type,
     // as test262 requires of a script (staging/sm/syntax/class-error.js);
     // a TypeScript file's cases are below.
@@ -4633,9 +4852,9 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     // `static` or a decorator after a typed field starts the next member,
     // which a missing ';' would erase with the type.
     ["a static block on the line after a typed field without ASI", "const log = [];\nclass C { x: number\nstatic { log.push(1); }\n}\n", [],
-      'Unexpected "static" after the type "number"', 3, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 3, 1],
     ["a static field on the line after a typed field without ASI", "class C { x: number\nstatic y = 1\n}\n", [],
-      'Unexpected "static" after the type "number"', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     ["static after a typed field on its line", "class C { x: number static y = 1 }\n", [],
       'Unexpected "static" after the type "number"', 1, 21],
     ["static after a variable's type", "let x: number static = 1;\n", [],
@@ -4648,9 +4867,9 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     // `T[]` and `T[K]` only on one line; the missing ';' would erase the next
     // member as an indexed access type.
     ["a computed field on the line after a typed field without ASI", "class C { x: string\n[Symbol.iterator] = 1;\n}\n", [],
-      'Unexpected "[" after the type "string"', 2, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 2, 1],
     ["a computed field on the line after an object type without ASI", "const k = \"q\";\nclass C { x: { q: number }\n[k]: number = 3; }\n", [],
-      'Unexpected "[" after a type', 3, 1],
+      'Expected ";" before this line (automatic semicolon insertion is off by default)', 3, 1],
     ["an array type's [] on the line after its element type under ASI", "let x: Array<string\n[]> = [];\n", ASI,
       'Unexpected "[" after the type "string"', 2, 1],
 
@@ -4692,13 +4911,13 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["async before a TypeScript modifier", "class C { async public m() {} }\n", [], 'Expected "(" after a method name', 1, 24],
     ["static twice before a name", "class C { static static x = 1; }\n", [], MEMBER, 1, 25],
     ["static twice around a TypeScript modifier", "class C { static public static x = 1; }\n", [], MEMBER, 1, 32],
-    ["declare on a line of its own without ASI", "class C {\ndeclare\nx: number;\n}\n", [], MEMBER, 3, 1],
-    ["a TypeScript modifier on a line of its own without ASI", "class C {\npublic\nx = 1;\n}\n", [], MEMBER, 3, 1],
-    ["readonly on a line of its own before static without ASI", "class C {\nreadonly\nstatic x = 1;\n}\n", [], MEMBER, 3, 1],
+    ["declare on a line of its own without ASI", "class C {\ndeclare\nx: number;\n}\n", [], PROPERTY_END, 3, 1],
+    ["a TypeScript modifier on a line of its own without ASI", "class C {\npublic\nx = 1;\n}\n", [], PROPERTY_END, 3, 1],
+    ["readonly on a line of its own before static without ASI", "class C {\nreadonly\nstatic x = 1;\n}\n", [], PROPERTY_END, 3, 1],
 
     // A line break before a decorator after `get` (#2728) ends nothing without ASI.
     ["get on a line of its own before a decorated member without ASI",
-      "const dec = (v) => v;\nclass C {\nget\n@dec\nx = 1;\n}\n", [], 'Expected property name after "get"', 4, 1],
+      "const dec = (v) => v;\nclass C {\nget\n@dec\nx = 1;\n}\n", [], 'Expected ";" before this line (automatic semicolon insertion is off by default)', 4, 1],
 
     // `#get` and `#set` are names (#2744): no second name follows them.
     // `#get x() {}` and `#set #x(v) {}` are in the private names section.
@@ -4750,7 +4969,7 @@ console.log("Class member modifiers, declare fields and a field's definite assig
 
     // Each suggestion these refusals give, once, from the runner's text output.
     const suggestions: ReadonlyArray<readonly [string, string, readonly string[], string]> = [
-      ["two typed fields on two lines", "class C { x: number\ny: string }\n", [],
+      ["a name on the line after a parameter's type", "const f = (a: number\nb) => a;\n", [],
         "The type ends here: add a ';' before the member, declaration or statement that follows it"],
       ["definite assignment on a static field", "class C { static x!: number; }\n", [],
         "Remove the '!' \u2014 only an instance field that is neither abstract nor declare can carry it (e.g., x!: number)"],
@@ -5078,6 +5297,8 @@ console.log("A type alias with no '=' or no type...");
     { desc: "type parameters closed three times by a >>>=", source: "type T<U>>>= U;\n", message: noListAssign, line: 1, column: 10 },
     { desc: "a ) that closes nothing in the type parameters", source: "type T<U)> = U;\n", message: 'Unexpected ")" in type syntax', line: 1, column: 9 },
     { desc: "a ] that closes nothing in the type parameters", source: "type T<U]> = U;\n", message: 'Unexpected "]" in type syntax', line: 1, column: 9 },
+    // A scan has stepped over the function's body, and so over its brackets.
+    { desc: "a ) that closes nothing in a template in a key", source: "type T = { [() => { return `${)}` }]: 1 };\n", message: 'Unexpected ")" in type syntax', line: 1, column: 31 },
   ];
   // Without ASI a line break ends nothing, so the alias's name may be on the
   // line after `type`, and a variable named `type` alone on its line names an
@@ -5088,7 +5309,7 @@ console.log("A type alias with no '=' or no type...");
     {
       desc: "type on a line of its own before a statement",
       source: "let type = 1;\ntype\nconsole.log(type);\n",
-      message: noAssign,
+      message: 'Expected ";" before this line (automatic semicolon insertion is off by default)',
       line: 3,
       column: 8,
     },
@@ -5217,9 +5438,9 @@ console.log("A type alias's type parameter list across line breaks...");
       {
         desc: "a '>' left out after a default's type arguments",
         source: `export type M<K = Map<string, number> = Record<string, K>;\nexport ${slip}`,
-        message: 'Unexpected ";" in type syntax',
+        message: 'Unexpected "=" after a type',
         line: 1,
-        column: 58,
+        column: 39,
       },
       {
         desc: "statements without ';' after a list that never closes",
@@ -5231,7 +5452,7 @@ console.log("A type alias's type parameter list across line breaks...");
       { desc: "a call in a default", source: "type T<A = f()> = A;\n", message: 'Unexpected "(" after the type "f"', line: 1, column: 13 },
       { desc: "a '}' that closes nothing", source: "{ type T<U }\n", message: 'Unexpected "}" in type syntax', line: 1, column: 12 },
       // `const` is a modifier only before a name on its line, in TypeScript too.
-      { desc: "a const modifier before a line break", source: "type T<const\nA> = A;\n", message: 'Unexpected "A" after the type "const"', line: 2, column: 1 },
+      { desc: "a const modifier before a line break", source: "type T<const\nA> = A;\n", message: 'Expected a type parameter\'s name here, found "const"', line: 1, column: 8 },
       { desc: "a comparison in parentheses in a default", source: "type F<X = (a > b)> = X;\n", message: 'Unexpected ">" in type syntax', line: 1, column: 15 },
       { desc: "a comparison in brackets in a default", source: "type F<X = [a<b]> = X;\n", message: 'Unexpected "]" in type syntax', line: 1, column: 16 },
       { desc: "a '<<' that opens no head", source: "type F<X extends Array<<T>>> = X;\n", message: '"<<" is not valid type syntax', line: 1, column: 23 },
@@ -5858,10 +6079,10 @@ console.log("declare global with no body...");
       refused("a slash on the line after declare global", `declare global\n/ 2;\n${after}`, flags,
         flags.length > 0
           ? { message: "Unterminated regular expression literal", line: 2, column: 5 }
-          : { message: noBody, line: 2, column: 1 }, tmp);
+          : { message: `${noBody} (automatic semicolon insertion is off by default)`, line: 2, column: 1 }, tmp);
     }
     for (const { desc, source, line, column } of laterLine)
-      refused(desc, source, [], { message: noBody, line, column }, tmp);
+      refused(desc, source, [], { message: `${noBody} (automatic semicolon insertion is off by default)`, line, column }, tmp);
     for (const { desc, source, line, column } of laterLineRefused) {
       refused(desc, source, [], { message: noBody, line, column }, tmp);
       refused(desc, source, ["--compat-asi"], { message: "Expected expression", line, column }, tmp);
@@ -6015,11 +6236,13 @@ console.log("An interface declaration needs its body...");
   // Without ASI the name may be on a line after the keyword, and the
   // declaration it starts needs its body as any other. Under ASI the keyword
   // alone on its line starts no declaration, which the section on `interface`
-  // before a line break covers.
+  // before a line break covers. The first row is a script of three statements
+  // with that switch and non-strict code on, so its error names the switch.
   const nameOnLaterLine = [
-    { desc: "a statement after a name on the keyword's next line", source: `interface\nD\n${after}`, line: 3, column: 1 },
-    { desc: "the same after export", source: `export interface\nD\n${after}`, line: 3, column: 1 },
-    { desc: "the same after declare", source: `declare interface\nD\n${after}`, line: 3, column: 1 },
+    { desc: "a statement after a name on the keyword's next line", source: `interface\nD\n${after}`, line: 3, column: 1,
+      message: 'Expected ";" before this line (automatic semicolon insertion is off by default)' },
+    { desc: "the same after export", source: `export interface\nD\n${after}`, line: 3, column: 1, message: noBody },
+    { desc: "the same after declare", source: `declare interface\nD\n${after}`, line: 3, column: 1, message: noBody },
   ];
 
   // What a list holds between its `<` and its `>` is scanned as before: a list
@@ -6057,7 +6280,7 @@ console.log("An interface declaration needs its body...");
     if (normalizeLineEndings(res.json.output) !== "")
       throw new Error(`an interface before a block (${mode(flags)}): nothing should run, got ${JSON.stringify(res.json.output)}`);
   }
-  for (const { desc, source, line, column } of nameOnLaterLine) refused(desc, source, [], { message: noBody, line, column });
+  for (const { desc, source, message, line, column } of nameOnLaterLine) refused(desc, source, [], { message, line, column });
 
   // Each caller reaches the skip from a file too: the rows above that start
   // with `export` or `declare` run as `case.js` and `case.ts` as well.
@@ -6382,7 +6605,7 @@ console.log("An ambient class, enum, namespace or module needs its body...");
     }
   }
   for (const { desc, source, line, column, output } of stringModuleLaterLine) {
-    refused(desc, source, [], { message: stringModuleEnd, line, column });
+    refused(desc, source, [], { message: `${stringModuleEnd} (automatic semicolon insertion is off by default)`, line, column });
     const res = runLoaderJson(source, ["--compat-asi"]);
     if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== output)
       throw new Error(`${desc} (--compat-asi): should print ${JSON.stringify(output)}, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
@@ -8595,7 +8818,7 @@ console.log("The name of an interface, a type alias, a namespace or a module..."
   // line after `type` is refused as the identifier it is there.
   const laterLine = [
     { desc: "an interface named if with an escape on the next line", source: `interface\n\\u0069f {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
-    { desc: "a type alias named debugger on the next line", source: `type\ndebugger = number;\n${after}`, message: reservedDebugger, line: 2, column: 1 },
+    { desc: "a type alias named debugger on the next line", source: `type\ndebugger = number;\n${after}`, message: 'Expected ";" before this line (automatic semicolon insertion is off by default)', line: 2, column: 1 },
     { desc: "an ambient interface named debugger on the next line", source: `declare interface\ndebugger {}\n${after}`, message: reservedDebugger, line: 2, column: 1 },
     { desc: "a namespace named debugger on the next line", source: `declare namespace\ndebugger {}\n${after}`, message: reservedDebugger, line: 2, column: 1 },
     { desc: "a module named class with an escape on the next line", source: `declare module\n\\u0063lass {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
@@ -9129,7 +9352,7 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "assignment operator after unparenthesized assertion in parameter default is rejected",
       source: 'let v: (x = a as number /= b) => number = () => 1;\n',
-      message: 'Unexpected "/=" after asserted type',
+      message: 'Unexpected "/=" in expression',
       line: 1,
       column: 25,
     },
@@ -9152,9 +9375,9 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized void return-typed arrow after '+' in parameter default is rejected",
       source: 'let v: (x = a + (): void => 1) => number = () => 1;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Expected expression',
       line: 1,
-      column: 26,
+      column: 18,
     },
     {
       desc: "top-level colon after asserted type without '?' in computed key is rejected",
@@ -9187,7 +9410,7 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "assignment operator after unparenthesized satisfies assertion in parameter default is rejected",
       source: 'let v: (x = a satisfies number = b) => number = () => 1;\n',
-      message: 'Unexpected "=" after asserted type',
+      message: 'Unexpected "=" in expression',
       line: 1,
       column: 32,
     },
@@ -9201,14 +9424,14 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized return-typed arrow after binary operator inside as assertion is rejected",
       source: 'const x = 1 as (y = a + (z: number): number => z) => number;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Unexpected ":" in expression',
       line: 1,
-      column: 45,
+      column: 27,
     },
     {
       desc: "assignment after unparenthesized assertion inside as assertion default is rejected",
       source: 'const x = 1 as (y = a as number /= b) => number;\n',
-      message: 'Unexpected "/=" after asserted type',
+      message: 'Unexpected "/=" in expression',
       line: 1,
       column: 33,
     },
@@ -9229,14 +9452,14 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized return-typed arrow after '<' inside satisfies assertion is rejected",
       source: 'const x = 1 satisfies (y = a < (z: number): number => z) => number;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Unexpected ":" in expression',
       line: 1,
-      column: 52,
+      column: 34,
     },
     {
       desc: "assignment after unparenthesized satisfies assertion inside satisfies default is rejected",
       source: 'const x = 1 satisfies (y = a satisfies number = b) => number;\n',
-      message: 'Unexpected "=" after asserted type',
+      message: 'Unexpected "=" in expression',
       line: 1,
       column: 47,
     },
@@ -9257,14 +9480,14 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized return-typed arrow after '+' inside generic arrow type parameter is rejected",
       source: 'const f = <T = (y = a + (z: number): number => z) => number>(x: T) => x;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Unexpected ":" in expression',
       line: 1,
-      column: 45,
+      column: 27,
     },
     {
       desc: "assignment after unparenthesized assertion inside generic arrow type parameter is rejected",
       source: 'const f = <T = (y = a as number /= b) => number>(x: T) => x;\n',
-      message: 'Unexpected "/=" after asserted type',
+      message: 'Unexpected "/=" in expression',
       line: 1,
       column: 33,
     },
@@ -9292,9 +9515,33 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized arrow with function return type after '+' in parameter default is rejected",
       source: 'let v: (x = a + (): () => void => 1) => number = () => 1;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Expected expression',
       line: 1,
-      column: 32,
+      column: 18,
+    },
+    // A '<<' in a computed key's type arguments, and an operator in the key or
+    // after it whose '>' ends a list: the error names the token that cannot be
+    // read, not an index in the parser's tokens (#3828).
+    {
+      desc: "an object type that ends after a '<<' in a computed key's type arguments",
+      source: "(a:{[C<{[1]:A<<}]<>=})=>1;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "a '<<' in the type arguments of a typeof that a '>>=' ends in a computed key",
+      source: "type T={[C<typeof f<any<<C>>=]:1};\n",
+      message: 'Unexpected ">>=" in expression',
+      line: 1,
+      column: 27,
+    },
+    {
+      desc: "an empty type parameter list after a computed key that holds a '<<'",
+      source: "x as {[C<A.B<C<<1>>`x`]<>=};\n",
+      message: "A type parameter list cannot be empty",
+      line: 1,
+      column: 25,
     },
   ] as const;
 
@@ -9388,7 +9635,7 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     const keyofPath = join(tmp, "keyof-without-body.ts");
     writeFileSync(keyofPath, "let f: (x = function (): keyof {}) => void;\n");
     assertSyntaxError("", "a return type keyof {} with no function body after it", ["--compat-function", keyofPath], {
-      message: 'Expected "{" before function body',
+      message: 'Expected "{" before a function\'s body, found ")"',
       line: 1,
       column: 34,
     });
@@ -11434,7 +11681,7 @@ console.log("A for head with no ';' of its own...");
     0,
     [
       traditionalWarning,
-      "  Suggestion: Use for...of/array methods, or enable --compat-traditional-for-loop",
+      "  Suggestion: Use for...of/array methods, such as for (const i of Array(n).keys()) to count, or enable --compat-traditional-for-loop",
       "  --> <stdin>:1:1",
       "after",
     ],
@@ -11452,45 +11699,47 @@ console.log("A for head with no ';' of its own...");
   // while its head declares with `var` and --compat-var is off (#3530). A
   // for(init; test; update) head is that loop's whatever its first token
   // (#3532), and in module code a head that starts with `await` is no target
-  // (#2782). Without warning recovery each is the error it was: a head that
+  // (#2782). Without warning recovery a head that declares with `var` is
+  // refused at it (#1566), and each other is the error it was: a head that
   // starts with an operator, or with `using of =`, is read as a target there,
   // and refused where that reading stops.
-  const varWarning = "Warning: 'var' declarations are not supported in GocciaScript";
+  const varOff = "'var' declarations are not supported by default in GocciaScript";
+  const varWarning = `Warning: ${varOff}`;
   const headsReadWhole = [
     {
       desc: "a for(;;) head that declares with var",
       source: 'for (var i = 0; i < 2; i++) console.log("ran", i);\nconsole.log("after");\n',
       kind: "loop",
       declaresVar: true,
-      without: { message: "Expected expression", line: 1, column: 6 },
+      without: { message: varOff, line: 1, column: 6 },
     },
     {
       desc: "a for(;;) head that declares two var bindings with a division",
       source: 'for (var i = 8 / 2, j = /;/; i < 2; i++) console.log("ran", i);\nconsole.log("after");\n',
       kind: "loop",
       declaresVar: true,
-      without: { message: "Expected expression", line: 1, column: 6 },
+      without: { message: varOff, line: 1, column: 6 },
     },
     {
       desc: "a for-of head that declares with var",
       source: 'for (var x of [1, 2]) console.log("ran", x);\nconsole.log("after");\n',
       kind: "of",
       declaresVar: true,
-      without: { message: "Expected expression", line: 1, column: 6 },
+      without: { message: varOff, line: 1, column: 6 },
     },
     {
       desc: "a for-of head that declares a pattern with var",
       source: 'for (var { k } of [{ k: 1 }]) console.log("ran", k);\nconsole.log("after");\n',
       kind: "of",
       declaresVar: true,
-      without: { message: "Expected expression", line: 1, column: 6 },
+      without: { message: varOff, line: 1, column: 6 },
     },
     {
       desc: "a for-in head that declares with var",
       source: 'for (var k in { a: 1 }) console.log("ran", k);\nconsole.log("after");\n',
       kind: "in",
       declaresVar: true,
-      without: { message: "Expected expression", line: 1, column: 6 },
+      without: { message: varOff, line: 1, column: 6 },
     },
     {
       desc: "a for(;;) head that starts with ++",
@@ -11562,10 +11811,10 @@ console.log("A for head with no ';' of its own...");
   assertShows('for (var i = 0; i < 2; i++) {}\nconsole.log("after");\n', "a for(;;) loop with a var head, skipped, as shown",
     [warningRecovery], 0, [
       traditionalWarning,
-      "  Suggestion: Use for...of/array methods, or enable --compat-traditional-for-loop",
+      "  Suggestion: Use for...of/array methods, such as for (const i of Array(n).keys()) to count, or enable --compat-traditional-for-loop",
       "  --> <stdin>:1:1",
       varWarning,
-      "  Suggestion: Use 'let' or 'const' instead",
+      "  Suggestion: Use 'let' or 'const', or enable --compat-var",
       "  --> <stdin>:1:6",
       "after",
     ]);
@@ -11618,7 +11867,7 @@ console.log("A for head with no ';' of its own...");
     else
       assertSyntaxError('let x, y;\nfor (; false; ) x = y as Array<string>\nconsole.log("after");\n',
         "a skipped body that ends after a type assertion, without ASI", flags,
-        { messageIncludes: 'Unexpected "console" after a type', line: 3, column: 1 });
+        { messageIncludes: 'Expected ";" before this line (automatic semicolon insertion is off by default)', line: 3, column: 1 });
     assertPrints('let x, a, b, c;\nfor (; false; ) x = c ? a as number : b\n(console.log("ran", 1));\nconsole.log("after");\n',
       `a skipped body with an assertion in a conditional's first branch${asi}`, flags, [traditionalWarning, "after"]);
     // The block body of an async arrow at the statement's own level reads
@@ -13315,15 +13564,16 @@ const work = (text) => {
       // The group before a conditional's `:` still open at the inner stop, with
       // whether it can be an arrow function's parameters. Only then does the `)`
       // before that `:` end them, so that the `/]/` in the arrow function's body
-      // is a regular expression and the outer head has a `;` of its own.
+      // is a regular expression and the outer head has a `;` of its own. The
+      // `: 1` after that body is what makes its `x` a return type (ADR 0417).
       const openGroups: [string, boolean, string][] = [
-        ["a name", true, "async y => c ? async (x, ( } ) : x => await /]/ ) ] )"],
-        ["a pattern", true, "async y => c ? async ([] = { ) ) : x => await /]/ ] } }"],
-        ["an array pattern still open", true, "async y => c ? async ([ 1, } ) : x => await /]/ ] ) ]"],
-        ["an object pattern still open", true, "async y => c ? async ({ a: [ ) ] ) : x => await /]/ } ] }"],
-        ["a group", false, "async y => c ? async ((x), ( } ) : x => await /]/ ) ] )"],
-        ["an array with a member", false, "async y => c ? async ([ 1 ].x, ( } ) : x => await /]/ ) ] )"],
-        ["an open array with a member", false, "async y => c ? async ([ 1, } .x ) : x => await /]/ ] ) ]"],
+        ["a name", true, "async y => c ? async (x, ( } ) : x => await /]/ : 1 ) ] )"],
+        ["a pattern", true, "async y => c ? async ([] = { ) ) : x => await /]/ : 1 ] } }"],
+        ["an array pattern still open", true, "async y => c ? async ([ 1, } ) : x => await /]/ : 1 ] ) ]"],
+        ["an object pattern still open", true, "async y => c ? async ({ a: [ ) ] ) : x => await /]/ : 1 } ] }"],
+        ["a group", false, "async y => c ? async ((x), ( } ) : x => await /]/ : 1 ) ] )"],
+        ["an array with a member", false, "async y => c ? async ([ 1 ].x, ( } ) : x => await /]/ : 1 ) ] )"],
+        ["an open array with a member", false, "async y => c ? async ([ 1, } .x ) : x => await /]/ : 1 ] ) ]"],
       ];
       for (const [desc, parameters, inner] of openGroups) {
         const source = `for (let a = () => { for (let b ! x [ ${inner} ; ; ) {}\n`;
@@ -13685,7 +13935,7 @@ console.log("An arrow function as a conditional's test, and a postfix update bef
     { desc: "an arrow function before in", line: "r = () => {} in b;", column: 5, message: arrowOperand },
     { desc: "an arrow function before instanceof", line: "r = () => {} instanceof f;", column: 5, message: arrowOperand },
     { desc: "a sum on the line after an arrow function", line: "r = () => {}\n+1;", column: 5, message: arrowOperand },
-    { desc: "a call on the line after an arrow function whose body ends in a postfix ++", line: "const z = () => x++\n(1);", lineOffset: 1, column: 1, message: 'Expected ";" after variable declaration' },
+    { desc: "a call on the line after an arrow function whose body ends in a postfix ++", line: "const z = () => x++\n(1);", lineOffset: 1, column: 1, message: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)' },
     { desc: "a member access on the line after such an arrow function", line: "r = () => x++\n.y;", lineOffset: 1, column: 1, message: "Expected expression" },
     { desc: "a member access after a postfix ++", line: "x++.toString;", column: 4, message: afterUpdate('"."'), full: true },
     { desc: "an index after a postfix ++", line: "x++[0];", column: 4, message: afterUpdate('"["'), full: true },
@@ -13702,7 +13952,7 @@ console.log("An arrow function as a conditional's test, and a postfix update bef
     { desc: "a member access on the line after a postfix ++", line: "x++\n.y;", lineOffset: 1, column: 1, message: "Expected expression" },
     { desc: "an optional chain on the line after a postfix ++", line: "x++\n?.c;", lineOffset: 1, column: 1, message: "Expected expression" },
     { desc: "an index on the line after a postfix ++ in an array", line: "r = [x++\n[0]];", lineOffset: 1, column: 1, message: 'Expected "]" after array elements' },
-    { desc: "an index on the line after a postfix ++ that ends a declaration", line: "const z = x++\n[0];", lineOffset: 1, column: 1, message: 'Expected ";" after variable declaration' },
+    { desc: "an index on the line after a postfix ++ that ends a declaration", line: "const z = x++\n[0];", lineOffset: 1, column: 1, message: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)' },
   ];
   // Each runs and prints what is shown. Each but the last two printed the
   // same before #3633 and #3593 as well (guards). In the last two, with
@@ -15417,7 +15667,7 @@ console.log("Modifier before getter, setter, or non-method member...");
     {
       desc: "class field named async without semicolon before getter in default mode",
       source: "class C {\n  async\n  get x() { return 1; }\n}\n",
-      messageIncludes: 'Expected "(" for method, "=" for property assignment, or ";" for property declaration',
+      messageIncludes: 'Expected "(" for method, "=" for property assignment, or ";" for property declaration (automatic semicolon insertion is off by default)',
       line: 3,
       column: 3,
     },
@@ -16559,6 +16809,16 @@ console.log('A "/" after an unparenthesized new expression divides...');
       column: 8,
     },
   );
+  refused(
+    "optional chaining after a non-null assertion in an unparenthesized new expression",
+    `${header}const box = { Ten };\nnew box!?.Ten();\n`,
+    [],
+    {
+      message: "Optional chaining is not allowed in an unparenthesized new expression",
+      line: 3,
+      column: 9,
+    },
+  );
 }
 
 // -- An arrow function after await needs parentheses ----------------------------
@@ -16615,6 +16875,55 @@ console.log("An arrow function after await needs parentheses...");
     ["--source-type=script"]);
   if (script.exitCode !== 0 || normalizeLineEndings(script.json.output) !== "true true\n")
     throw new Error(`await < 3 in a script should compare, got ${JSON.stringify(script.json)}`);
+}
+
+// -- An arrow function after new needs parentheses ------------------------------
+
+console.log("An arrow function after new needs parentheses...");
+{
+  // ES2026 §13.3: `new` takes a MemberExpression or a NewExpression, and an
+  // arrow function is neither. V8 and TypeScript refuse each of these too.
+  const message = "An arrow function or yield expression must be parenthesized to be an operand";
+  for (const [desc, operand] of [
+    ["an arrow function", "(x) => 5"],
+    ["an arrow function without parameters", "() => {}"],
+    ["an arrow function before a call's parentheses", "(x) => {}()"],
+    ["an arrow function before a member", "() => {}.name"],
+    ["an async arrow function", "async () => {}"],
+    ["an async arrow function with a bare parameter", "async x => {}"],
+    ["a generic arrow function", "<T,>(x: T): T => x"],
+    ["a generic async arrow function", "async <T,>(x: T) => x"],
+  ] as const) {
+    refused(`${desc} after new`, `const h = () => new ${operand};\n`, [], { message, line: 1, column: 21 });
+    refused(`${desc} after new new`, `new new ${operand};\n`, [], { message, line: 1, column: 9 });
+  }
+  // `new x` is a whole expression here, so the "=>" after it does not fit.
+  refused("an arrow function with a bare parameter after new", "const a = new x => 5;\n", [],
+    { message: 'Expected ";" after variable declaration', line: 1, column: 17 });
+  const valid = runLoaderJson(`try { new ((x) => 5); } catch (e) { console.log(e.name); }
+const async = class { constructor(x) { this.x = x; } };
+console.log(new async((x) => 5).x(), new ((() => async)())(2).x);
+`, []);
+  if (valid.exitCode !== 0 || normalizeLineEndings(valid.json.output) !== "TypeError\n5 2\n")
+    throw new Error(`a parenthesized arrow function after new should parse, got ${JSON.stringify(valid.json)}`);
+}
+
+// -- Strict code names no function expression let ---------------------------------
+
+console.log("Strict code names no function expression let...");
+{
+  // ES2026 §13.1.1. Non-strict code may: tests/language/non-strict-mode/let-parameter-names.js.
+  for (const head of ["function", "function*", "async function", "async function*"]) {
+    const column = 13 + head.length;
+    const strictHead = { message: 'Expected "(" before function parameters', line: 1, column };
+    const source = `const f = (${head} let() {});\n`;
+    refused(`${head} let in strict code`, source, ["--compat-function"], strictHead);
+    refused(`${head} let in a module`, source,
+      ["--compat-function", "--compat-non-strict-mode", "--source-type=module"], strictHead);
+    refused(`${head} let whose body makes it strict`, `const f = (${head} let() { "use strict"; });\n`,
+      ["--compat-function", "--compat-non-strict-mode", "--source-type=script"],
+      { message: "Unexpected strict mode reserved word 'let' as a function name", line: 1, column });
+  }
 }
 
 // -- Compiler early SyntaxErrors carry source positions -------------------------
@@ -17086,6 +17395,13 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     {
       desc: "new with import().member()",
       source: "const a = 1;\nnew import('./a.js').foo();\n",
+      messageIncludes: "Cannot use new with import",
+      line: 2,
+      column: 5,
+    },
+    {
+      desc: "new with import() as a template's tag",
+      source: "const a = 1;\nnew import('./a.js')`t`;\n",
       messageIncludes: "Cannot use new with import",
       line: 2,
       column: 5,
@@ -18448,7 +18764,7 @@ console.log("A value's type arguments without a call: refusals...");
     const file = join(tmp, "line-end.ts");
     writeFileSync(file, `${preamble}const t = tag<string>\nconsole.log(t === tag)\n`);
     assertSyntaxError("", "a list at the end of a line (.ts, no flags)", [file], {
-      message: 'Expected ";" after variable declaration',
+      message: 'Expected ";" after variable declaration (automatic semicolon insertion is off by default)',
       line: 3,
       column: 1,
     });
@@ -19053,6 +19369,22 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       ["a second '/' after a list with no operand", "let v: { [a<void>/x/]: 1 };", "Expected expression", 21],
       ["a member after a second '/'", "let v: { [a<b>/x/.test(c)]: 1 };", "Expected expression", 18],
       ["a default after a class with type parameters", "let v: (p = class<T> {}, q = a.) => void;", 'Expected property name after "."', 32],
+      ["a character that starts no token in a group in an asserted key", "let v: { [a as { [(a#)]: 1 }]: 1 };", "Unexpected character: #", 21],
+      // A decorator's expression takes no '[' (TS1109): one starts a member's
+      // computed name.
+      ["an element access in a decorator", "let v: { [@a['b'] class {}]: 1 };", "Expected expression", 13],
+      ["an element access after 'new' in a decorator", "let v: { [@new a['b'] class {}]: 1 };", "Expected expression", 17],
+      ["an element access in an object literal in a decorator", "let v: { [@{ a: b['c'] } class {}]: 1 };", 'Unexpected "[" in expression', 18],
+      // `await` names no parameter in an async function (TS1005).
+      ["'await' as an async arrow function's parameter in an async function", "let v: { [async () => async await => a]: 1 };", 'Unexpected "await" in expression', 29],
+      // The error that stands first, as in TypeScript (TS1005).
+      ["two operands before a ';' in a key", "type V = { [a b; c]: 1 };", 'Unexpected "b" in expression', 15],
+      ["an assignment to a shift", "let v: (p = a <<b>>= a, q = 1) => void;", 'Unexpected ">>=" in expression', 18],
+      ["a member after a type argument list", "let v: (p = a<b, c>.d) => void;", 'Unexpected "." in expression', 20],
+      // A body in the expression is stepped over, but its brackets have to
+      // match (TS1128), in a declaration erased whole too.
+      ["a bracket in an arrow function's body closed by another kind", "type V = { [() => { )]: 1 };", 'Unexpected ")" in type syntax', 21],
+      ["a bracket in a class's body closed by another kind", "interface I { [class { ]]: 1 }", 'Unclosed "{" in type syntax', 13],
       ["'>>=' after two lists", "let v: { [a<b<c>>=c]: 1 };", 'Unexpected ">>=" in expression', 16],
       // The types inside an expression keep the grammar's rules, as
       // TypeScript's parser does: an escaped keyword (TS1260) and `in` as a
@@ -19074,6 +19406,19 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
         throw new Error(`${JSON.stringify(source)} should run, got exit ${ran.exitCode} ${JSON.stringify(ran.json.error ?? ran.json.output)}`);
     }
 
+    // In a Script `await` can be a name. `c ? async(x) : y => await / 2` then calls
+    // `async`: read as an async arrow function's operator, `await` would take a
+    // regular expression up to the '/' in the string or template after it, and
+    // an operand right after that, before a ':', is none of an expression.
+    writeFileSync(path, `const c = 1, y = 9, async = (x) => x, await = 4;
+console.log((c ? async(3) : y => await / 2) + "/ 2:", [(0 ? async(c) : y => await / 2)][0](1) + \`/ y:\`);
+const f = (p = c ? async(y) : y => await / 2 + "/ 2:") => p;
+console.log((c ? async(y) : (y) => [await / 2]) + "/ [)] 2:", c ? async(c) : y => await / 2 + "/ 2:", f());
+`);
+    const named = runLoaderJson("", [path]);
+    if (named.exitCode !== 0 || normalizeLineEndings(named.json.output) !== "3/ 2: 2/ y:\n9/ [)] 2: 1 9\n")
+      throw new Error(`a call of 'async' before a division of the name 'await' should run, got exit ${named.exitCode} ${JSON.stringify(named.json.error ?? named.json.output)}`);
+
     // A key that is broken deep inside a nest is refused at every depth. One
     // nested past the depth limit cannot be read, so a list that holds it is
     // refused too; under the limit the list was taken and the key ran.
@@ -19085,6 +19430,28 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       // time grew exponentially with the depth.
       ["asserted keys 100 levels deep that nothing closes", "let v: " + "{ [a as ".repeat(100) + "a;", 'Unclosed "[" in type syntax'],
       ["asserted keys 100 levels deep around a stray ')'", "let v: " + "{ [(a as ".repeat(100) + "a)" + ")]: 1 }".repeat(100) + ";", 'Unexpected ")" in type syntax'],
+      // A '/' after a '}' could start a regular expression, so each level looks
+      // for the bracket that closes its own (#3773).
+      ["120 levels of arrow functions, templates and asserted keys after a '}' and a '/' that nothing closes", "let v: { [" + "{} / a ? (x): { [`${a as { [".repeat(40) + "a;", 'Unclosed "[" in type syntax'],
+      // Past the type grammar's own depth limit the brackets and a ';' are still
+      // checked: code after either would be erased.
+      ["a ')' left out 9,000 levels deep in a type alias", `type T = { [${"(".repeat(9_000)}a${")".repeat(8_999)}]: 1 };`, 'Unexpected "]" in type syntax'],
+      ["a '(' that nothing closes 9,000 levels deep in a type alias", `type T = [(p = ${"(".repeat(9_000)}a${")".repeat(8_999)}`, "Unclosed \"(\" in type syntax"],
+      ["a ']' that closes none of 9,000 '('", `let v: { [${"(".repeat(9_000)}a]: 1 };`, 'Unexpected "]" in type syntax'],
+      // The nesting levels that a string's error left open counted toward the
+      // nesting limit, and past it crashed the parser.
+      ["64 levels of templates around a string that is not closed", "let v: { [" + "`${".repeat(64) + "'", "String literals cannot contain unescaped line terminators"],
+      ["80 levels of templates and asserted keys around a string that is not closed", "let v: { [" + "`${{} / a as { [".repeat(80) + "'", "String literals cannot contain unescaped line terminators"],
+      // Each level read the rest again, down to the error, for itself and for
+      // each level around it.
+      ["200 levels of templates in parameter defaults around a regular expression that is not closed", "(a = `${".repeat(200) + "/abc", "Unterminated regular expression literal"],
+      ["200 levels of templates in parameter defaults around a string that is not closed", "(a = `${".repeat(200) + "'abc", "String literals cannot contain unescaped line terminators"],
+      // The error a scan met in a template is the refusal only where the type
+      // around the template holds no error before it.
+      ["a second operand before a number that does not scan, in a template in a template", "let v: { [`${`${x y 1a}`}`]: 1 };", 'Unexpected "y" in expression'],
+      ["a second operand before a regular expression that is not closed, in a template", "let v: { [`${a b /[/}`]: 1 };", 'Unexpected "b" in expression'],
+      ["an 'as' before a string that is not closed, in a template literal type in a default", "(q = (1 as `${T as '}`)) => q;", 'Unexpected "as" after the type "T"'],
+      ["a ';' after a default 9,000 levels deep", `let v: (p = ${"(".repeat(9_000)}a${")".repeat(9_000)}; f(1)) => void;`, 'Expected "," after a default, found ";"'],
       ["a key past the depth limit in a call's list", `f<{ [${parentheses(12_000)} +]: 1 }>(1);`, "Nesting exceeds the supported limit of 1024 levels"],
     ] as const) {
       writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
@@ -19122,6 +19489,7 @@ const work = (text) => {
     });
     const names = "const f: any = 1, a: any = 1, c: any = 1;\n";
     const inKey = { before: `${names}let v: { [`, after: "]: 1 };\n" };
+    const inDefault = { before: `${names}const g = (p = `, after: ") => p;\n" };
     for (const [label, size, refused, shape] of [
       ["keys in a call's type arguments", 200, false, { before: names, open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: ";\n" }],
       ["keys in a destructured parameter", 200, false, { before: `${names}const g = ({ [`, open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: "]: y }) => 1;\n" }],
@@ -19138,8 +19506,302 @@ const work = (text) => {
       ["type arguments around a private name in a key", 100, true, { before: `${names}let v: { [a<`, open: "T<", inner: "typeof b.#c", close: "> ", after: "> c]: 1 };\n" }],
       ["keys in the lists of templates that nothing closes", 30, true, { ...inKey, open: "`${f<{ [", inner: "a", close: "" }],
       ["defaults in a call's type arguments that end in an error", 100, true, { before: names, open: "f<(p: ", inner: "{ [a.]: 1 }", close: ") => 1>(1)", after: ";\n" }],
+      // #3773: a nest that a bracket, a string or nothing ends is given up at
+      // the innermost level for all of them, and what a look ahead read of a
+      // group stays, and an 'implements' list is read once. One read of the
+      // larger size takes 0.4 to 1.2 times as long as eight of the smaller on
+      // x86_64 Linux; before #3773 the rows took 3.6 to 8.9 times as long, but
+      // for these: the three with templates in conditional arrow functions and
+      // the two with '<<' did not finish, and the unbroken 'implements' lists
+      // were refused.
+      ["templates and asserted keys in conditional arrow functions", 8, false, { ...inKey, open: "a ? (x): { [`${a as { [", inner: "a", close: "]: 1 }}`]: 1 } => 1 : 2" }],
+      ["templates and asserted keys in conditional arrow functions, around a stray ')'", 8, true, { ...inKey, open: "a ? (x): { [`${a as A<B<{ [", inner: "a)", close: "]: 1 }>>}`]: 1 } => 1 : 2" }],
+      ["asserted keys that nothing closes", 60, true, { ...inKey, open: "a as { [", inner: "a", close: "" }],
+      ["asserted keys around a stray ')'", 60, true, { ...inKey, open: "a as { [", inner: "a)", close: "]: 1 }" }],
+      ["asserted keys around a string that is not closed", 60, true, { ...inKey, open: "a as { [", inner: "a'", close: "]: 1 }" }],
+      ["templates and asserted keys in conditional arrow functions after divisions by a group, that nothing closes", 8, true, { ...inKey, open: "(c) / a ? (x): { [`${a as { [", inner: "a", close: "" }],
+      ["asserted keys after divisions that nothing closes", 60, true, { ...inKey, open: "a / b as { [", inner: "a", close: "" }],
+      ["asserted keys in type arguments that nothing closes", 60, true, { before: `${names}let v: `, open: "{ [a as b<", inner: "a", close: "", after: ";\n" }],
+      ["keys in the bounds of generic arrow functions around a stray ')'", 60, true, { ...inKey, open: "(<T extends { [", inner: "a)", close: "]: 1 }>(x: T) => 1)" }],
+      ["keys in destructured parameters around a stray ')'", 60, true, { ...inKey, open: "({ [", inner: "a)", close: "]: x }) => 1" }],
+      ["keys in the superclass's type arguments of classes around a stray ')'", 60, true, { ...inKey, open: "class extends f<{ [", inner: "a)", close: "]: 1 }> {}" }],
+      ["keys in an optional call's type arguments that nothing closes", 60, true, { ...inKey, open: "f?.<{ [", inner: "a", close: "" }],
+      ["classes with type arguments in their superclass in templates", 30, false, { ...inKey, open: "`${class extends f<{ [", inner: "1", close: "]: 1 }> {}}`" }],
+      // 480 levels go past the nesting limit of a scan, where each level was
+      // read down to the limit again: this row took over 400 times as long.
+      ["classes with type arguments in their superclass in templates, past the nesting limit", 60, false, { ...inKey, open: "`${class extends f<{ [", inner: "1", close: "]: 1 }> {}}`" }],
+      ["asserted keys and keys in 'implements' lists", 30, false, { ...inKey, open: "class implements D<{ [a as { [", inner: "1", close: "]: 1 }]: 1 }> {}" }],
+      ["asserted keys and keys in 'implements' lists that end in an error", 5, true, { ...inKey, open: "class implements D<{ [a as { [", inner: "a +", close: "]: 1 }]: 1 }> {}" }],
+      ["keys in lists that open with '<<' that end in an error", 60, true, { ...inKey, open: "f<<T extends { [", inner: "a +", close: "]: 1 }>(x: T) => T>(1)" }],
+      ["asserted keys after divisions of an object in lists that open with '<<', that nothing closes", 30, true, { ...inKey, open: "f<<T extends { [{} / a as { [", inner: "a", close: "" }],
+      // #3823: what a conditional's ':' after a ')' starts is settled at a '/'
+      // that depends on it, once for each ':' (0.8 to 1.1 each).
+      ["divisions in the return types of arrow functions in each other's bodies", 30, false, { ...inDefault, open: "a ? (b): { [a<c> / 2]: 1 } => ", inner: "1", close: " : 2" }],
+      ["divisions in templates in the return types of arrow functions in each other's bodies", 30, false, { ...inDefault, open: "a ? (b): { [`${a<c> / 2}`]: 1 } => ", inner: "1", close: " : 2" }],
+      ["divisions in the return types of arrow functions in each other's return types", 30, false, { ...inDefault, open: "a ? (b): { [f(a<c> / 2, ", inner: "1", close: ")]: 1 } => 1 : 2" }],
+      ["divisions in the return types of arrow functions after others in the other branch", 30, false, { ...inDefault, open: "a ? (b) : (x) => a ? (b): { [a<c> / 2]: 1 } => ", inner: "1", close: " : 2" }],
+      ["divisions after await in the return types of async arrow functions in each other's bodies", 30, false, { before: `${names}const h = async () => { const g = (p = `, open: "a ? async (b): { [await / 2]: 1 } => ", inner: "1", close: " : 2", after: ") => p; };\n" }],
+      // A lexer error in a nest of templates is met once: every scan that comes
+      // to one of the templates takes it from there. One read of the larger
+      // size takes 0.9 to 1.3 times as long as eight of the smaller on x86_64
+      // Linux; before, the rows took 6 to 70 times as long.
+      ["templates in parameter defaults around a regular expression that is not closed", 25, true, { before: names, open: "(a = `${", inner: "/abc", close: "" }],
+      ["templates in parameter defaults around a string that is not closed", 25, true, { before: names, open: "(a = `${", inner: "'abc", close: "" }],
+      ["templates in the defaults of destructured parameters around a string that is not closed", 25, true, { before: names, open: "([a = `${", inner: "'abc", close: "" }],
+      ["templates in parameter defaults in a conditional's other branch around a string that is not closed", 25, true, { before: names, open: "c ? (a) : (a = `${", inner: "'abc", close: "" }],
+      ["templates in parameter defaults in a conditional's other branch around a regular expression that is not closed", 25, true, { before: names, open: "c ? (a) : (a = `${", inner: "/abc", close: "" }],
+      ["templates in async arrow functions in a parameter default around a division of an 'await'", 25, true, { before: `${names}const g = (q = `, open: "`${async y => ", inner: "await / 2", close: "}`", after: ") => q;\n" }],
     ] as [string, number, boolean, NestedText][])
       expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });
+    // Each ':' of this chain is asked about for every number of conditionals
+    // that the ones before it leave open. One answer covers all the numbers it
+    // holds for, so the time grows with the square of the length (measured 4,
+    // at most 8), as it does without the division, not with its cube (48).
+    expectGrowsLinearly("a chain of arrow functions in the other branch before a division in a return type", tmp,
+      growth({ ...inDefault, open: "a ? (b) : x => ", inner: "a ? (b): { [a<c> / 2]: 1 } => 1 : 2", close: "" }, false), 50,
+      { bound: 16, timeout: 180_000 });
+    // How the arrow functions around such a ':' read is settled with it, also
+    // where many of them follow each other. One name read by a guess that could
+    // not come out otherwise is not asked about. `await` is a name in script
+    // code alone, which Function reads. The rows give 1.0 to 1.9 on x86_64
+    // Linux; while a `?` did not keep which of them had ended, the last gave 5.
+    const scriptGrowth = (shape: NestedText) => ({
+      source: `const shape = ${JSON.stringify(shape)};
+const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
+const work = (text) => Function(text);`,
+      unit: "levels",
+      run: "read",
+      runs: "reads",
+      args: ["--unsafe-function-constructor"],
+    });
+    for (const [label, shape] of [
+      ["divisions after await behind many ':' in a row", { ...inDefault, open: "a ? async (b) : x => await / 2 + ", inner: "1", close: "" }],
+      ["divisions after await behind many ':' in a row in an async function", { before: `${names}const h = async () => { const g = (p = `, open: "a ? async (b) : x => await / 2 + ", inner: "1", close: "", after: ") => p; };\n" }],
+      ["divisions after a name 'await' in the branches after arrow functions in brackets", { ...inDefault, open: "a ? (b): {} => [", inner: "1", close: "] : [await / 2]" }],
+      ["a division after await in the conditionals after async arrow functions", { ...inDefault, open: "a ? a ? (b): {} => async (p) => 1 : a ? await / 2 : 1 : ", inner: "1", close: "" }],
+    ] as [string, NestedText][])
+      expectGrowsLinearly(`nested ${label}`, tmp, scriptGrowth(shape), 30, { bound: 3, timeout: 180_000 });
+    // Each ':' of this chain is asked about for the numbers of conditionals that
+    // the ones before it leave open, as in the chain above (measured 1.1 to 1.7).
+    expectGrowsLinearly("divisions after await in return types in a chain of other branches after calls of 'async'", tmp,
+      scriptGrowth({ ...inDefault, open: "a ? async (b) : x => a ? async (b): { [await / 2]: 1 } => 1 : ", inner: "1", close: "" }), 30,
+      { bound: 4, timeout: 180_000 });
+    // A ':' of this nest reads otherwise for every way the branches after it
+    // can read, and each reading goes to the end of the nest. The limit on them
+    // (OTHER_READINGS_BASE in Goccia.Parser.pas) leaves the square of the depth
+    // (measured 7 to 9), not its cube (31 without it).
+    expectGrowsLinearly("a nest of 'async' calls or arrow functions before divisions after await", tmp,
+      scriptGrowth({ ...inDefault, open: "a ? b ? async (x) : y => ", inner: "1", close: " : await / 2" }), 30,
+      { bound: 16, timeout: 180_000 });
+    // Each '<' before a bracket is tried once as the start of the type
+    // arguments that the bracket would be in. A try copies no token unless it
+    // changed one, and a list that failed is not read again.
+    for (const [label, fileName, open] of [
+      ["comparisons", "t.js", "<x"], ["comparisons", "t.ts", "<x"], ["comparisons with '>='", "t.ts", "<x>=x"],
+      ["comparisons with divisions in brackets", "t.js", "<[x / 2]"], ["comparisons with divisions in brackets", "t.ts", "<[x / 2]"],
+    ] as const)
+      expectGrowsLinearly(`${label} before a regular expression in a conditional's other branch (${fileName})`, tmp, {
+        ...parseWork({ before: "const f = (p = async () => 0 ? (b) : x", open, inner: "", close: "", after: " < [await /x/]) => p;\n" },
+          { fileName }),
+        unit: "comparisons",
+      }, 250, { bound: 1.8, timeout: 180_000 });
+    // A list in a nest is read once, not by the scan of each group around it,
+    // and a parameter list that is looked at again is not copied for that.
+    const longList = "a,".repeat(40);
+    for (const [label, refused, shape] of [
+      ["comparisons in a nest of function types in a conditional's other branch", false,
+        { ...inDefault, open: "{ k: (a = b < ", inner: "1", close: ") => u }", before: `${inDefault.before}a ? (b) : ` }],
+      ["long defaults in a nest of parameter lists that are looked at again", true,
+        { before: "", open: `(a=():(b=[${longList}`, inner: "1", close: "])=>)=>", after: "" }],
+    ] as const)
+      expectGrowsLinearly(label, tmp, growth(shape, refused), 25, { bound: 1.8, timeout: 180_000 });
+    // Read as the body of an async arrow function, the '/' starts a regular
+    // expression that does not end. Each template meets that once.
+    expectGrowsLinearly("templates around a division after await in the body of an arrow function after a call of 'async'", tmp,
+      parseWork({ ...inDefault, open: "`${", inner: "await / 2", close: "}`", before: `${inDefault.before}a ? async(b) : c => ` },
+        { fileName: "t.ts", module: false }), 50, { bound: 1.8, timeout: 180_000 });
+    // What the scans keep behind a ':' that they guess about serves every scan
+    // that goes back over it (#3956): what the brackets around a place say, the
+    // lists that read, those that fail, and the error that ends a template.
+    // Without it these grew too fast in one of the two file types or in both: most
+    // with the square of the depth, the defaults that hold `=> T`, the lists in
+    // arrow functions and the templates in defaults with its cube, and the two
+    // comparisons with a default and the defaults in a type doubled at each level.
+    // In the last one each guess was settled from the innermost template, so that
+    // the scans were as deep as the square of the nest and met the nesting limit
+    // again and again.
+    // Where the bound is 16, a '/' keeps each level's tokens from staying, in some
+    // of them on the tree before the guesses too: those grow with the square
+    // (measured 6 to 8).
+    // Past the nesting limit a nest is refused, and the scans before that have
+    // read all of it.
+    const behindGuesses = (fileName: string, shape: NestedText) => ({
+      ...growth(shape, false),
+      source: `import { parse } from "goccia:ast";
+const shape = ${JSON.stringify(shape)};
+const options = ${JSON.stringify({ typescript: fileName.endsWith(".ts"), fileName, expressions: true })};
+const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
+const work = (text) => {
+  try { parse(text, options); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+};`,
+    });
+    const inAsync = { before: "const h = async () => { r = ", after: "; };\n" };
+    const alone = { before: "r = ", after: ";\n" };
+    for (const fileName of ["t.js", "t.ts"])
+      for (const [label, size, bound, shape] of [
+        ["mapped keys in a conditional's other branch, past the nesting limit", 1500, 1.8, { ...alone, open: "c ? (a) : ([{ [k in b]: ", inner: "1", close: " }])" }],
+        ["comparisons before a conditional's other branch", 40, 1.8, { ...alone, open: "a < b ? (c) : ([", inner: "1", close: "])" }],
+        ["comparisons before a division in a conditional's other branch", 40, 1.8, { ...inAsync, open: "c ? async (a) : x => [f<a / 2, ", inner: "1", close: "]" }],
+        ["type arguments in a conditional's other branch", 25, 1.8, { ...alone, open: "([c ? (a) : [f<b>(1), ", inner: "1", close: "]])" }],
+        ["defaults in a call's type arguments in a conditional's other branch", 25, 1.8, { ...alone, open: "f<(p = c ? (a) : ", inner: "1", close: ") => T>(1)" }],
+        ["defaults in the type arguments of 'new' in a conditional's other branch", 25, 1.8, { ...alone, open: "new C<(p = c ? (a) : ", inner: "1", close: ") => T>()" }],
+        ["templates in a conditional's other branch, past the nesting limit", 140, 1.8, { ...alone, open: "c ? async (a) : x => `${", inner: "1", close: "}`" }],
+        // The look at each ':' reads the template in the body, and the scan
+        // that asked and the looks around it step over it (3.7 to 4.9 where
+        // each read it again).
+        ["templates in the bodies of arrow functions with an object type as return type", 25, 1.8, { ...alone, open: "c ? (x): { a: 1 } => `${", inner: "1", close: "}` : 0" }],
+        ["templates in the bodies of arrow functions without parameters", 25, 1.8, { ...alone, open: "c ? (): T => `${", inner: "1", close: "}` : 0" }],
+        ["templates in the bodies of async arrow functions", 25, 1.8, { ...alone, open: "c ? async (x): { a: 1 } => `${", inner: "1", close: "}` : 0" }],
+        ["templates in templates in the bodies of arrow functions", 25, 1.8, { ...alone, open: "c ? (x): { a: 1 } => `${`d${2}${", inner: "1", close: "}`}` : 0" }],
+        ["tagged templates in the bodies of arrow functions", 25, 1.8, { ...alone, open: "c ? (x): { a: 1 } => t`${", inner: "1", close: "}` : 0" }],
+        ["templates in the bodies of arrow functions, past the nesting limit", 60, 1.8, { ...alone, open: "c ? (x): { a: 1 } => `${", inner: "1", close: "}` : 0" }],
+        // Each look settles the arrow function around a bracket before it goes
+        // into it, and reads no key again (1.0 by instructions; 5.7 and 3.8
+        // where the looks went to the innermost bracket first).
+        ["keys in the return types of arrow functions in the bodies of others", 20, 2.5, { ...alone, open: "c ? (a): T => c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1 : 1" }],
+        // Past the nesting limit no look goes into a key, so the looks around it
+        // meet a type deeper than the type grammar reads at once. The keys in it
+        // are read one by one then, and one that is too deep on its own is kept
+        // as that (25 and 2.4 where each look read down to the grammar's limit).
+        ["keys in the return types of arrow functions in the bodies of others, past the nesting limit", 400, 2.5, { ...alone, open: "c ? (a): T => c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1 : 1" }],
+        ["keys in return types around a type too deep to be read", 400, 1.5, { ...alone, open: "c ? (a): T => c ? (a): { [", inner: `(a as ${"{ a: ".repeat(9000)}1${" }".repeat(9000)})`, close: "]: 1 } => 1 : 1 : 1" }],
+        ["keys in return types in parentheses after '=>'", 20, 2.5, { ...alone, open: "c ? (a) : x => (c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1)" }],
+        // A look keeps the tokens of the type it read before the cursor, and
+        // those of a template without a '/' (6.5 and 7.0 where it gave them
+        // back).
+        ["keys in return types after a comparison, in a conditional's other branch", 20, 2.5, { before: "r = c ? (a) : ", after: ";\n", open: "[f<b>(1), c ? (a): T => c ? (a): { [", inner: "a / 2", close: "]: 1 } => 1 : 1 : 1]" }],
+        ["async arrow functions in the keys of comparisons around a template", 25, 2.5, { ...alone, open: "f<{ [c ? async (a) : x => ", inner: "`${1}`", close: "]: 1 }>(1)" }],
+        ["comparisons with a default around a division", 25, 16, { ...alone, open: "f<(p = c ? (a) : ", inner: "f<T> / 2", close: ")>(1)" }],
+        ["comparisons of 'new' with a default around a division", 25, 16, { ...alone, open: "c ? (a) : (new C<(p = ", inner: "f<T> / 2", close: ")>)" }],
+        ["defaults with an async arrow function in a type", 25, 1.8, { before: "type X = { [", after: "]: 1 };\n", open: "f<(p = c ? async (a) : x => ", inner: "a / 2", close: ") => T>(1)" }],
+        ["lists in the bodies of async arrow functions", 25, 16, { ...alone, open: "c ? async (a) : x => f<{ [", inner: "1", close: "]: 1 }> / 2" }],
+        // At each '<' the scan asks whether a substitution ended since then. The
+        // lists in the keys, which it steps over, make the walk over the tokens
+        // between show (3.1 to 3.3; 17 to 21 with that walk).
+        ["lists in the bodies of async arrow functions in templates, with a long list in each key", 12, 7, { ...alone, open: `c ? (a) : ({ [\`\${c ? async (a) : x => f<{ [[${"1,".repeat(300)}1], `, inner: "1", close: "]: 1 }> /x/}`]: 1 })" }],
+        ["templates in defaults in a conditional's other branch, before a division", 25, 16, { before: "const h = async () => ", after: ";\n", open: "c ? (a) : (f<(p = `${", inner: "await / 2", close: "}`) => T>())" }],
+        ["async arrow functions in templates, past the nesting limit", 80, 16, { ...alone, open: "`${c ? async (a) : x => ", inner: "await / 2", close: "}`" }],
+      ] as [string, number, number, NestedText][])
+        expectGrowsLinearly(`nested ${label} (${fileName})`, tmp, behindGuesses(fileName, shape), size, { bound, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Type arguments in a return type, after a list that failed -----------------
+
+console.log("Type arguments in a return type, whatever list was read before them...");
+{
+  // In a type a list after a name is one in a JavaScript file too, so the '/'
+  // after it divides. The scan of the default takes the '<' for a comparison
+  // until the '=>' shows that the key is in a return type. That a list after
+  // `new` compared, in the line before, says nothing about it (#3956).
+  const program = "const c = true;\nconst r = (z = c ? (a): { [f<T> / 2]: 1 } => 2 : 3) => z;\nconsole.log(r()(1));\n";
+  const tmp = mkdtemp("goccia-return-type-lists-");
+  try {
+    for (const name of ["case.js", "case.jsx", "case.mjs", "case.ts"])
+      for (const before of ["", "const q = () => new C < T > /2/g;\n"]) {
+        const file = join(tmp, name);
+        writeFileSync(file, before + program);
+        const { exitCode, json } = runLoaderJson("", [file]);
+        if (exitCode !== 0 || normalizeLineEndings(json.output) !== "2\n")
+          throw new Error(`A list in a return type, ${name}${before && ", after one that compares"}: expected 2, got ${JSON.stringify(json.output)}, ${JSON.stringify(json.error)}`);
+      }
+
+    // The look that reads the key as a type's reads `f < 1 >` as a list there,
+    // and the body of the inner arrow function to the ']'. In the key of an
+    // object that runs, the '/' starts a regular expression, and the body ends
+    // at the ':'.
+    for (const name of ["case.js", "case.ts"]) {
+      const file = join(tmp, name);
+      writeFileSync(file, 'const c = false, a = 1, f = 5;\nconst r = c ? (a) : ({ [[c ? (): T => (f < 1 > /]/) : 2]]: "body" });\nconsole.log(r[2]);\n');
+      const { exitCode, json } = runLoaderJson("", [file]);
+      if (exitCode !== 0 || normalizeLineEndings(json.output) !== "body\n")
+        throw new Error(`An arrow function's body in a key that a look read as a type's, ${name}: expected body, got ${JSON.stringify(json.output)}, ${JSON.stringify(json.error)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- await and yield behind a guessed return type ------------------------------
+
+console.log("A '/' after await where a conditional's ':' could start a return type...");
+{
+  // Inside a conditional the ':' after `(x)` starts a return type or the other
+  // branch. Whether `await` is the operator behind it can depend on several
+  // such ':' at once, and what one scan found out holds only where another
+  // reads `await` as it did (#3956). Each value depends on where the arrow
+  // functions end.
+  const header = 'const await = 8;\nconst a = 4, b = 2, c = 1, d = 0, x = "x", z = 3, f = (v) => v;\nconst async = (v) => "called " + v;\n';
+  const rows: ReadonlyArray<readonly [label: string, expression: string, print: string, expected: string, names?: readonly string[]]> = [
+    ["a regular expression in an async function's other branch", "async function () { return c ? c ? (): {} => c ? (): T => 1 : 2 : (await /[)]/) : c; }", "r().then((v) => console.log(v()()))", "1"],
+    // TypeScript takes `async(x)` for a call here, as `/ 2) : z /` would be a
+    // regular expression in an async arrow function's body.
+    ["a call of 'async' before a division", "c ? c ? async(x) : y => d ? (e): T => 1 : (await / 2) : z / 3", "console.log(r)", "called x"],
+    ["a division in the branch after a call of 'async'", "c ? d ? async(x) : y => d ? (e): T => 1 : (await / 2) : z / 3", "console.log(r())", "4"],
+    ["divisions in a return type and after it", "c ? d ? async(x) : y => d ? (e): { [await / 2]: 1 } => 1 : await / 2 : z / 3", "console.log(r())", "4"],
+    ["divisions in two other branches", "c ? d ? async(x) : y => c ? (): {} => a / 2 : (await / b) : x => [await / a]", "console.log(r()())", "2"],
+    ["a division in brackets in a return type", "d ? async(x) : y => d ? async(x) : y => d ? (x): { [[await / a]]: 1 } => a / 2 : d ? async(x) : y => b", "console.log(r()()())", "2"],
+    ["divisions in the body of a return-typed arrow function and after it", "d ? async(x) : y => c ? (x): { [(await / b)]: 1 } => c ? (x): T => f(await / 2) : await / a : (f(await / 2))", "console.log(r()()())", "4"],
+    ["a division in brackets behind '()'", "d ? (x) : y => d ? async(x) : y => c ? (): { [[await / a]]: 1 } => a : y", "console.log(r()()())", "4"],
+    ["divisions in a template and in brackets", "((x) => c ? d ? async(x) : y => c ? (): {} => [await / a] : `${await / 2}` : c ? (await / b) : (await / b))", "console.log(r()()()[0])", "2"],
+    ["a comparison with a key", "c ? (): {} => async () => f<{ [(await /]/)]: 1 } : f", "r()().then((v) => console.log(v))", "true"],
+    // The ':' after a call's arguments or an operand starts no return type.
+    ["a call before the ':'", "(p = c ? f(x) : y => c ? async(b) : x => a ? (b) : x => a : (await /]/) : (/]/)) => p", "console.log(r())", "x"],
+    ["a call of a group before the ':'", "(p = c ? (f)(x) : y => c ? async(b) : x => a ? (b) : x => a : (await /]/) : (/]/)) => p", "console.log(r())", "x"],
+    // A ':' that ends no arrow function's body after all goes on with it.
+    ["a nest of async arrow functions that more than one ':' ends", "(p = a ? (b) : async(x) => a ? async(b) : x => a ? async(b) : x => a ? async(b) : x => a ? (b) : async(x) => a ? async(b) : x => a ? async(b) : x => a ? async(b) : x => 1 : (await /]/) : (await /]/) : (await /]/)) => p", "console.log(r())", "2"],
+    // The body of the async arrow function ended at the first ':', and the
+    // conditional after it does not open it again.
+    ["a conditional after an async arrow function's body", "(p = d ? (): {} => async (q) => 1 : c ? await / 2 : 2) => p", "console.log(r())", "4"],
+    // TypeScript reads comparisons here too.
+    ["a key in a call's type arguments", "c ? (): {} => async () => f<{ [(await /]/)]: 1 }>(b) : f", "r()().then((v) => console.log(v))", "false"],
+    // Read as a type, the '/' divides, and the '}' after it ends no
+    // substitution: the read fails, and the program does not. In a TypeScript
+    // file `a < b > /` divides in code that runs too.
+    ["a '}' in a regular expression in brackets in a template in a key", "async () => d ? (a) : ({ [`${(await /}/)}`]: 1 })", "r().then((v) => console.log(Object.keys(v)[0]))", "/}/"],
+    ["a backtick in a regular expression in a template in a key", "async () => d ? (a) : ({ [`${(await /[`]/)}`]: 1 })", "r().then((v) => console.log(Object.keys(v)[0]))", "/[`]/"],
+    ["a '}' in a regular expression after yield in a template in a key", "function* () { return d ? (a) : ({ [`${[yield /}/]}`]: 1 }); }", "console.log(String(r().next().value))", "/}/"],
+    ["a '}' in a regular expression in a template in a second other branch", "async () => d ? (a) : ({ [d ? (a) : `${(await /}/)}`]: 1 })", "r().then((v) => console.log(Object.keys(v)[0]))", "/}/"],
+    ["a '}' in a regular expression after comparisons in a template in a default", "(d ? (a) : (p = `${(a < b > /}/)}`) => p)()", "console.log(r)", "false", ["case.js"]],
+    ["a '}' in a regular expression after comparisons in a template in a key", "d ? (a) : { [`${(a < b > /}/)}`]: 1 }", "console.log(Object.keys(r)[0])", "false", ["case.js"]],
+    // A look that finds no arrow function stops where the '/' would divide, and
+    // the scan after it reads that '/' anew.
+    ["a regular expression after await in the second branch after a return type", "c ? async (x): { a: 1 } => d ? (a) : c ? await /[)]/ : 1 : 0", "r().then((v) => console.log(String(v)))", "/[)]/"],
+    ["a regular expression after await in the other branch after a return type in a key", "({ [c ? async (a): T => a < b ? (c) : await /[)]/ : 1]: 1 })", "console.log(Object.keys(r)[0])", "async (a): T => a < b ? (c) : await /[)]/"],
+    // A look reads each template in one state and another scan comes to it in
+    // another: in code and in a type, and where `await` is a word that takes an
+    // operand and where it is a name. TypeScript refuses the last two, whose
+    // `async (x)` is a call: its arrow function's body would hold an
+    // unterminated regular expression.
+    ["a template read as code and in a type", "c ? (): T => [d ? (a) : ({ [c ? (x): { a: 1 } => `${await / 2}` : 0]: 1 })] : 1", "console.log(Object.keys(r()[0])[0])", "(x): { a: 1 } => `${await / 2}`"],
+    ["a template with await and a regular expression read in a type", "c ? async (): T => c ? (x): { [c ? async (x): { a: 1 } => `${[await /2/g]}` : 0]: 1 } => 1 : 2 : 3", "r().then((v) => console.log(v()))", "1"],
+    ["a template with await and a regular expression read as code and in a type", "c ? (): T => d ? (a) : ({ [c ? async (x): { a: 1 } => `${[await /2/g]}` : 0]: 1 }) : 3", "console.log(Object.keys(r())[0])", "async (x): { a: 1 } => `${[await /2/g]}`"],
+    ["a template read in an async arrow function and after a call", "(p = c ? (): T => d ? async (x) : y => [`${await}`, await / 2] : 0) => p", "console.log(r()()(0).join())", "8,4"],
+    ["a template read in an async arrow function and after a call in a key", "d ? (a) : ({ [c ? (): T => d ? async (x) : y => [`${await}`, await / 2] : 0]: 1 })", "console.log(Object.keys(r)[0])", "(): T => d ? async (x) : y => [`${await}`, await / 2]"],
+  ];
+  const tmp = mkdtemp("goccia-guessed-returns-");
+  try {
+    for (const [label, expression, print, expected, names = ["case.js", "case.ts"]] of rows)
+      for (const name of names)
+        for (const before of ["", "const q = () => new C < T > /2/g;\n"]) {
+          const file = join(tmp, name);
+          writeFileSync(file, `${header}${before}const r = ${expression};\n${print};\n`);
+          const { exitCode, json } = runLoaderJson("", ["--compat-function", file]);
+          if (exitCode !== 0 || normalizeLineEndings(json.output) !== `${expected}\n`)
+            throw new Error(`${label}, ${name}${before && ", after a list that compares"}: expected ${expected}, got ${JSON.stringify(json.output)}, ${JSON.stringify(json.error)}`);
+        }
   } finally {
     clean(tmp);
   }
@@ -19150,7 +19812,9 @@ const work = (text) => {
   console.log("A bracket that does not match is refused in an expression among types, whatever type syntax is around it...");
   // The scan that reads type syntax inside brackets (#3643) counts them without
   // their kinds, and nothing parses the superclass of an ambient class after it.
-  const cases: ReadonlyArray<readonly [string, string, string, number]> = [
+  // The type grammar reports the last three, in the key of a declaration that is
+  // erased whole.
+  const cases: ReadonlyArray<readonly [string, string, string, number, string?]> = [
     ["an asserted type ended by a parenthesis in a bracket", "declare class A extends f((x as Q[)) {}", ")", 35],
     ["an asserted type ended in a brace, then a division", "declare class A extends f((x as Q[{) / k) {}", ")", 36],
     ["a parenthesis closed by a bracket after a division", "declare class A extends f((new Box<number> / 2]) {}", "]", 47],
@@ -19159,16 +19823,16 @@ const work = (text) => {
     ["a return type that closes the wrong bracket", "declare class A extends f((function (): (a] [b) 1)) {}", "]", 43],
     ["a computed key in an annotation", "let v: { [(new Box<number> / 2]]: T };", "]", 31],
     ["a parameter's default in a function type", "let v: (p: number = [new Box<number> / 2)) => void;", ")", 41],
-    ["a computed key in a type alias", "type A = { [(new Box<number> / 2]: T };", "]", 33],
-    ["a computed key in an interface", "interface A { m(p: { [(x as Array<number> / 2]: T }): void }", "]", 46],
-    ["a computed key that a parenthesis ends in an interface", "interface A { [new Box<number> / 2): T }", ")", 35],
+    ["a computed key in a type alias", "type A = { [(new Box<number> / 2]: T };", "]", 33, "expression"],
+    ["a computed key in an interface", "interface A { m(p: { [(x as Array<number> / 2]: T }): void }", "]", 46, "expression"],
+    ["a computed key that a parenthesis ends in an interface", "interface A { [new Box<number> / 2): T }", ")", 35, "expression"],
   ];
   const tmp = mkdtemp("goccia-erased-brackets-");
   try {
     const path = join(tmp, "case.ts");
-    for (const [desc, source, token, column] of cases) {
+    for (const [desc, source, token, column, place = "type syntax"] of cases) {
       writeFileSync(path, `${source}\n`);
-      assertSyntaxError("", desc, [path], { message: `Unexpected "${token}" in type syntax`, line: 1, column });
+      assertSyntaxError("", desc, [path], { message: `Unexpected "${token}" in ${place}`, line: 1, column });
     }
   } finally {
     clean(tmp);

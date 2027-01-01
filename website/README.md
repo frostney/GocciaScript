@@ -94,8 +94,9 @@ rewrites requests whose `Accept-Encoding` allows `br` to the `.br` sibling with
 `Content-Encoding: br` (and `application/wasm` for `.wasm`,
 `application/octet-stream` for `.dat`), while clients without `br` receive the
 uncompressed file with normal host gzip or identity delivery. The entry records
-each file's precompressed `brotliBytes` (and `gzipBytes` fallback), which the
-playground shows before the first download. Staging refuses a module that
+each file's own size (`bytes`) and its precompressed `brotliBytes` (and
+`gzipBytes` fallback), which the pages that run a module show before the first
+download. Staging refuses a module that
 imports a function the browser's WASI host lacks (`WASI_IMPORTS`), leaving
 that version without `wasm`.
 
@@ -159,6 +160,13 @@ browser only, with the module of the release the playground starts with
 and no **Run** button. Their runs use the same worker, WASI host, ICU data and
 fetch device as the playground's, which the rest of this section describes. They have
 no server to fall back to.
+
+The [WebAssembly page](https://www.gocciascript.dev/webassembly) runs its
+scripts with the npm package's own code (`src/lib/package-engine.ts`,
+`packages/gocciascript/src/browser-runner.ts`), on the newest vendored version
+that the package can start (`packageModules` in `src/lib/vendor-manifest.ts`).
+It takes the sizes it shows from the manifest and the package's version from
+npm, and leaves out what it cannot read.
 
 For a version with `wasm`, the playground runs scripts in the browser by
 default and shows **Run in browser**, ticked
@@ -224,7 +232,7 @@ A browser run never reaches the API:
   worker may be silent while it loads the module (`SILENCE_LIMIT_MS`), and the
   server's kill timer (`WALL_CLOCK_LIMIT_MS`) once it runs. A download may
   take as long as it needs while it brings something; one that brings nothing
-  for 20 s ends the run with an error
+  for 20 s ends the run with an error, here and on the WebAssembly page
   (`packages/gocciascript/src/load-module.ts`), and the next run starts it
   again. Past the kill timer the page terminates the worker and answers as the
   server does for a killed process, with the output passed on so far; the next
@@ -251,13 +259,19 @@ the limits
 `src/__tests__/wasi-shim.test.ts` calls the host's imports directly against a
 `WebAssembly.Memory`, the fetch device included, `src/__tests__/fetch-device.test.ts`
 runs the device against a stand-in `XMLHttpRequest`, and
-`src/__tests__/guest-run.test.ts` runs hand-built modules, in every `bun test`. `src/__tests__/wasm-runner.test.ts`, `src/__tests__/examples.test.ts`, `src/__tests__/sandbox-samples.test.ts` and `src/__tests__/example-run.test.ts` run the
+`src/__tests__/guest-run.test.ts` runs hand-built modules, in every `bun test`.
+`src/__tests__/wasm-runner.test.ts`, `src/__tests__/examples.test.ts`,
+`src/__tests__/sandbox-samples.test.ts`,
+`src/__tests__/webassembly-samples.test.ts` and
+`src/__tests__/example-run.test.ts` run the
 real modules end to end when `GOCCIA_WASM_MODULES` names a directory holding
 `GocciaRunner.wasm` and `GocciaTestRunner.wasm`, which the `wasm` job of
 `pr.yml` does with the modules it builds; elsewhere those real-module tests are
 skipped. They also run
 scripts' `fetch` through the device, with the stand-in answering, and
-Intl with ICU's data when `GOCCIA_WASM_ICU_DATA` names the file.
+Intl with ICU's data when `GOCCIA_WASM_ICU_DATA` names the file. The samples
+of the WebAssembly page need both variables, and are all skipped without
+either.
 
 ### Which commits are built
 

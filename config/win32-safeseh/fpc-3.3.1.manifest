@@ -100,10 +100,22 @@ FPC-SAFESEH 2
 #   compiler-generated frames and remove them again. The frames are for
 #   __FPC_finally_handler, __FPC_except_handler or __FPC_on_handler, as before.
 # - No new handler is defined or installed, so the audits above hold.
-version 3.3.1+23
+#
+# 3.3.1+24 (patches 0325 to 0356, over one build; none is about Win32 exception
+# handling): each of the 142 objects below hashes the same as in 3.3.1+23, so
+# the audits above hold.
+#
+# 3.3.1+25 (patches 0357 to 0408, over one build; none is about Win32 exception
+# handling): 3 of the 142 objects changed (contnrs, fmtbcd and classes), and
+# each was compared again with objdump -dr -Mintel against 3.3.1+24, routine by
+# routine. Every object has the same sections and the same routines, each routine
+# refers to the same handlers, and its instructions that read or write FS are the
+# same and in the same order. No new handler is defined or installed, so the
+# audits above hold.
+version 3.3.1+25
 target i386-win32
 
-object fcl-base/contnrs.o d428913b0f1e5df6305e272ea1f0761e4b1cc9920caa64d7bb259255c9e7482d
+object fcl-base/contnrs.o 0032a35b2a2230e1a3d0494edabfa6d54e406f9b8a52e8735402448a5c0a3562
 object fcl-base/syncobjs.o e82dcf49ece271b7eaf0789eb83f3a129f45970fe8af00f902e2d14c4a34cbd1
 object fcl-process/pipes.o c988e771dd95f60e9c62bdbe35536c45d40bbb8b180b1372f59fce5d29f90409
 object fcl-process/process.o a1b58874e7a909a5cd64d679157d38a69b2b11e4b271aad4e3a65e8959522070
@@ -129,7 +141,7 @@ object rtl-generics/generics.memoryexpanders.o ee697054c5e633b05248e67797c71faba
 object rtl-generics/generics.strings.o 7d33ba510be77cd65d3900f56fe620c02fa921bd96df4ccc8c33b8b6990d41c3
 object rtl-objpas/convutils.o 78ce63ed504f2ed094552f412e5aeff16f92059b9a3cc86ce505b9c3883b0091
 object rtl-objpas/dateutils.o 9a1224c6a61691589cfede23dc2ad72c4ddc1f78f39a864bb22598dac56d15de
-object rtl-objpas/fmtbcd.o cc3cb623ad1a722b8db137341816a25c8a78103c5ec5e5614c92e8005cfb9fc1
+object rtl-objpas/fmtbcd.o 68044d94012421a550028f4fb01cd37228394bd96ea8eba50e9a13166bfd0da9
 object rtl-objpas/rtti.o fb42cd604041c97b9af8a7c3290a84ae47009b817ca84bc163b349d7efffdcbf
 object rtl-objpas/stdconvs.o 283436dccc5cd9e08fc6a2cdbd7b0affff5933f88221e7fa22ab821b06b71394
 object rtl-objpas/strutils.o 9f4778f593838113fc24e169e7eebdbd66cd5c219f93359ce44fe3b93688eb5c
@@ -155,7 +167,7 @@ object rtl-unicode/cp950.o a46852224e8780b9554631a47033ca1a0661afcda47e73926703f
 object rtl-unicode/unicodeducet.o 40e4831cb687c1fd303c884e35307566e483cf65bd94e0d8b56b0840b14d0398
 object rtl/character.o 81c56f223dad7c6731a03217148e1c9d7987227e7898cbad18086c69b0f93ce7
 object rtl/charset.o bbdb96e4b6882585bc07042c2fa916d6f54a910391f523983a8db7840a7e285c
-object rtl/classes.o 4336ba81769e3833a48f251b727aa5cfc88c6957417207682c5e778a4a785d3c
+object rtl/classes.o 3dad41a290a4be3993e2eed64d229147dffea1a472ea5ea066ba6b2860b03543
 object rtl/cmem.o 97d554215ad29a709044d64467bc0506db7cdddc7db320b2d642bef94fc7fb54
 object rtl/cp1250.o 2444509a7b60a8328348f48a5bd6954a18d12a555323167d5303c556e8801ec9
 object rtl/cp1251.o ac3022c607cb71d7c510ffc25fb19ec184492ade671702963f7f66c3b6f92904

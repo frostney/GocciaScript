@@ -104,6 +104,20 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Intl/requested-numbering-system.js",
+    {
+      reason:
+        "one contract that every formatter writes each numbering system of Intl.supportedValuesOf, also one that ICU lacks",
+    },
+  ],
+  [
+    "tests/built-ins/Intl/default-numbering-system.js",
+    {
+      reason:
+        "one contract that every formatter and Intl.Locale take a locale's default numbering system from the same table",
+    },
+  ],
+  [
     "tests/built-ins/Intl/DateTimeFormat/prototype/format-many-formatters.js",
     {
       reason:
@@ -129,6 +143,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     {
       reason:
         "one generated web-platform-tests IDNA contract that a host gets the same UTS #46 result through the URL constructor and the host and hostname setters, as WPT's toascii.window.js checks it",
+    },
+  ],
+  [
+    "tests/built-ins/Object/defineProperty-array-growth.js",
+    {
+      reason:
+        "one contract that a definition at or past an array's end grows it (10.4.2.1), the same through Object.defineProperty, Object.defineProperties and Reflect.defineProperty",
     },
   ],
   [
