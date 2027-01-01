@@ -347,33 +347,37 @@ function TGocciaHTTPProviderTransport.Get(const AURL, AHost: string;
   const AMaxBytes: Integer): TGocciaProviderResponse;
 var
   Parsed: THTTPParsedURL;
-  Reason: string;
+  Reason, URL: string;
   Request: TGocciaProviderRequest;
   Timeout: Integer;
   Worker: TGocciaProviderWorker;
 begin
   try
-    Parsed := ParseHTTPRequestURL(AURL);
+    URL := NormalizeHTTPRequestURL(AURL);
+    Parsed := ParseHTTPRequestURL(URL);
   except
+    { a limit of the run ended the host's IDNA: the engine's error is pending }
+    on ENativeWorkStopped do
+      raise;
     on E: Exception do
     begin
       if IsEngineFault(E) then
         raise;
       raise EGocciaProviderTransportError.CreateFmt(
-        'not a provider URL: %s', [AURL]);
+        'not a provider URL: %s', [EscapeControlCharacters(AURL)]);
     end;
   end;
   if (LowerCase(Parsed.Scheme) <> HTTPS_SCHEME) or
      not SameText(Parsed.Host, AHost) or
      (Parsed.Port <> PROVIDER_HTTPS_PORT) then
     raise EGocciaProviderTransportError.CreateFmt(
-      'a provider request may reach only https://%s/: %s', [AHost, AURL]);
+      'a provider request may reach only https://%s/: %s', [AHost, URL]);
 
   { no request starts for a run that has been aborted }
   if not WaitForNativeEvent(nil, 0) then
     raise EGocciaProviderTransportError.Create('the run was aborted');
   Timeout := RequestTimeoutMilliseconds;
-  Request := NewRequest(AURL, AHost, Timeout, AMaxBytes);
+  Request := NewRequest(URL, AHost, Timeout, AMaxBytes);
   try
     { the worker's reference, which it releases as it ends }
     Request.AddReference;

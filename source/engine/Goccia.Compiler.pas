@@ -472,8 +472,11 @@ begin
     for I := 0 to T^.CodeLen - 1 do
     begin
       Q := T^.Code[I];
-      WriteLn(StdErr, Format('%4d  %-16s A=%d B=%d C=%d', [I, GetEnumName(TypeInfo(TOp), Q and $FF),
-        (Q shr 8) and $FFFF, (Q shr 24) and $FFFF, SarInt64(Int64(Q), 40)]));
+      if InsOp(Q) in [opGetUpv, opSetUpv] then
+        WriteLn(StdErr, Format('%4d  %-16s A=%d K=%d', [I, GetEnumName(TypeInfo(TOp), Q and $FF), InsA(Q), InsUpv(Q)]))
+      else
+        WriteLn(StdErr, Format('%4d  %-16s A=%d B=%d C=%d', [I, GetEnumName(TypeInfo(TOp), Q and $FF),
+          (Q shr 8) and $FFFF, (Q shr 24) and $FFFF, SarInt64(Int64(Q), 40)]));
     end;
   end;
   for I := 0 to High(T^.Children) do DumpTemplates(T^.Children[I], Pat);
@@ -2606,7 +2609,7 @@ begin
   if ResolveLocal(F.Parent, N, Reg) then
   begin
     if Length(T^.Upvals) >= MAX_UPVALS then
-      raise ECompileError.Create('Too many upvalues in one function: more than 65536');
+      raise ECompileError.CreateFmt('Too many upvalues in one function: more than %d', [MAX_UPVALS]);
     MarkCaptured(F.Parent, Reg);
     F.AddUpvalName(N);
     SetLength(T^.Upvals, Length(T^.Upvals) + 1);
@@ -2617,7 +2620,7 @@ begin
   PIdx := ResolveUpval(F.Parent, N);
   if PIdx < 0 then Exit(-1);
   if Length(T^.Upvals) >= MAX_UPVALS then
-    raise ECompileError.Create('Too many upvalues in one function: more than 65536');
+    raise ECompileError.CreateFmt('Too many upvalues in one function: more than %d', [MAX_UPVALS]);
   F.AddUpvalName(N);
   SetLength(T^.Upvals, Length(T^.Upvals) + 1);
   T^.Upvals[High(T^.Upvals)].FromParentLocal := False;
@@ -2955,6 +2958,17 @@ end;
 { N's value into register Dest; a read that throws leaves a variable's own register (y = later) as it was }
 procedure TCompiler.LoadIdentStatic(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
 var Reg, U, T: Integer; F: TFuncState;
+
+  { whether N is the arguments object that --compat-arguments-object would make: the name inside a function that is no
+    arrow function. A name that no binding takes is then the global of a host or a ReferenceError, which says so }
+  function MissesArgumentsObject: Boolean;
+  begin
+    if (N <> 'arguments') or ProfileArgumentsObject then Exit(False);
+    F := FS;
+    while (F <> nil) and F.IsArrow do F := F.Parent;
+    Result := (F <> nil) and (F.Parent <> nil);
+  end;
+
 begin
   if ResolveLocal(FS, N, Reg) then
   begin
@@ -2978,7 +2992,7 @@ begin
     begin
       T := Dest;
       if InTDZ(N) and IsVarReg(Dest) then T := AllocReg;
-      Emit(Ins(opGetUpv, T, U, 0));
+      Emit(InsWithUpv(opGetUpv, T, U));
       if InTDZ(N) then Emit(Ins(opCheckHole, T, 0, AtomConst(N)));
       if T <> Dest then
       begin
@@ -2997,7 +3011,7 @@ begin
     if (F <> nil) and F.IsEvalOuter then
     begin
       U := ResolveUpval(FS, '%arguments');
-      if U >= 0 then begin Emit(Ins(opGetUpv, Dest, U, 0)); Exit; end;
+      if U >= 0 then begin Emit(InsWithUpv(opGetUpv, Dest, U)); Exit; end;
     end;
     { a Script's or global eval code's top level has no arguments binding; isolated code (goal 0, including a
       direct eval inside a function until the engine gives it its caller's scope) keeps an arguments object of its own }
@@ -3006,7 +3020,7 @@ begin
       F.ArgsUsed := True;
       if not SafeArgsUse then F.ArgsEscaped := True;
       if F = FS then Emit(Ins(opMov, Dest, F.ArgsReg, 0))
-      else Emit(Ins(opGetUpv, Dest, ResolveUpval(FS, '%arguments'), 0));
+      else Emit(InsWithUpv(opGetUpv, Dest, ResolveUpval(FS, '%arguments')));
       Exit;
     end;
   end;
@@ -3018,7 +3032,7 @@ begin
   if N = 'Infinity' then begin LoadNumber(Infinity, Dest); Exit; end;
   U := GLexIndexOf(N);
   if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opGetGLex, Dest, 0, U)); Exit; end;
-  Emit(Ins(opGetGlobal, Dest, 0, NewIC(N)));
+  Emit(Ins(opGetGlobal, Dest, Ord(MissesArgumentsObject), NewIC(N)));
 end;
 
 procedure TCompiler.StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean; Node: TGocciaASTNode;
@@ -3136,7 +3150,7 @@ begin
       if InTDZ(N) then
       begin
         T := AllocReg;
-        Emit(Ins(opGetUpv, T, U, 0));
+        Emit(InsWithUpv(opGetUpv, T, U));
         Emit(Ins(opCheckHole, T, 0, AtomConst(N)));
         FreeTo(T);
       end;
@@ -3144,7 +3158,7 @@ begin
     end;
     T := BindingType(N);
     if T <> 0 then Emit(Ins(opCheckType, Src, 0, T));
-    Emit(Ins(opSetUpv, Src, U, 0));
+    Emit(InsWithUpv(opSetUpv, Src, U));
     Exit;
   end;
   if ModImportsVisible and (ModImportSlot(N) >= 0) then
@@ -3166,14 +3180,14 @@ begin
     if (F <> nil) and F.IsEvalOuter then
     begin
       U := ResolveUpval(FS, '%arguments');
-      if U >= 0 then begin Emit(Ins(opSetUpv, Src, U, 0)); Exit; end;
+      if U >= 0 then begin Emit(InsWithUpv(opSetUpv, Src, U)); Exit; end;
     end;
     if (F <> nil) and ((F.Parent <> nil) or (Goal = 0)) then
     begin
       F.ArgsUsed := True;
       F.ArgsEscaped := True;
       if F = FS then begin if F.ArgsReg <> Src then Emit(Ins(opMov, F.ArgsReg, Src, 0)); end
-      else Emit(Ins(opSetUpv, Src, ResolveUpval(FS, '%arguments'), 0));
+      else Emit(InsWithUpv(opSetUpv, Src, ResolveUpval(FS, '%arguments')));
       Exit;
     end;
   end;
@@ -3545,7 +3559,7 @@ begin
   if Length(PresetUpvals) > 0 then
   begin
     if Length(PresetUpvals) > MAX_UPVALS then
-      raise ECompileError.Create('Too many upvalues in one function: more than 65536');
+      raise ECompileError.CreateFmt('Too many upvalues in one function: more than %d', [MAX_UPVALS]);
     SetLength(T^.Upvals, Length(PresetUpvals));
     for I := 0 to High(PresetUpvals) do
     begin
@@ -4497,11 +4511,11 @@ begin
     if (F <> nil) and F.IsEvalOuter then
     begin
       U := ResolveUpval(FS, '%arguments');
-      if U >= 0 then begin Emit(Ins(opSetUpv, Src, U, 0)); Exit; end;
+      if U >= 0 then begin Emit(InsWithUpv(opSetUpv, Src, U)); Exit; end;
     end;
   end;
   U := ResolveUpval(FS, FD.Name);
-  if U >= 0 then Emit(Ins(opSetUpv, Src, U, 0))
+  if U >= 0 then Emit(InsWithUpv(opSetUpv, Src, U))
   { B.3.2.2 and B.3.2.3 call SetMutableBinding on the global environment without resolving a reference }
   else if (FS.Parent = nil) and (Goal in [1, 2]) then Emit(Ins(opSetGlobal, Src, 1, NewIC(FD.Name)));
 end;
@@ -4779,7 +4793,7 @@ begin
   if EvalOuterFlags('%var ' + N) >= 0 then
   begin
     U := ResolveUpval(FS, '%var ' + N);
-    if U >= 0 then begin Emit(Ins(opSetUpv, R, U, 0)); Exit; end;
+    if U >= 0 then begin Emit(InsWithUpv(opSetUpv, R, U)); Exit; end;
   end;
   if EvalVarEnv = '' then Exit(False);
   U := AllocReg;
@@ -9590,9 +9604,9 @@ begin
     LoadIdentInternal('%ctor', Base);
     LoadIdentInternal('%newtarget', Base + 1);
     Argc := CompileArgs(E.Arguments, Base + 2, Spread, E);
-    { C: the this binding's upvalue, with SUPER_UP_SPREAD when the arguments are one array in R[A + 2] }
+    { C: the this binding's upvalue (below MAX_UPVALS, so below the flag), with SUPER_UP_SPREAD when the arguments
+      are one array in R[A + 2] }
     J := ResolveUpval(FS, '%this');
-    if J >= SUPER_UP_SPREAD then raise ECompileError.Create('Too many upvalues in one function');
     if Spread then J := J or SUPER_UP_SPREAD;
     Emit(Ins(opSuperCallUp, Base, Argc, J));
     if Dest <> Base then Emit(Ins(opMov, Dest, Base, 0));
@@ -9664,18 +9678,8 @@ begin
 end;
 
 procedure TCompiler.CompileNew(E: TGocciaNewExpression; Dest: Integer);
-var Base, Argc: Integer; Spread: Boolean; B: TGocciaExpression;
+var Base, Argc: Integer; Spread: Boolean;
 begin
-  { 13.3.10: an ImportCall is not a MemberExpression: new import(...) and new import(...).x are SyntaxErrors
-    (a parenthesized one is a primary expression) }
-  B := E.Callee;
-  while not B.Parenthesized do
-  begin
-    if B is TGocciaImportCallExpression then RaiseEarlyError('Cannot use new with import', B);
-    if B is TGocciaMemberExpression then B := TGocciaMemberExpression(B).ObjectExpr
-    else if B is TGocciaCallExpression then B := TGocciaCallExpression(B).Callee
-    else Break;
-  end;
   Base := FS.FreeReg;
   AllocRegs(2);
   ExprTo(E.Callee, Base);
@@ -11738,7 +11742,7 @@ begin
   if Slot < MODCACHE_LIMIT then
   begin
     C := ResolveUpval(FS, ModCacheName(Slot));
-    if (C >= 0) and (C < $10000) then
+    if (C >= 0) and (C <= MAX_B_INDEX) then
     begin
       U := ResolveUpval(FS, '%modcells');
       if (U >= 0) and (U < MODCACHE_LIMIT) then

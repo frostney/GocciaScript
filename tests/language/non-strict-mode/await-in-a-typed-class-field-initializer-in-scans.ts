@@ -1,6 +1,6 @@
 /*---
 description: A scan ahead of the parse reads await in the initializer of a class field with a type as a name, inside an async function, also after a type argument list there
-features: [compat-non-strict-mode, async-functions, arrow-function, default-parameters, class-fields-public, types-as-comments]
+features: [compat-non-strict-mode, async-functions, arrow-function, default-parameters, class-fields-public, class-static-block, types-as-comments]
 ---*/
 
 test("typed and accessor fields in an arrow function's parameter default inside an async function", async () => {
@@ -23,4 +23,22 @@ test("typed and accessor fields in an arrow function's parameter default inside 
   const o = await g()();
 
   expect([o.a, o.b, o.c.d, o.e, o.f, o.g, o.h]).toEqual([4, 4, 4, 4, 4, 4, 4]);
+});
+
+test("in a static block, the branches after a conditional's async arrow function", async () => {
+  const g = () => {
+    let await = 8;
+    let read: any = null;
+    class A {
+      static {
+        read = (on: boolean, C = class {
+          p = true ? on ? async (b): Promise<string> => (await /[)]/).source : await / 2 : 3;
+        }) => new C().p;
+      }
+    }
+    return read;
+  };
+  const read = g();
+
+  expect([await read(true)(1), read(false)]).toEqual(["[)]", 4]);
 });

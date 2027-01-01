@@ -111,6 +111,7 @@ describe("wasm module archives", () => {
     });
     expect(urls).toEqual({
       ...wasmModuleUrls("nightly", DIGEST),
+      bytes: { loader: WASM.length, testRunner: WASM.length },
       brotliBytes: {
         loader: brotli11Length(WASM),
         testRunner: brotli11Length(WASM),
@@ -154,6 +155,7 @@ describe("wasm module archives", () => {
     expect(urls.icuData).toBe(
       "/engines/nightly/aaaaaaaaaaaaaaaa/icu/icudt79l.dat",
     );
+    expect(urls.bytes?.icuData).toBe(data.length);
     expect(urls.brotliBytes?.icuData).toBe(brotli11Length(data));
     expect(urls.gzipBytes?.icuData).toBe(gzipSync(data).length);
     expect(

@@ -1,70 +1,55 @@
-import { Divider } from "@astryxdesign/core/Divider";
 import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Section } from "@astryxdesign/core/Section";
 import { VStack } from "@astryxdesign/core/VStack";
-import { Fragment } from "react";
-import { PanelCode, PanelFrame, PanelOutput } from "@/components/code-panel";
-import { ExampleFiles } from "@/components/example-files";
+import {
+  ExampleWorkbench,
+  MachineCommands,
+} from "@/components/example-workbench";
 import {
   PageSection,
   Prose,
   SectionHeading,
   TextLink,
 } from "@/components/page-section";
-import { outputText, type Run, type ShownExample } from "@/lib/example-folders";
+import type { ShownExample } from "@/lib/example-folders";
 import {
+  downloadOf,
   EXAMPLE_PROGRAMS,
   EXAMPLES_INTRO,
   EXAMPLES_TITLE,
   exampleText,
-  SECOND_TERMINAL,
+  whyOnlyShown,
 } from "@/lib/examples-page";
+import type { SandboxEngine } from "@/lib/sandbox-engine";
 
-/** A command to copy, and what it printed. */
-function RunLines({ run }: { run: Run }) {
-  return (
-    <>
-      <Divider />
-      <PanelCode code={run.command} language="command" hasCopyButton />
-      <PanelOutput
-        lines={run.output.map((line) => ({ text: outputText(line) }))}
-      />
-      {run.meanwhile && (
-        <>
-          <Divider />
-          <PanelOutput lines={[{ text: SECOND_TERMINAL, tone: "dimmed" }]} />
-          {run.meanwhile.map((one) => (
-            <RunLines key={one.command} run={one} />
-          ))}
-        </>
-      )}
-    </>
-  );
-}
-
-function ExampleProgram({ example }: { example: ShownExample }) {
-  const { id, title, files, get, runs } = example;
+function ExampleProgram({
+  example,
+  engine,
+}: {
+  example: ShownExample;
+  engine: SandboxEngine | null;
+}) {
+  const { id, title } = example;
+  const why = whyOnlyShown(example, engine?.version);
   return (
     <Section variant="page-split">
       <VStack gap={6}>
         <SectionHeading id={id}>{title}</SectionHeading>
         <Prose>{exampleText(example)}</Prose>
-        <PanelFrame label={`${title}: how to run it`}>
-          <PanelCode code={get} language="command" hasCopyButton />
-          {runs.map((run) => (
-            <Fragment key={run.command}>
-              <RunLines run={run} />
-            </Fragment>
-          ))}
-        </PanelFrame>
+        <MachineCommands example={example} />
       </VStack>
-      <ExampleFiles title={title} files={files} />
+      <ExampleWorkbench
+        example={example}
+        engine={why ? null : engine}
+        bytes={engine ? downloadOf(example, engine) : undefined}
+        why={why}
+      />
     </Section>
   );
 }
 
-export function Examples() {
+export function Examples({ engine }: { engine: SandboxEngine | null }) {
   return (
     <>
       <PageSection isTop>
@@ -87,7 +72,7 @@ export function Examples() {
         </VStack>
       </PageSection>
       {EXAMPLE_PROGRAMS.map((example) => (
-        <ExampleProgram key={example.id} example={example} />
+        <ExampleProgram key={example.id} example={example} engine={engine} />
       ))}
     </>
   );

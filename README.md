@@ -461,9 +461,12 @@ Use one fixed JavaScript-visible clock, UTC time zone, `en-US` default locale, a
 
 ```bash
 ./build/GocciaRunner example.js --deterministic
+./build/GocciaRunner example.js --deterministic=42   # other random numbers, the same on every run
 ```
 
-Timeouts and profiling still use the real monotonic clock. The equivalent config key is `"deterministic": true`; embedders can inject their own clock and RNG providers through the engine host environment.
+The number is a [seed](docs/host-environment.md#seeds): run a program under a thousand of them, and repeat a failing run from its seed alone.
+
+Timeouts and profiling still use the real monotonic clock. The equivalent config key is `"deterministic": true`, or the seed; embedders can inject their own clock and RNG providers through the engine host environment.
 
 For repeatable profile counts across a file or directory, use `--profile-deterministic --profile-output=counts.json`; timing fields are zero. See [Profiling](docs/profiling.md#directories-and-deterministic-captures). `--profile=compile` reports lex, parse and compile time and the compiler's work per source function, before execution ([Profiling — Compile Profile](docs/profiling.md#compile-profile---profilecompile)).
 
@@ -667,6 +670,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Testing](docs/testing.md) | Test organization, running tests, coverage, CI |
 | [Test Framework API](docs/testing-api.md) | Assertions, mocks, lifecycle hooks, async patterns |
 | [Custom Matchers](docs/testing-custom-matchers.md) | `expect.extend`, its asymmetric form, and the `equals` a matcher is given |
+| [Test Context](docs/testing-context.md) | The object a test and its hooks are given: fixtures, its callbacks, and skipping a running test |
 | [Benchmarks](docs/benchmarks.md) | Benchmark runner, output formats, writing benchmarks |
 | [Code Placement](docs/code-placement.md) | Code layouts and hardware counters: telling a benchmark delta's work from where its code and stack sit |
 | [Build System](docs/build-system.md) | Build commands, compiler configuration, CI/CD |

@@ -1,0 +1,5 @@
+the script ends with 42
+tea and a cup cost 8.75
+checkout.js, line 1: TypeError: no price for milk
+2 items, 8.75 euros
+nobody handled TypeError: no price for milk

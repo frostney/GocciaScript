@@ -8,28 +8,16 @@ uses
   Goccia.DynamicLibraries;
 
 type
-  TGocciaFFIDependentGuard = class
-  protected
-    function GetIsClosed: Boolean; virtual; abstract;
-  public
-    procedure RetainDependent; virtual; abstract;
-    procedure ReleaseDependent; virtual; abstract;
-    function ClosedErrorMessage: string; virtual; abstract;
-
-    property IsClosed: Boolean read GetIsClosed;
-  end;
-
-  TGocciaFFILibraryGuard = class(TGocciaFFIDependentGuard)
+  { A library a script opened. Once the script took a symbol from it, the
+    library stays loaded until the process ends: its threads, and the cleanup
+    functions it registered for a thread's or the process's end, can still run
+    its code after the engine is gone (ADR 0431). }
+  TGocciaFFILibraryGuard = class
   private
     FHandle: TLibHandle;
     FPath: string;
     FClosed: Boolean;
-    FOwnerAttached: Boolean;
-    FDependentCount: Integer;
-
-    procedure Unload;
-  protected
-    function GetIsClosed: Boolean; override;
+    FInUse: Boolean;
   public
     { Loads ALoadPath — the path a capability check approved — while
       reporting APath, the spelling the script used, in Path and in errors.
@@ -37,18 +25,16 @@ type
       must be absolute. }
     constructor Create(const APath, ALoadPath: string;
       const AWithNeighbours: Boolean);
-    destructor Destroy; override;
 
-    procedure RetainDependent; override;
-    procedure ReleaseDependent; override;
-    procedure ReleaseOwner;
     function FindSymbol(const AName: string): Pointer;
     { The file the platform loader mapped, where it can say; see
       Goccia.DynamicLibraries.LoadedLibraryPath. }
     function LoadedPath: string;
-    function ClosedErrorMessage: string; override;
+    { Refuses every later FindSymbol, and unloads the library when none was
+      ever taken from it. }
     procedure Close;
 
+    property IsClosed: Boolean read FClosed;
     property Path: string read FPath;
   end;
 
@@ -63,7 +49,6 @@ uses
   SysUtils,
 
   Goccia.DiagnosticPaths,
-  Goccia.Error.Messages,
   Goccia.FileUtils;
 
 { APath, the library as the script named it, in a message: an absolute path as
@@ -89,7 +74,6 @@ constructor TGocciaFFILibraryGuard.Create(const APath, ALoadPath: string;
 begin
   inherited Create;
   FPath := APath;
-  FOwnerAttached := True;
   if AWithNeighbours then
     FHandle := LoadLibraryWithNeighbours(ALoadPath)
   else
@@ -97,56 +81,6 @@ begin
   if FHandle = NilHandle then
     raise Exception.Create('Failed to load library: ' +
       ShownLibraryPath(APath) + ShownLoadError(ALoadPath));
-end;
-
-destructor TGocciaFFILibraryGuard.Destroy;
-begin
-  Unload;
-  inherited;
-end;
-
-function TGocciaFFILibraryGuard.GetIsClosed: Boolean;
-begin
-  Result := FClosed;
-end;
-
-procedure TGocciaFFILibraryGuard.Unload;
-begin
-  if FHandle <> NilHandle then
-  begin
-    UnloadLibrary(FHandle);
-    FHandle := NilHandle;
-  end;
-end;
-
-procedure TGocciaFFILibraryGuard.RetainDependent;
-begin
-  // Logical close invalidates dependents but still defers physical unload.
-  Inc(FDependentCount);
-end;
-
-procedure TGocciaFFILibraryGuard.ReleaseDependent;
-begin
-  Assert(FDependentCount > 0);
-  Dec(FDependentCount);
-  if FDependentCount <> 0 then Exit;
-
-  if not FOwnerAttached then
-  begin
-    Free;
-    Exit;
-  end;
-
-  if FClosed then
-    Unload;
-end;
-
-procedure TGocciaFFILibraryGuard.ReleaseOwner;
-begin
-  Assert(FOwnerAttached);
-  FOwnerAttached := False;
-  if FDependentCount = 0 then
-    Free;
 end;
 
 function TGocciaFFILibraryGuard.LoadedPath: string;
@@ -163,11 +97,7 @@ begin
   if not Assigned(Result) then
     raise Exception.Create('Symbol not found: ' + AName + ' in ' +
       ShownLibraryPath(FPath));
-end;
-
-function TGocciaFFILibraryGuard.ClosedErrorMessage: string;
-begin
-  Result := SErrorFFIPointerLibraryClosed;
+  FInUse := True;
 end;
 
 procedure TGocciaFFILibraryGuard.Close;
@@ -175,8 +105,8 @@ begin
   if FClosed then Exit;
 
   FClosed := True;
-  if FDependentCount = 0 then
-    Unload;
+  if not FInUse then
+    UnloadLibrary(FHandle);
 end;
 
 end.

@@ -715,8 +715,8 @@ for (const bin of [RUNNER, BARE, REPL, TESTRUNNER, BUNDLER, BENCHRUNNER]) {
   if (!help.includes("--")) throw new Error(`${bin} --help missing options`);
   if (!help.includes("--warning-unsupported-features"))
     throw new Error(`${bin} --help missing --warning-unsupported-features`);
-  if (!help.includes("--deterministic"))
-    throw new Error(`${bin} --help missing --deterministic`);
+  if (!help.includes("--deterministic[=<seed>]"))
+    throw new Error(`${bin} --help missing --deterministic[=<seed>]`);
 }
 
 // -- --deterministic -----------------------------------------------------------
@@ -808,6 +808,76 @@ console.log("--deterministic child realms use stable distinct streams...");
     throw new Error(
       `Test262 realm deterministic expected ${bareRealmExpected}, got ${bareRealm.stdout.toString()}${bareRealm.stderr.toString()}`,
     );
+}
+
+console.log("--deterministic=<seed> (Loader + Bare + Test262)...");
+{
+  // SplitMix64 as docs/host-environment.md describes the profile's streams, apart from the engine's own code
+  const MASK = (1n << 64n) - 1n;
+  const INCREMENT = 0x9e3779b97f4a7c15n;
+  const mix = (value: bigint): bigint => {
+    value = ((value ^ (value >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK;
+    value = ((value ^ (value >> 27n)) * 0x94d049bb133111ebn) & MASK;
+    return value ^ (value >> 31n);
+  };
+  const draw = (seed: bigint, count: bigint): number =>
+    Number(mix((seed + count * INCREMENT) & MASK) >> 11n) / 2 ** 53;
+  const child = (seed: bigint): bigint => mix(seed ^ INCREMENT);
+
+  const source = '[Math.random(), Math.random(), Date.now()].join("|");\n';
+  const fromStdin = (args: string[], stdin: string) => {
+    const proc = spawnSync(args, { stdin: new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe" });
+    return { exitCode: proc.exitCode, stdout: proc.stdout.toString().trim(), stderr: proc.stderr.toString() };
+  };
+  // Bare and Test262 parse their own arguments: one after the seed must not reset it
+  const printed = new Set<string>();
+  for (const seed of [0n, 1n, 42n, BigInt(Number.MAX_SAFE_INTEGER)]) {
+    const flag = `--deterministic=${seed}`;
+    const expected = `${draw(seed, 1n)}|${draw(seed, 2n)}|0`;
+    printed.add(expected);
+    const loader = runLoaderJson(source, [flag]);
+    if (loader.json.files?.[0]?.result !== expected)
+      throw new Error(`Loader ${flag} expected ${expected}, got ${loader.json.files?.[0]?.result}${loader.stderr}`);
+    const bare = fromStdin([BARE, flag, "--print", "-"], source);
+    if (bare.stdout !== expected)
+      throw new Error(`Bare ${flag} expected ${expected}, got ${bare.stdout}${bare.stderr}`);
+    const shadow = runLoaderJson(
+      'const realm = new ShadowRealm(); [Math.random(), realm.evaluate("Math.random()")].join("|");\n',
+      [flag, "--unsafe-shadowrealm"],
+    );
+    const shadowExpected = `${draw(seed, 1n)}|${draw(child(seed), 1n)}`;
+    if (shadow.json.files?.[0]?.result !== shadowExpected)
+      throw new Error(`ShadowRealm ${flag} expected ${shadowExpected}, got ${shadow.json.files?.[0]?.result}${shadow.stderr}`);
+    const test262 = fromStdin([TEST262RUNNER, "--eval-host", flag, "--warning-unsupported-features"], "print(Math.random());\n");
+    if (test262.stdout !== String(draw(seed, 1n)))
+      throw new Error(`Test262 ${flag} expected ${draw(seed, 1n)}, got ${test262.stdout}${test262.stderr}`);
+  }
+  if (printed.size !== 4) throw new Error(`Each seed should print numbers of its own, got ${[...printed].join(", ")}`);
+
+  const repl = fromStdin([REPL, "--deterministic=42"], "Math.random();\n");
+  if (repl.exitCode !== 0 || !repl.stdout.includes(String(draw(42n, 1n))))
+    throw new Error(`REPL --deterministic=42 expected ${draw(42n, 1n)}, got: ${repl.stdout}${repl.stderr}`);
+  const bench = fromStdin(
+    [BENCHRUNNER, "-", "--deterministic=42", "--no-progress"],
+    `import { bench } from "goccia:microbench";\nconst drawn = Math.random();\nif (drawn !== ${draw(42n, 1n)}) throw new Error("drew " + drawn);\nbench("b", () => 1);\n`,
+  );
+  if (bench.exitCode !== 0)
+    throw new Error(`BenchmarkRunner --deterministic=42 should draw ${draw(42n, 1n)}: ${bench.stdout}${bench.stderr}`);
+
+  for (const [value, reason] of [
+    ["", "use a non-negative whole number"],
+    ["-1", "use a non-negative whole number"],
+    ["1.5", "use a non-negative whole number"],
+    ["true", "use a non-negative whole number"],
+    ["9007199254740992", "value is too large"],
+    ["99999999999999999999", "value is too large"],
+  ])
+    for (const args of [[RUNNER, "-"], [BARE, "-"], [TEST262RUNNER, "--eval-host"]]) {
+      const proc = fromStdin([...args, `--deterministic=${value}`], "1;\n");
+      const message = `Invalid value for --deterministic: ${value} (${reason})`;
+      if (proc.exitCode !== 1 || !`${proc.stdout}${proc.stderr}`.includes(message))
+        throw new Error(`${args[0]} should refuse seed "${value}" with "${message}", got exit ${proc.exitCode}: ${proc.stdout}${proc.stderr}`);
+    }
 }
 
 console.log("--deterministic keeps timeout clock live...");
@@ -1397,7 +1467,7 @@ console.log("--compat-non-strict-mode (Loader + Bundler + TestRunner + Bare)..."
     if (bundleNoFlag.exitCode === 0)
       throw new Error(`Bundler without --compat-non-strict-mode should fail unsupported with by default`);
     if (!bundleNoFlag.text().includes("SyntaxError") ||
-        !bundleNoFlag.text().includes("'with' statements require --compat-non-strict-mode"))
+        !bundleNoFlag.text().includes("'with' statements are not supported by default in GocciaScript"))
       throw new Error(`Bundler without --compat-non-strict-mode should report SyntaxError, got: ${bundleNoFlag.text()}`);
     if (existsSync(noFlagOut)) throw new Error("Bundler default failure should not write bytecode output");
 
@@ -2341,6 +2411,68 @@ const work = async (input) => {
       runs: "imports",
       async: true,
     }, small, { bound: 2.5, timeout: 300_000, test262Host: true });
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Closures over many variables (time that follows the count)...");
+{
+  // The engine keeps the captured variables of running functions in the order
+  // of their places on the stack. A variable captured below others moved all
+  // of those up, so closures that name n variables in another order took time
+  // in n squared: one closure that names two groups of them in turn, as the
+  // initializer of a class of private methods does, all inside one instruction
+  // (#4098), or one closure for each, from the last to the first (#4100). On
+  // x86-64 Linux the fixed engine gave 1.2 to 1.8 and 0.9 to 1.8, and the moves
+  // gave 7.4 to 11.1 and 6.7 to 9.4. The largest size has 64,000 variables,
+  // and a function can have about 65,000.
+  const tmp = mkdtemp("goccia-closure-captures-");
+  try {
+    const small = 4_000;
+    const maker = (size: number) => {
+      const indexes = Array.from({ length: size }, (_, i) => i);
+      return `export const make = () => {
+  let ${["a", "b"].map((group) => indexes.map((i) => `${group}${i} = ${i}`).join(", ")).join(",\n    ")};
+  return () => { ${indexes.map((i) => `a${i}; b${i};`).join(" ")} return a1 + b1; };
+};\n`;
+    };
+    for (const size of [small, small * GROWTH_FACTOR]) writeFileSync(join(tmp, `make-${size}.js`), maker(size));
+    expectGrowsLinearly("a closure over two groups of variables in turn", tmp, {
+      source: `import { make as makeSmall } from "./make-${small}.js";
+import { make as makeLarge } from "./make-${small * GROWTH_FACTOR}.js";
+const prepare = (size) => {
+  const make = size === ${small} ? makeSmall : makeLarge;
+  if (make()() !== 2) throw new Error("the closure should read its variables");
+  return make;
+};
+const work = (make) => make();`,
+      unit: "pairs of variables",
+      run: "closure",
+      runs: "closures",
+    }, small, { bound: 3.6, timeout: 300_000 });
+    for (const size of [small, small * GROWTH_FACTOR]) {
+      const indexes = Array.from({ length: size }, (_, i) => i);
+      writeFileSync(join(tmp, `each-${size}.js`), `export const each = () => {
+  let ${indexes.map((i) => `v${i} = ${i}`).join(", ")};
+  let last;
+  ${indexes.map((i) => `last = () => v${size - 1 - i};`).join("\n  ")}
+  return last;
+};\n`);
+    }
+    expectGrowsLinearly("a closure for each variable, from the last to the first", tmp, {
+      source: `import { each as eachSmall } from "./each-${small}.js";
+import { each as eachLarge } from "./each-${small * GROWTH_FACTOR}.js";
+const prepare = (size) => {
+  const each = size === ${small} ? eachSmall : eachLarge;
+  if (each()() !== 0) throw new Error("the last closure should read the first variable");
+  return each;
+};
+const work = (each) => each();`,
+      unit: "variables",
+      run: "function",
+      runs: "functions",
+    }, small, { bound: 3.6, timeout: 300_000 });
   } finally {
     clean(tmp);
   }
@@ -3976,7 +4108,8 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       ["a few entries in a rejection's callback, for larger ones", "for (const _ of Array(20).keys()) await Promise.resolve().then(text2).then((s) => { keep.push(s); }, () => { caught++; for (const _ of Array(9).keys()) keep.shift(); RECOVER });"],
       ["a cache's oldest small shared buffer", "if (round === 0) keep.length -= 40; for (const _ of Array(10).keys()) { try { shared.push(new SharedArrayBuffer(200000)); } catch (e) { caught++; shared.shift(); RECOVER } }"],
       ["a cache's oldest shared buffers", "if (round === 0) keep.length -= 40; try { for (const _ of Array(100).keys()) shared.push(new SharedArrayBuffer(1500000)); } catch (e) { caught++; shared.shift(); shared.shift(); RECOVER }"],
-      ["a cache's oldest entry in a rejection's callback", "for (const _ of Array(20).keys()) await Promise.resolve().then(entry).then((bytes) => { keep.push(bytes); }, () => { caught++; keep.shift(); RECOVER });"],
+      // (The callback takes a refusal of the push too: at some fill levels it is the list's own growth that is refused.)
+      ["a cache's oldest entry in a rejection's callback", "for (const _ of Array(20).keys()) await Promise.resolve().then(entry).then((bytes) => { keep.push(bytes); }).catch(() => { caught++; keep.shift(); RECOVER });"],
     ];
     for (const [name, round, own = `${setup} const text2 = big.repeat.bind(big, 2);`] of goesOn) {
       for (const recover of ["", "Goccia.gc();"]) {

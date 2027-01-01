@@ -32,7 +32,8 @@
   const ObjectProto = Object.prototype, SymToStringTag = Symbol.toStringTag;
   const lazy = n.lazy, force = lazy.force;
   // a promise's [[PromiseIsHandled]] and state, and the record of a notification about it (ADR 0282)
-  const promiseHandled = n.promiseHandled, promiseState = n.promiseState, rejectionNotified = n.rejectionNotified;
+  const promiseHandled = n.promiseHandled, promiseState = n.promiseState;
+  const nextRejected = n.nextRejected, rejectionNotified = n.rejectionNotified;
   // Web IDL unsigned long: ToNumber, which throws for a BigInt or a Symbol, then truncated modulo 2^32
   const toUint32 = (v) => { const x = +v; return NumberIsFinite(x) ? MathTrunc(x) >>> 0 : 0; };
 
@@ -809,8 +810,7 @@
   // failure, the report a browser would write to its console (ADR 0124)
   shared.rejectionTask = (task, handled) => {
     if (handled) { fireRejection('rejectionhandled', false, task); return; }
-    for (let i = 0; i < task.length; i++) {
-      const p = task[i];
+    for (let p = nextRejected(task); p; p = nextRejected(task)) {
       if (promiseHandled(p)) continue;
       const notCanceled = fireRejection('unhandledrejection', true, p);
       rejectionNotified(p, !notCanceled);

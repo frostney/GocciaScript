@@ -72,12 +72,14 @@ groups:
     - scripts/engine/resultscan.py
     - scripts/test262-patches/**
     - fixtures/ffi/**
-  # What the shared library is built from besides the sources, and its C test (docs/build-system.md, Shared Library).
+  # What the shared library is built from besides the sources, and its tests from C and other languages
+  # (docs/build-system.md, Shared Library).
   library:
     - lwpt.toml
     - lwpt.cfg
     - lwpt.lock
     - scripts/library/**
+    - examples/libgoccia/**
     # its package
     - LICENSE
     - packaging/THIRD-PARTY-LICENSES.txt
@@ -156,6 +158,9 @@ workflows:
         # the WebAssembly host the site shares with the npm package
         - packages/gocciascript/src/**
         - packages/gocciascript/tsconfig.json
+        # the package's facts, which the WebAssembly page's test holds the page to
+        - packages/gocciascript/publish.json
+        - packages/gocciascript/README.md
         # the fetch device's protocol, which the site's tests hold to the engine's
         - source/engine/Goccia.Fetch.pas
         - .lwpt/modules/httpclient/packages/httpclient/source/HTTPClient.ContentCodings.pas
@@ -184,11 +189,15 @@ workflows:
         - website/source.config.ts
         - website/scripts/ensure-generated-manifest.ts
         - website/scripts/build-examples.ts
+        - website/scripts/lib/page-files.ts
         - website/src/lib/**
         - website/src/workers/**
         - website/src/__tests__/wasm-*.ts
         - website/src/__tests__/examples.test.ts
         - website/src/__tests__/sandbox-samples.test.ts
+        - website/src/__tests__/webassembly-samples.test.ts
+        - website/src/__tests__/example-run.test.ts
+        - examples/**
         - website/src/__tests__/fetch-device-xhr.ts
         - packages/gocciascript/src/**
         - packages/gocciascript/tsconfig.json
@@ -200,6 +209,15 @@ workflows:
         - packages/gocciascript/scripts/**
         - packages/gocciascript/src/**
         - packages/gocciascript/tests/**
+        # the code of the website's WebAssembly page, which the tests run, and its imports
+        - website/tsconfig.json
+        - website/src/lib/format-memory.ts
+        - website/src/lib/github.ts
+        - website/src/lib/install-commands.ts
+        - website/src/lib/positioning.ts
+        - website/src/lib/run-sample.ts
+        - website/src/lib/site-url.ts
+        - website/src/lib/webassembly.ts
         - scripts/lib/**
         - LICENSE
         - packaging/THIRD-PARTY-LICENSES.txt
@@ -296,4 +314,4 @@ workflows:
       reads: ["@engine", "@library", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/several-engines-test.pas, scripts/engine/sandbox-host-nesting-test.pas, scripts/engine/unit-fpc.sh, scripts/engine/ci/step.sh, scripts/engine/ci/step-test.sh, scripts/engine/ci/platform-build.sh]
       checks: [scripts/engine/limit-timer-on-time-test.pas, scripts/engine/test-deadline-end-test.pas]
     platform-test:
-      reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**, scripts/engine/ci/platform-library.sh, scripts/engine/ci/platform-test.sh]
+      reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**, scripts/engine/cli-options-test.sh, scripts/engine/ci/platform-library.sh, scripts/engine/ci/platform-test.sh]

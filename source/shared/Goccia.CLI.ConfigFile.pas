@@ -75,8 +75,9 @@ procedure RegisterConfigParser(const AExtension: string;
   Unknown keys are silently skipped (config files may contain
   keys for other subsystems).
   A removed option's key or a command-line-only key raises TCLIUsageError; a
-  flag whose value is not exactly true or false raises TParseError. Options
-  marked RequiresTrust are skipped. }
+  flag whose value is not exactly true or false raises TParseError, and so
+  does a seed flag (TGocciaSeedFlagOption) whose value is not a number either.
+  Options marked RequiresTrust are skipped. }
 procedure ApplyConfigEntries(const AEntries: TConfigEntryArray;
   const AOptions: TOptionArray);
 
@@ -90,6 +91,10 @@ procedure ApplyConfigEntries(const AEntries: TConfigEntryArray;
   result is empty when no nearer config gives a value either. }
 function EffectiveConfigEntries(const AEntries: TConfigEntryArray;
   const AOption: TOptionBase): TConfigEntryArray;
+
+{ The path that the value AWritten of the config file AConfigPath names: a
+  relative one is against that config's directory. }
+function ResolveConfigPath(const AWritten, AConfigPath: string): string;
 
 { Whether the config file AConfig is ABase or extends it, through any number of
   levels. Both are SourcePaths of AEntries, in ParseConfigFile's order. }
@@ -157,6 +162,13 @@ function TryFindConfigEntry(const AEntries: TConfigEntryArray;
 function ResolveFlagOption(const AFlag: TFlagOption;
   const AFileConfig: TConfigEntryArray): Boolean;
 
+{ As ResolveFlagOption for a flag that can carry a seed, with the seed of the
+  place that turned it on: the command line's flag without a seed is seed 0,
+  whatever a config says. ASeed is 0 when the flag is off. The per-file
+  entries have passed ValidateConfigEntries. }
+function ResolveSeedFlagOption(const AFlag: TGocciaSeedFlagOption;
+  const AFileConfig: TConfigEntryArray; out ASeed: Int64): Boolean;
+
 implementation
 
 uses
@@ -175,6 +187,9 @@ const
     own text, as UTF-16, rather than from the option (Goccia.CLI.FileEngine's
     DefineVirtualModules): a value with an unpaired surrogate loses nothing }
   CONFIG_KEY_READ_AGAIN_FROM_CONFIG = 'module';
+  { a boolean entry's Value }
+  CONFIG_TRUE = 'true';
+  CONFIG_FALSE = 'false';
 
 { ── Parser registry ────────────────────────────────────────── }
 
@@ -270,7 +285,7 @@ type
 
 function TConfigJSONParser.CurrentKey: string;
 begin
-  if FInNestedObject and (FChildKey <> '') then
+  if FInNestedObject then
     Result := FTopKey + NESTED_KEY_SEPARATOR + FChildKey
   else
     Result := FTopKey;
@@ -340,9 +355,9 @@ begin
   if FSkipDepth > 0 then
     Exit;
   if AValue then
-    AddScalar('true', cvkBoolean)
+    AddScalar(CONFIG_TRUE, cvkBoolean)
   else
-    AddScalar('false', cvkBoolean);
+    AddScalar(CONFIG_FALSE, cvkBoolean);
 end;
 
 procedure TConfigJSONParser.OnString(const AValue: string);
@@ -379,9 +394,8 @@ begin
     Exit;
   if (FDepth = 2) and (FArrayDepth = 0) then
   begin
-    FInNestedObject := True;
-    FChildKey := '';
     AddEntry('', cvkObject, False);
+    FInNestedObject := True;
   end;
 end;
 
@@ -601,6 +615,13 @@ begin
       raise TParseError.CreateFmt('%s: "%s" must be true or false, got %s',
         [ConfigEntryLocation(AEntry), AEntry.Key, DescribeFlagValue(AEntry)]);
   end
+  else if AOption is TGocciaSeedFlagOption then
+  begin
+    if not (AEntry.Kind in [cvkBoolean, cvkNumber]) or AEntry.InArray then
+      raise TParseError.CreateFmt(
+        '%s: "%s" must be true, false or a seed, got %s',
+        [ConfigEntryLocation(AEntry), AEntry.Key, DescribeFlagValue(AEntry)]);
+  end
   else if AOption is TRepeatableOption then
   begin
     if AEntry.Kind in [cvkUnsupported, cvkObject] then
@@ -635,6 +656,15 @@ begin
   Result := not AOption.RequiresTrust;
 end;
 
+{ Whether a checked entry turns AOption on or off, as a flag's always does
+  and a seed flag's does when it is no seed }
+function IsFlagValue(const AEntry: TConfigEntry;
+  const AOption: TOptionBase): Boolean;
+begin
+  Result := (AOption is TFlagOption) or
+    ((AOption is TGocciaSeedFlagOption) and (AEntry.Kind = cvkBoolean));
+end;
+
 procedure ValidateConfigEntries(const AEntries: TConfigEntryArray;
   const AOptions: TOptionArray);
 var
@@ -648,7 +678,8 @@ begin
       Continue;
     { a value of another kind of option is read, and judged, where it is used }
     if not (Option is TInt64Option) or
-       (AEntries[I].Kind in [cvkEmptyArray, cvkObject]) then
+       (AEntries[I].Kind in [cvkEmptyArray, cvkObject]) or
+       IsFlagValue(AEntries[I], Option) then
       Continue;
     try
       Option.CheckValue(AEntries[I].Value);
@@ -711,6 +742,17 @@ begin
   Result := Copy(Result, FoundCount - Count, Count);
 end;
 
+function ResolveConfigPath(const AWritten, AConfigPath: string): string;
+begin
+  { `C:x` is against the working directory of its drive, not the config's. }
+  if IsAbsoluteHostPath(AWritten)
+     {$IFNDEF UNIX}or (ExtractFileDrive(AWritten) <> ''){$ENDIF} then
+    Result := ExpandHostFileName(AWritten)
+  else
+    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
+      ExtractFileDir(AConfigPath)) + AWritten);
+end;
+
 function ConfigIsOrExtends(const AEntries: TConfigEntryArray;
   const AConfig, ABase: string): Boolean;
 var
@@ -729,10 +771,10 @@ end;
 procedure ApplyConfigEntry(const AEntry: TConfigEntry;
   const AOption: TOptionBase);
 begin
-  if AOption is TFlagOption then
+  if IsFlagValue(AEntry, AOption) then
   begin
-    if AEntry.Value = 'true' then
-      AOption.Apply('');
+    if AEntry.Value = CONFIG_TRUE then
+      AOption.ApplyExplicit('', False);
     Exit;
   end;
   try
@@ -983,9 +1025,27 @@ begin
   if AFlag.FromCommandLine then
     Result := True
   else if FindOptionConfigEntry(AFileConfig, AFlag, ValueStr) then
-    Result := ValueStr = 'true'
+    Result := ValueStr = CONFIG_TRUE
   else
     Result := AFlag.Present;
+end;
+
+function ResolveSeedFlagOption(const AFlag: TGocciaSeedFlagOption;
+  const AFileConfig: TConfigEntryArray; out ASeed: Int64): Boolean;
+var
+  ValueStr: string;
+begin
+  if AFlag.FromCommandLine or
+     not FindOptionConfigEntry(AFileConfig, AFlag, ValueStr) then
+  begin
+    Result := AFlag.Present;
+    ASeed := AFlag.ValueOr(0);
+    Exit;
+  end;
+  Result := ValueStr <> CONFIG_FALSE;
+  ASeed := 0;
+  if Result and (ValueStr <> CONFIG_TRUE) then
+    ASeed := AFlag.Parse(ValueStr);
 end;
 
 initialization
