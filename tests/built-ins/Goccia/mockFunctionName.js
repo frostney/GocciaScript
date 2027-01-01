@@ -83,6 +83,11 @@ describe("the mock name of a spy", () => {
     expect(spyOn(store, "size", "get").getMockName()).toBe("get size");
   });
 
+  test("is Mock on a getter or setter that the property does not have", () => {
+    expect(spyOn({ size: 1 }, "size", "get").getMockName()).toBe("Mock");
+    expect(spyOn({ size: 1 }, "size", "set").getMockName()).toBe("Mock");
+  });
+
   test.each([
     ["mockClear", "stored"],
     ["mockReset", "save"],
