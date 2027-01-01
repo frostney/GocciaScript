@@ -145,9 +145,10 @@ threadvar
   { callback handles by id (each slot released when closed or at FFIDone), their callables (CbFns, an array by
     id), FFICallback's prototype and its internal slot }
   Cbs: array of TCb;
-  { ids of call-scoped callbacks a call closed (no script value names them): NewCallback takes one before it grows
-    Cbs }
+  { ids of callbacks that are closed and that no script value names: NewCallback takes one before it grows Cbs. The
+    first FreeCbCount count; as long as Cbs, so that closing a callback needs no memory }
   FreeCbs: array of Integer;
+  FreeCbCount: Integer;
   { thread-owned: the callbacks that its engines have open: native code can call any of them during any call }
   OpenCbs: Integer;
   CbFns, CbProto, CbCloseFn: TValue;
@@ -1086,6 +1087,16 @@ begin
   if Result then Id := Trunc(NumOf(S));
 end;
 
+{ room for the next calls under way in CallFailed and CallPending, where a callback's failure needs no memory: no
+  exception may leave it through the native code }
+procedure GrowCallDepth;
+var I, N: Integer;
+begin
+  N := Length(CallFailed) + 8;
+  for I := Length(CallFailed) to N - 1 do DefineElemRaw(CallPending, I, VUndefined);
+  SetLength(CallFailed, N);
+end;
+
 { a callback of the running bound call failed with Pending: the first failure is kept for after native code
   returns, and the later callbacks of that call are skipped }
 procedure CallbackFailed;
@@ -1336,14 +1347,30 @@ type
     RaisedAt: CodePointer;
   end;
 
+{ in the handler of an EOutOfMemory: the failure is that exception, which the caller's run ends with }
+procedure TakeRefusal(var Failure: TCbFailure);
+begin
+  Failure.Failed := True;
+  Failure.RaisedAt := ExceptAddr;
+  Failure.Raised := TObject(AcquireExceptionObject);
+end;
+
 { a callback that another engine's call is waiting for, as a native call of its own: its failure is not one of the call
   that this engine may have under way further up the stack. Refusal, unless empty, is why it does not run }
 procedure RunCallbackForAnother(Id: Integer; var State: TGocciaFFICallbackMachineState; const Refusal: UnicodeString;
   out Failure: TCbFailure);
-var Outer: Integer;
+var Outer, Base: Integer;
 begin
   Failure := Default(TCbFailure);
-  if CallDepth >= Length(CallFailed) then SetLength(CallFailed, CallDepth + 8);
+  try
+    if CallDepth >= Length(CallFailed) then GrowCallDepth;
+  except
+    on EOutOfMemory do
+    begin
+      TakeRefusal(Failure);
+      Exit;
+    end;
+  end;
   CallFailed[CallDepth] := Refusal <> '';
   Inc(CallDepth);
   Outer := CallLib;
@@ -1356,17 +1383,32 @@ begin
   if not Failure.Failed then Exit;
   Failure.Raised := TakeHostException(Failure.RaisedAt);
   { (the entry further up the stack has a limit's end or a stop to report itself) }
-  if Refusal <> '' then Failure.Text := Refusal
-  else if AbortKind <> 0 then Failure.Text := AbortErrorName + ': ' + AbortErrorMessage
-  else if Failure.Raised = nil then
-  begin
-    GetElemV(CallPending, MkInt(CallDepth), Pending);
-    PushRoot(Pending);
-    Pending := VUndefined;
-    Failure.Text := ThrownText(RootAt(TempTop - 1));
-    PopRoots(1);
+  Base := TempTop;
+  try
+    if Refusal <> '' then Failure.Text := Refusal
+    else if AbortKind <> 0 then Failure.Text := AbortErrorName + ': ' + AbortErrorMessage
+    else if Failure.Raised = nil then
+    begin
+      GetElemV(CallPending, MkInt(CallDepth), Pending);
+      PushRoot(Pending);
+      Pending := VUndefined;
+      Failure.Text := ThrownText(RootAt(TempTop - 1));
+    end;
+  except
+    on EOutOfMemory do TakeRefusal(Failure);
   end;
+  PopRoots(TempTop - Base);
   DefineElemRaw(CallPending, CallDepth, VUndefined);
+end;
+
+{ an error for the call that waits for the callback; or, without the memory for one, the exception that says so }
+procedure ThrowForCaller(const Text: UnicodeString);
+begin
+  try
+    ThrowError('Error', Text);
+  except
+    on EOutOfMemory do CarryHostException;
+  end;
 end;
 
 { the slots' dispatch hook }
@@ -1388,7 +1430,7 @@ begin
   begin
     if Refusal <> '' then
     begin
-      ThrowError('Error', Refusal);
+      ThrowForCaller(Refusal);
       CallbackFailed;
     end;
     RunCallbackGuarded(Id, AState, Refusal = '');
@@ -1400,7 +1442,7 @@ begin
   { the failure is the caller's now: a host's exception goes on, and a script's error is one of its own }
   if not Failure.Failed then Exit;
   if Failure.Raised <> nil then HoldHostException(Failure.Raised, Failure.RaisedAt)
-  else ThrowError('Error', Failure.Text);
+  else ThrowForCaller(Failure.Text);
   CallbackFailed;
 end;
 
@@ -1420,12 +1462,28 @@ begin
   Result := True;
 end;
 
+{ one more entry of Cbs, a free one, with its row of CbFns }
+procedure AddFreeCb;
+var Id: Integer;
+begin
+  Id := Length(Cbs);
+  SetLength(FreeCbs, Id + 1);
+  DefineElemRaw(CbFns, Id, VUndefined);
+  SetLength(Cbs, Id + 1);
+  Cbs[Id].Slot := -1;
+  Cbs[Id].Closed := True;
+  FreeCbs[FreeCbCount] := Id;
+  Inc(FreeCbCount);
+end;
+
 { a callback of descriptor D calling Fn: its signature compiled and a native slot taken; False with a RangeError
-  for a layout or the slots past their limits }
+  for a layout or the slots past their limits. What can be refused memory comes before the slot }
 function NewCallback(D: TGocciaFFITypeDescriptor; Fn: TValue; out Id: Integer): Boolean;
 var Sig: TGocciaFFICompiledSignature;
   Loc: TGocciaFFIHiddenResultLocation; HSize: NativeUInt; FSize, ArgBytes: LongWord; Code: Pointer; Slot: Integer; Target: PCbTarget;
 begin
+  Sig := nil;
+  Target := nil;
   PushRoot(Fn);
   try
     if not CompileCallbackType(D, Sig) then Exit(False);
@@ -1447,7 +1505,8 @@ begin
       FSize := Sig.ReturnPlanPointer^.Placements[0].Size;
     if D.CallbackStdcall and (Sig.ABI = fabiI386Win) then ArgBytes := Sig.StackSize;
     {$IFEND}
-    if Length(FreeCbs) > 0 then Id := FreeCbs[High(FreeCbs)] else Id := Length(Cbs);
+    if FreeCbCount = 0 then AddFreeCb;
+    Id := FreeCbs[FreeCbCount - 1];
     New(Target);
     Target^.Engine := CurrentEngine;
     Target^.Id := Id;
@@ -1455,13 +1514,9 @@ begin
       Slot := AllocateFFICallbackSlot(Target, Loc, HSize, FSize, ArgBytes, Code);
     except
       on E: EOutOfMemory do
-      begin
-        Dispose(Target);
-        Sig.Free;
         Exit(ThrowError('RangeError', Format(SErrorFFICallbackSlotLimit, [MAX_FFI_CALLBACK_SLOTS])));
-      end;
     end;
-    if Id < Length(Cbs) then SetLength(FreeCbs, Length(FreeCbs) - 1) else SetLength(Cbs, Id + 1);
+    Dec(FreeCbCount);
     D.AddReference;
     Cbs[Id].Desc := D;
     Cbs[Id].Sig := Sig;
@@ -1470,10 +1525,15 @@ begin
     Cbs[Id].Code := Code;
     Cbs[Id].Closed := False;
     Cbs[Id].Kept := False;
+    { the entry has them now }
+    Sig := nil;
+    Target := nil;
     Inc(OpenCbs);
     DefineElemRaw(CbFns, Id, RootAt(TempTop - 1));
     Result := True;
   finally
+    if Target <> nil then Dispose(Target);
+    Sig.Free;
     PopRoots(1);
   end;
 end;
@@ -1508,6 +1568,19 @@ begin
     ReleaseSlot(Cbs[Id]);
   end;
   DefineElemRaw(CbFns, Id, VUndefined);
+end;
+
+{ closes a callback that no script value names: its entry is free again, unless a function pointer leads to it }
+procedure RetireCallback(Id: Integer);
+begin
+  CloseCallback(Id);
+  Cbs[Id].Sig.Free;
+  Cbs[Id].Sig := nil;
+  Cbs[Id].Desc.ReleaseReference;
+  Cbs[Id].Desc := nil;
+  if Cbs[Id].Kept then Exit;
+  FreeCbs[FreeCbCount] := Id;
+  Inc(FreeCbCount);
 end;
 
 function NewCallbackObject(Id: Integer): TValue;
@@ -1655,7 +1728,7 @@ var Id, I, N, Fixed, Lib, ResultLib, OuterLib, CbId, VAId: Integer; B: ^TBound; 
   ArgData, ResultStorage: TBytes; Strs: array of TBytes; TempCbs: array of Integer; T, AT: TGocciaFFITypeDescriptor;
   S, V, Tail: TValue; P: PByte; Q: Pointer; Combined: array of TGocciaFFITypeDescriptor; Name: UnicodeString;
   HasCallbacks, Failed: Boolean; TailRoot: Integer; PassedCbs, PassedFns: array of Integer; Held: TExternalBytesHeld;
-  Place: TPlace; Data: PByte;
+  Place: TPlace; Data: PByte; TempCbCount: Integer;
 
   { the variadic tail is read from its root slot: a collection (CollectMinor before pass 2, or one a conversion
     runs) moves the array and updates the slot, not the local Tail }
@@ -1713,7 +1786,7 @@ begin
   end;
   PushRoot(Tail);
   TailRoot := TempTop - 1;
-  SetLength(TempCbs, 0);
+  TempCbCount := 0;
   SetLength(PassedCbs, 0);
   try
     SetLength(ArgData, Sig.ArgumentDataSize + 1);
@@ -1748,10 +1821,11 @@ begin
         end
         else if IsCallable(V) then
         begin
-          { call-scoped: closed when the call returns }
+          { call-scoped: closed when the call returns, so the room to list it comes first }
+          SetLength(TempCbs, TempCbCount + 1);
           if not NewCallback(T, V, CbId) then Exit(False);
-          SetLength(TempCbs, Length(TempCbs) + 1);
-          TempCbs[High(TempCbs)] := CbId;
+          TempCbs[TempCbCount] := CbId;
+          Inc(TempCbCount);
         end
         else
           Exit(ThrowTypeError(SErrorFFICallbackArgumentValue));
@@ -1811,7 +1885,7 @@ begin
       end;
     end;
     { the call, its callbacks' first failure rethrown after it returns }
-    if CallDepth >= Length(CallFailed) then SetLength(CallFailed, CallDepth + 8);
+    if CallDepth >= Length(CallFailed) then GrowCallDepth;
     CallFailed[CallDepth] := False;
     Inc(CallDepth);
     OuterLib := CallLib;
@@ -1846,19 +1920,7 @@ begin
     Result := UnmarshalScalar(T, FFIAlignBuffer(@ResultStorage[0]), ResultLib, Res);
   finally
     PopRoots(1);
-    for I := 0 to High(TempCbs) do
-    begin
-      CloseCallback(TempCbs[I]);
-      { a call-scoped callback has no handle a script holds: its entry is reused (NewCallback), unless a function
-        pointer leads to it }
-      Cbs[TempCbs[I]].Sig.Free;
-      Cbs[TempCbs[I]].Sig := nil;
-      Cbs[TempCbs[I]].Desc.ReleaseReference;
-      Cbs[TempCbs[I]].Desc := nil;
-      if Cbs[TempCbs[I]].Kept then Continue;
-      SetLength(FreeCbs, Length(FreeCbs) + 1);
-      FreeCbs[High(FreeCbs)] := TempCbs[I];
-    end;
+    for I := 0 to TempCbCount - 1 do RetireCallback(TempCbs[I]);
     CallSig.Free;
   end;
 end;
@@ -2086,7 +2148,7 @@ begin
     except
       on E: Exception do
       begin
-        if IsEngineFault(E) then raise;
+        if IsEngineFault(E) or (E is EOutOfMemory) then raise;
         Exit(ThrowTypeError(E.Message));
       end;
     end;
@@ -2109,7 +2171,7 @@ begin
     except
       on Ex: Exception do
       begin
-        if IsEngineFault(Ex) then raise;
+        if IsEngineFault(Ex) or (Ex is EOutOfMemory) then raise;
         Exit(ThrowTypeError(Ex.Message));
       end;
     end;
@@ -2134,8 +2196,8 @@ begin
   except
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
       Sig.Free;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowTypeError(E.Message));
     end;
   end;
@@ -2170,7 +2232,7 @@ begin
   except
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowTypeError(E.Message));
     end;
   end;
@@ -2280,7 +2342,7 @@ var LibPath, ShownLib, RawLoadPath, LoadPath, URLPath, PinnedLoadPath, PinnedPat
     except
       on E: Exception do
       begin
-        if IsEngineFault(E) then raise;
+        if IsEngineFault(E) or (E is EOutOfMemory) then raise;
         if not AuditOpen(False, LibPath, UTF8Decode(E.Message)) then Exit(False);
         Exit(ThrowTypeError(UTF8Decode(E.Message)));
       end;
@@ -2452,7 +2514,7 @@ begin
     except
       on E: Exception do
       begin
-        if IsEngineFault(E) then raise;
+        if IsEngineFault(E) or (E is EOutOfMemory) then raise;
         Exit(VerifyProvider(LoadPath, False));
       end;
     end;
@@ -2472,7 +2534,7 @@ begin
     except
       on E: Exception do
       begin
-        if IsEngineFault(E) then raise;
+        if IsEngineFault(E) or (E is EOutOfMemory) then raise;
         {$IFDEF LINUX}
         if NeededError <> '' then Exit(ThrowTypeError('Failed to load library: ' + ShownLib + NeededError));
         {$ENDIF}
@@ -2553,7 +2615,7 @@ begin
     except
       on E: Exception do
       begin
-        if IsEngineFault(E) then raise;
+        if IsEngineFault(E) or (E is EOutOfMemory) then raise;
         Exit(ThrowTypeError(E.Message));
       end;
     end;
@@ -2584,7 +2646,7 @@ begin
     except
       on Ex: Exception do
       begin
-        if IsEngineFault(Ex) then raise;
+        if IsEngineFault(Ex) or (Ex is EOutOfMemory) then raise;
         Exit(ThrowTypeError(Ex.Message));
       end;
     end;
@@ -2650,7 +2712,12 @@ begin
     { a persistent handle, open until closed }
     if not IsCallable(ArgOf(Args, Argc, 1)) then Exit(ThrowTypeError(SErrorFFICallbackCreateCallable));
     if not NewCallback(D, Args[1], Id) then Exit(False);
-    Res := NewCallbackObject(Id);
+    try
+      Res := NewCallbackObject(Id);
+    except
+      RetireCallback(Id);
+      raise;
+    end;
     Exit(True);
   end;
   if not D.IsAggregate then Exit(ThrowTypeError(SErrorFFITypeCannotCreateValue));
@@ -2945,6 +3012,7 @@ begin
   end;
   Cbs := nil;
   FreeCbs := nil;
+  FreeCbCount := 0;
   for I := 0 to High(VATypes) do
     for K := 0 to High(VATypes[I]) do VATypes[I][K].ReleaseReference;
   VATypes := nil;
@@ -2985,6 +3053,7 @@ begin
   FreeRootCount := 0;
   Cbs := nil;
   FreeCbs := nil;
+  FreeCbCount := 0;
   CallFailed := nil;
   VATypes := nil;
 end;

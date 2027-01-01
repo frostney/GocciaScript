@@ -195,7 +195,9 @@ type
     Refs: LongInt;
     constructor Create;
     destructor Destroy; override;
+    procedure Reserve(ACount: Integer);
     procedure List(Finished: TObject);
+    procedure Unlist(AIndex: Integer);
     procedure Release;
   end;
 
@@ -282,7 +284,9 @@ threadvar
   { the engine's fetch transport (nil: none) }
   Transport: IGocciaFetchTransport;
   Owner: TFetchOwner;
+  { the first PendingCount are in use }
   Pendings: array of TPendingFetch;
+  PendingCount: Integer;
   NextId: Integer;
   SettleFn, PendingCompletions: TValue;
   { the prelude's fetch tasks, a JS array of functions (fetchRegister's third argument) }
@@ -314,16 +318,38 @@ destructor TFetchOwner.Destroy;
 begin
   Connections.Free;
   Done.Free;
-  RTLEventDestroy(Wake);
+  { nil when the system had no memory for it }
+  if Wake <> nil then RTLEventDestroy(Wake);
   DoneCriticalSection(Lock);
   inherited Destroy;
 end;
 
-{ a finished request listed, under Lock }
+{ room in Done for ACount finished requests }
+procedure TFetchOwner.Reserve(ACount: Integer);
+begin
+  EnterCriticalSection(Lock);
+  try
+    if Done.Capacity < ACount then Done.Capacity := ACount * 2 + 4;
+  finally
+    LeaveCriticalSection(Lock);
+  end;
+end;
+
+{ a finished request listed, under Lock. Each is an entry's of Pendings, which reserved its place (Fetch_Start): a worker
+  that the system had no memory for a place would leave its fetch waiting without end }
 procedure TFetchOwner.List(Finished: TObject);
 begin
   Done.Add(Finished);
   if AlsoWakes <> nil then RTLEventSetEvent(AlsoWakes);
+end;
+
+{ one taken off the list, under Lock. TList.Delete makes a long list that got short smaller, which asks for memory and
+  gives back the places of the requests that still run }
+procedure TFetchOwner.Unlist(AIndex: Integer);
+var I: Integer;
+begin
+  for I := AIndex to Done.Count - 2 do Done[I] := Done[I + 1];
+  Done.Count := Done.Count - 1;
 end;
 
 procedure TFetchOwner.Release;
@@ -925,44 +951,39 @@ end;
 { the finished workers of cancelled requests freed, with their entries, their hop decisions audited first; False when
   the sink could not record one (every worker is freed all the same) }
 function ReapCancelled: Boolean;
-var I, K: Integer; W: TFetchWorker; Keep, Free_: TList;
+var I, K: Integer; W: TFetchWorker; P: TPendingFetch;
 begin
   Result := True;
   if Owner = nil then Exit;
-  Free_ := TList.Create;
-  try
+  repeat
+    W := nil;
     EnterCriticalSection(Owner.Lock);
     try
-      Keep := TList.Create;
-      try
-        { an exchange is never listed cancelled: an abort takes it off the list }
-        for I := 0 to Owner.Done.Count - 1 do
-          if (TObject(Owner.Done[I]) is TFetchWorker) and TFetchWorker(Owner.Done[I]).Cancelled then
-            Free_.Add(Owner.Done[I])
-          else
-            Keep.Add(Owner.Done[I]);
-        Owner.Done.Assign(Keep);
-      finally
-        Keep.Free;
-      end;
+      { an exchange is never listed cancelled: an abort takes it off the list }
+      for I := 0 to Owner.Done.Count - 1 do
+        if (TObject(Owner.Done[I]) is TFetchWorker) and TFetchWorker(Owner.Done[I]).Cancelled then
+        begin
+          W := TFetchWorker(Owner.Done[I]);
+          Owner.Unlist(I);
+          Break;
+        end;
     finally
       LeaveCriticalSection(Owner.Lock);
     end;
-    for I := 0 to Free_.Count - 1 do
-    begin
-      W := TFetchWorker(Free_[I]);
-      JoinThread(W);
+    if W = nil then Exit;
+    JoinThread(W);
+    try
       K := PendingIndex(W.Id);
       if K >= 0 then
       begin
-        if Result then Result := AuditCancelledHops(W, Pendings[K]);
+        P := Pendings[K];
         RemovePending(K);
+        if Result then Result := AuditCancelledHops(W, P);
       end;
+    finally
       W.Free;
     end;
-  finally
-    Free_.Free;
-  end;
+  until False;
 end;
 
 { whether entry P has started: on its worker, or with the transport }
@@ -976,7 +997,7 @@ function RunningCount: Integer;
 var I: Integer;
 begin
   Result := 0;
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if Started(Pendings[I]) then Inc(Result);
 end;
 
@@ -1044,6 +1065,11 @@ begin
       X.Cancel;
       Exit(False);
     end;
+    on EOutOfMemory do
+    begin
+      X.Cancel;
+      raise;
+    end;
     on E: Exception do
     begin
       if IsEngineFault(E) then AbortOnEngineFault('<fetch transport>', E);
@@ -1061,7 +1087,7 @@ end;
   is set forward on macOS, where the HTTP client reads the wall clock (frostney/lwpt#725). Both are read when the
   request starts: the time it waited for a slot is already off them. False as StartExchange's }
 function StartWorker(var P: TPendingFetch): Boolean;
-var W: TFetchWorker; Timeout, SignalMs: Int64; Now_: QWord; T: IGocciaFetchTransport;
+var W: TFetchWorker; Cancellation: TNetworkCancellation; Timeout, SignalMs: Int64; Now_: QWord; T: IGocciaFetchTransport;
 begin
   if HostFetchSet then T := nil else T := Transport;
   if (T <> nil) or HostFetchSet then Exit(StartExchange(P, T));
@@ -1075,7 +1101,14 @@ begin
     if (Timeout = 0) or (SignalMs + FETCH_DEADLINE_SLACK_MS < Timeout) then
       Timeout := SignalMs + FETCH_DEADLINE_SLACK_MS;
   end;
-  W := TFetchWorker.Create(True, FETCH_WORKER_STACK_SIZE);
+  Cancellation := TNetworkCancellation.Create;
+  try
+    W := TFetchWorker.Create(True, FETCH_WORKER_STACK_SIZE);
+  except
+    Cancellation.Release;
+    raise;
+  end;
+  W.Cancellation := Cancellation;
   W.FreeOnTerminate := False;
   W.Owner := Owner;
   InterlockedIncrement(Owner.Refs);
@@ -1088,7 +1121,6 @@ begin
   W.TimeoutMs := Integer(Min(Timeout, High(Integer)));
   W.MaxBytes := MaxResponseBytes;
   W.Caps := Caps;
-  W.Cancellation := TNetworkCancellation.Create;
   P.Worker := W;
   { the worker has its own copies now }
   P.Headers := nil;
@@ -1107,14 +1139,14 @@ begin
   Result := True;
   if (Interrupt <> 0) or LimitDeadlinePassed then Exit;
   Running := RunningCount;
-  if Running = Length(Pendings) then Exit;
+  if Running = PendingCount then Exit;
   if Running >= MAX_FETCH_WORKERS then
   begin
     Result := ReapCancelled;
     if not Result then Exit;
     Running := RunningCount;
   end;
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
   begin
     if Running >= MAX_FETCH_WORKERS then Exit;
     { read for each request: handing one to a transport takes the time its Fetch takes. The run's deadline is read
@@ -1220,31 +1252,39 @@ begin
   { collects when the entry does not fit yet; re-read Args[6] from the rooted stack afterward }
   if not Charge.TryGrow(Bytes) then Exit(ThrowMemoryLimit);
   Body := nil;
-  if BodyLen > 0 then
-  begin
-    B := ArgOf(Args, Argc, 6);
-    if IsString(B) then
+  N := PendingCount;
+  try
+    if BodyLen > 0 then
     begin
-      { a string does not change: the length counted before the collection still holds }
-      SetLength(Body, BodyLen);
-      WriteUTF8Chars(StrChars(StrOf(B)), StrOf(B)^.Len, @Body[0]);
-    end
-    else if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
-    begin
-      O := ObjOf(B);
-      BodyLen := Int64(TALength(O)) * TAElemSize[TAKind(O)];
-      if BodyLen > 0 then
+      B := ArgOf(Args, Argc, 6);
+      if IsString(B) then
       begin
+        { a string does not change: the length counted before the collection still holds }
         SetLength(Body, BodyLen);
-        Move(TAData(O)^, Body[0], BodyLen);
+        WriteUTF8Chars(StrChars(StrOf(B)), StrOf(B)^.Len, @Body[0]);
+      end
+      else if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
+      begin
+        O := ObjOf(B);
+        BodyLen := Int64(TALength(O)) * TAElemSize[TAKind(O)];
+        if BodyLen > 0 then
+        begin
+          SetLength(Body, BodyLen);
+          Move(TAData(O)^, Body[0], BodyLen);
+        end;
       end;
     end;
+    if Owner = nil then Owner := TFetchOwner.Create;
+    if N = Length(Pendings) then SetLength(Pendings, N * 2 + 4);
+    Owner.Reserve(N + 1);
+  except
+    { the system refused it memory: there is no entry yet whose removal gives the bytes back }
+    Charge.Release(Bytes);
+    raise;
   end;
-  if Owner = nil then Owner := TFetchOwner.Create;
   Id := NextId;
   Inc(NextId);
-  N := Length(Pendings);
-  SetLength(Pendings, N + 1);
+  PendingCount := N + 1;
   Pendings[N].Id := Id;
   Pendings[N].Worker := nil;
   Pendings[N].Exchange := nil;
@@ -1274,19 +1314,22 @@ end;
 function PendingIndex(Id: Integer): Integer;
 var I: Integer;
 begin
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if Pendings[I].Id = Id then Exit(I);
   Result := -1;
 end;
 
+{ taking one out asks for no memory, as SetLength to a smaller length would: this happens while an ended run is
+  cleared up, possibly one that the system had none for }
 procedure RemovePending(I: Integer);
 var J: Integer;
 begin
   Charge.Release(Pendings[I].Bytes);
   { the entry's reference to its exchange: the finished list and the transport hold their own }
   if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Drop;
-  for J := I to High(Pendings) - 1 do Pendings[J] := Pendings[J + 1];
-  SetLength(Pendings, Length(Pendings) - 1);
+  for J := I to PendingCount - 2 do Pendings[J] := Pendings[J + 1];
+  Dec(PendingCount);
+  Pendings[PendingCount] := Default(TPendingFetch);
 end;
 
 const
@@ -1333,7 +1376,7 @@ begin
     try
       X.Dropped := True;
       K := Owner.Done.IndexOf(X);
-      if K >= 0 then Owner.Done.Delete(K);
+      if K >= 0 then Owner.Unlist(K);
     finally
       LeaveCriticalSection(Owner.Lock);
     end;
@@ -1389,7 +1432,7 @@ var I: Integer;
 begin
   Result := True;
   { from the end: a waiting entry is removed; every request is let go of, whatever the sink answers }
-  for I := High(Pendings) downto 0 do
+  for I := PendingCount - 1 downto 0 do
     if (Pendings[I].Id >= Mark) and not Pendings[I].Cancelled then
       if not CancelRequest(I) then Result := False;
 end;
@@ -1466,7 +1509,7 @@ end;
 function FetchPendingSince(Mark: Integer): Boolean;
 var I: Integer;
 begin
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if (Pendings[I].Id >= Mark) and not Pendings[I].Cancelled then Exit(True);
   Result := False;
 end;
@@ -1481,7 +1524,7 @@ var I, Inside: Integer; Queued: Boolean;
 begin
   Inside := 0;
   Queued := False;
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if Pendings[I].Inside then Inc(Inside)
     else if (Pendings[I].Id >= Since) and not Pendings[I].Cancelled then
     begin
@@ -1495,7 +1538,7 @@ end;
 function FetchWaitsInside: Boolean;
 var I: Integer;
 begin
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if Pendings[I].Inside then Exit(True);
   Result := HostFetchDue;
 end;
@@ -1654,7 +1697,7 @@ end;
 function AnyDue(Now_: QWord): Boolean;
 var I: Integer;
 begin
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline <= Now_) then Exit(True);
   Result := False;
 end;
@@ -1666,7 +1709,7 @@ end;
 procedure ObserveDue(Now_: QWord);
 var I: Integer;
 begin
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline <= Now_) then
       Pendings[I].Deadline := Now_ + SIGNAL_RECHECK_MS;
 end;
@@ -1685,11 +1728,11 @@ begin
   Due := High(QWord);
   if Owner = nil then Exit(False);
   Result := AnswersThere or HostFetchDue or AnyDue(GetTickMilliseconds);
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if (Pendings[I].Id >= Since) and (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then
       Due := Pendings[I].Deadline;
   if not Result and (RunningCount < MAX_FETCH_WORKERS) then
-    for I := 0 to High(Pendings) do
+    for I := 0 to PendingCount - 1 do
       if not Started(Pendings[I]) then Exit(True);
 end;
 
@@ -1697,7 +1740,7 @@ function FetchSettleReady: Boolean;
 var Passes: Integer;
 begin
   { a pump that observes a signal leaves the answers to the next one }
-  for Passes := 0 to Length(Pendings) do
+  for Passes := 0 to PendingCount do
   begin
     if not FetchPump(True, GetTickMilliseconds) then Exit(False);
     if not AnswersThere then Break;
@@ -1740,7 +1783,7 @@ begin
       if InterruptPending then Exit(Settle([MkInt(-1), MkInt(3)]));
       Now_ := GetTickMilliseconds;
       Earliest := 0;
-      for I := 0 to High(Pendings) do
+      for I := 0 to PendingCount - 1 do
         if (Pendings[I].Deadline <> 0) and ((Earliest = 0) or (Pendings[I].Deadline < Earliest)) then
           Earliest := Pendings[I].Deadline;
       { a signal's deadline passed: its signal aborts when observed, which rejects and cancels its request. A waiting
@@ -1767,11 +1810,17 @@ begin
     ObserveDue(Now_);
     Exit(Settle([MkInt(-1), MkInt(2)]));
   end;
-  EnterCriticalSection(Owner.Lock);
   Taken := TList.Create;
+  EnterCriticalSection(Owner.Lock);
   try
-    for I := 0 to Owner.Done.Count - 1 do Taken.Add(Owner.Done[I]);
-    Owner.Done.Clear;
+    try
+      for I := 0 to Owner.Done.Count - 1 do Taken.Add(Owner.Done[I]);
+    except
+      Taken.Free;
+      raise;
+    end;
+    { not Clear, which gives back the room too (Reserve) }
+    Owner.Done.Count := 0;
   finally
     LeaveCriticalSection(Owner.Lock);
   end;
@@ -1857,13 +1906,16 @@ begin
       begin
         { a cancelled request's worker finished: the hop decisions it made follow the abandoned event its abort
           recorded, attributed to the same fetch() call, and its slot frees now }
-        if K >= 0 then
-        begin
-          P := Pendings[K];
-          RemovePending(K);
-          Result := AuditCancelledHops(W, P);
+        try
+          if K >= 0 then
+          begin
+            P := Pendings[K];
+            RemovePending(K);
+            Result := AuditCancelledHops(W, P);
+          end;
+        finally
+          W.Free;
         end;
-        W.Free;
         if not Result then Break;
         Continue;
       end;
@@ -1902,7 +1954,7 @@ begin
 end;
 
 procedure FetchDone;
-var I: Integer; W: TFetchWorker; Listed: TList;
+var I: Integer; W: TFetchWorker; X: TFetchExchange;
 begin
   SettleFn := VUndefined;
   PendingCompletions := VUndefined;
@@ -1915,49 +1967,46 @@ begin
   CheckedURL := '';
   CheckedNormalizedURL := '';
   if Owner = nil then Exit;
-  Listed := TList.Create;
+  EnterCriticalSection(Owner.Lock);
   try
-    EnterCriticalSection(Owner.Lock);
-    try
-      Owner.Detached := True;
-      for I := 0 to High(Pendings) do
-        if Pendings[I].Worker <> nil then
+    { nothing is listed from here on }
+    Owner.Detached := True;
+    for I := 0 to PendingCount - 1 do
+      if Pendings[I].Worker <> nil then
+      begin
+        Pendings[I].Worker.Cancel;
+        if Owner.Done.IndexOf(Pendings[I].Worker) < 0 then
         begin
-          Pendings[I].Worker.Cancel;
-          if Owner.Done.IndexOf(Pendings[I].Worker) < 0 then
-          begin
-            EnterCriticalSection(LeftLock);
-            Inc(LeftRunning);
-            LeaveCriticalSection(LeftLock);
-          end;
-        end
-        else if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Cancel;
-      for I := 0 to Owner.Done.Count - 1 do
-        if TObject(Owner.Done[I]) is TFetchExchange then Listed.Add(Owner.Done[I])
-        else
-        begin
-          W := TFetchWorker(Owner.Done[I]);
-          JoinThread(W);
-          W.Free;
+          EnterCriticalSection(LeftLock);
+          Inc(LeftRunning);
+          LeaveCriticalSection(LeftLock);
         end;
-      Owner.Done.Clear;
-    finally
-      LeaveCriticalSection(Owner.Lock);
-    end;
-    if Owner.Connections <> nil then Owner.Connections.Close;
-    { the references of the finished list and of the entries to their exchanges, outside the lock: an exchange's end
-      releases the owner }
-    for I := 0 to Listed.Count - 1 do
-    begin
-      TFetchExchange(Listed[I]).ReleaseAnswer;
-      TFetchExchange(Listed[I]).Drop;
-    end;
+      end
+      else if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Cancel;
   finally
-    Listed.Free;
+    LeaveCriticalSection(Owner.Lock);
   end;
-  for I := 0 to High(Pendings) do
+  if Owner.Connections <> nil then Owner.Connections.Close;
+  { the finished workers, and the references of the finished list and of the entries to their exchanges, outside the
+    lock: an exchange's end releases the owner }
+  for I := 0 to Owner.Done.Count - 1 do
+    if TObject(Owner.Done[I]) is TFetchExchange then
+    begin
+      X := TFetchExchange(Owner.Done[I]);
+      X.ReleaseAnswer;
+      X.Drop;
+    end
+    else
+    begin
+      W := TFetchWorker(Owner.Done[I]);
+      JoinThread(W);
+      W.Free;
+    end;
+  Owner.Done.Count := 0;
+  for I := 0 to PendingCount - 1 do
     if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Drop;
   Pendings := nil;
+  PendingCount := 0;
   Charge.Clear;
   Owner.Release;
   Owner := nil;
@@ -1970,6 +2019,7 @@ begin
   Caps := Default(TGocciaCapabilities);
   Transport := nil;
   Pendings := nil;
+  PendingCount := 0;
   CheckedURL := '';
   CheckedNormalizedURL := '';
 end;

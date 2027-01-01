@@ -88,10 +88,20 @@ begin
   { an agent is a thread of its own, running beside this one: a host without threads (HostPlatform.inc) has none }
   Exit(ThrowTypeError('$262.agent.start needs threads, which this host does not have'));
   {$ENDIF}
+  { its place first: a thread that no list names could be neither started nor freed }
+  EnterCriticalSection(AgentLock);
+  try
+    if Agents.Count = Agents.Capacity then Agents.Expand;
+  finally
+    LeaveCriticalSection(AgentLock);
+  end;
   A := TAgentThread.Create(StrToUnicode(StrOf(S)));
   EnterCriticalSection(AgentLock);
-  Agents.Add(A);
-  LeaveCriticalSection(AgentLock);
+  try
+    Agents.Add(A);
+  finally
+    LeaveCriticalSection(AgentLock);
+  end;
   A.Start;
   Res := VUndefined;
   Result := True;
@@ -134,9 +144,12 @@ function Agent_GetReport(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S: UnicodeString; Have: Boolean;
 begin
   EnterCriticalSection(AgentLock);
-  Have := Reports.Count > 0;
-  if Have then begin S := Reports[0]; Reports.Delete(0); end;
-  LeaveCriticalSection(AgentLock);
+  try
+    Have := Reports.Count > 0;
+    if Have then begin S := Reports[0]; Reports.Delete(0); end;
+  finally
+    LeaveCriticalSection(AgentLock);
+  end;
   if Have then Res := StrFromUnicode(S) else Res := VNull;
   Result := True;
 end;
@@ -156,8 +169,11 @@ var S: TValue;
 begin
   if not ToStringV(Arg(Args, Argc, 1), S) then Exit(False);
   EnterCriticalSection(AgentLock);
-  Reports.Add(StrToUnicode(StrOf(S)));
-  LeaveCriticalSection(AgentLock);
+  try
+    Reports.Add(StrToUnicode(StrOf(S)));
+  finally
+    LeaveCriticalSection(AgentLock);
+  end;
   Res := VUndefined;
   Result := True;
 end;
@@ -181,7 +197,8 @@ end;
 
 destructor TAgentThread.Destroy;
 begin
-  RTLEventDestroy(MsgEvent);
+  { nil when the system had no memory for it }
+  if MsgEvent <> nil then RTLEventDestroy(MsgEvent);
   inherited;
 end;
 
@@ -229,8 +246,11 @@ begin
               LeaveCriticalSection(AgentLock);
               RTLEventWaitFor(MsgEvent, 100);
             until False;
-            Sab[0] := WrapSharedBlock(B);
-            ReleaseBlock(B);   { the agent's own object holds its reference now }
+            try
+              Sab[0] := WrapSharedBlock(B);
+            finally
+              ReleaseBlock(B);   { the agent's own object holds its reference now }
+            end;
             PushRoot(Sab[0]);
             CbArgs[0] := RootAt(TempTop - 1);
             CbArgs[1] := MkNumber(Id);

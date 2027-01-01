@@ -5,6 +5,7 @@ ThreadStateAdd(MaxResponseBytes, SizeOf(MaxResponseBytes), 'Goccia.Fetch.MaxResp
 ThreadStateAdd(Transport, SizeOf(Transport), 'Goccia.Fetch.Transport');
 ThreadStateAdd(Owner, SizeOf(Owner), 'Goccia.Fetch.Owner');
 ThreadStateAdd(Pendings, SizeOf(Pendings), 'Goccia.Fetch.Pendings');
+ThreadStateAdd(PendingCount, SizeOf(PendingCount), 'Goccia.Fetch.PendingCount');
 ThreadStateAdd(NextId, SizeOf(NextId), 'Goccia.Fetch.NextId');
 ThreadStateAdd(SettleFn, SizeOf(SettleFn), 'Goccia.Fetch.SettleFn');
 ThreadStateAdd(PendingCompletions, SizeOf(PendingCompletions), 'Goccia.Fetch.PendingCompletions');

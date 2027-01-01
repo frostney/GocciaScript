@@ -61,9 +61,11 @@ type
 
 threadvar
   Handler: TValue;
+  { the first QuestionCount and the first UnwantedCount are in use }
   Questions: array of TFetchQuestion;
   { the dropped requests whose signals are to be aborted }
   Unwanted: array of Integer;
+  QuestionCount, UnwantedCount: Integer;
 
 function HostFetchSet: Boolean;
 begin
@@ -78,8 +80,8 @@ end;
 function HostFetchDue: Boolean;
 var I: Integer;
 begin
-  Result := Length(Unwanted) > 0;
-  for I := 0 to High(Questions) do
+  Result := UnwantedCount > 0;
+  for I := 0 to QuestionCount - 1 do
     if not Questions[I].Asked then Exit(True);
 end;
 
@@ -92,8 +94,9 @@ begin
     AResponder.Fail(Reason, Scope);
     Exit;
   end;
-  N := Length(Questions);
-  SetLength(Questions, N + 1);
+  N := QuestionCount;
+  if N = Length(Questions) then SetLength(Questions, N * 2 + 4);
+  QuestionCount := N + 1;
   Questions[N].Id := AId;
   Questions[N].Request := ARequest;
   Questions[N].Responder := AResponder;
@@ -103,16 +106,19 @@ end;
 function QuestionIndex(AId: Integer): Integer;
 var I: Integer;
 begin
-  for I := 0 to High(Questions) do
+  for I := 0 to QuestionCount - 1 do
     if Questions[I].Id = AId then Exit(I);
   Result := -1;
 end;
 
+{ taking one out asks for no memory, as SetLength to a smaller length would: this happens while an ended run is
+  cleared up, possibly one that the system had none for }
 procedure RemoveQuestion(AIndex: Integer);
 var I: Integer;
 begin
-  for I := AIndex to High(Questions) - 1 do Questions[I] := Questions[I + 1];
-  SetLength(Questions, Length(Questions) - 1);
+  for I := AIndex to QuestionCount - 2 do Questions[I] := Questions[I + 1];
+  Dec(QuestionCount);
+  Questions[QuestionCount] := Default(TFetchQuestion);
 end;
 
 procedure DropFetchQuestion(AId: Integer; AAborts: Boolean);
@@ -122,8 +128,9 @@ begin
   if I < 0 then Exit;
   if Questions[I].Asked and AAborts then
   begin
-    SetLength(Unwanted, Length(Unwanted) + 1);
-    Unwanted[High(Unwanted)] := AId;
+    if UnwantedCount = Length(Unwanted) then SetLength(Unwanted, UnwantedCount * 2 + 4);
+    Unwanted[UnwantedCount] := AId;
+    Inc(UnwantedCount);
   end;
   RemoveQuestion(I);
 end;
@@ -219,18 +226,18 @@ var I, Limit, Id: Integer;
 begin
   Result := True;
   { one at a time: a script that is stopped in a listener of one signal leaves the others for the next time }
-  while Length(Unwanted) > 0 do
+  while UnwantedCount > 0 do
   begin
     Id := Unwanted[0];
-    for I := 1 to High(Unwanted) do Unwanted[I - 1] := Unwanted[I];
-    SetLength(Unwanted, Length(Unwanted) - 1);
+    for I := 1 to UnwantedCount - 1 do Unwanted[I - 1] := Unwanted[I];
+    Dec(UnwantedCount);
     if not CallSettle(RootAt(ASettle), [MkInt(Id), MkInt(5)]) then Exit(False);
   end;
   { those that a call of the function brings wait for the next time }
-  if Length(Questions) = 0 then Exit;
-  Limit := Questions[High(Questions)].Id;
+  if QuestionCount = 0 then Exit;
+  Limit := Questions[QuestionCount - 1].Id;
   I := 0;
-  while I < Length(Questions) do
+  while I < QuestionCount do
     if Questions[I].Asked then Inc(I)
     else if Questions[I].Id > Limit then Exit
     else
@@ -371,7 +378,9 @@ procedure HostFetchDone;
 begin
   Handler := VUndefined;
   Questions := nil;
+  QuestionCount := 0;
   Unwanted := nil;
+  UnwantedCount := 0;
 end;
 
 initialization

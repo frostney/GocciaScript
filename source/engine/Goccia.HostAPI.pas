@@ -5529,7 +5529,7 @@ begin
     on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(SnapshotFailed(E));
     end;
   end;
@@ -5557,7 +5557,7 @@ begin
     on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(SnapshotFailed(E));
     end;
   end;
