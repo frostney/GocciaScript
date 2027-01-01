@@ -37,7 +37,7 @@ mv "libgoccia-$version-macos-arm64" libgoccia
 
 On an Intel Mac, write `macos-x64` in place of `macos-arm64`. If you have no compiler yet, run `xcode-select --install`.
 
-Download it with `curl` as above. macOS marks what a browser downloads, and can then refuse to load the library. Remove the mark with `xattr -dr com.apple.quarantine libgoccia`.
+Download it with `curl` as above. If you use a browser instead, macOS marks the download, and a program with the marked library stops at its start: a window says that `libgoccia.1.dylib` was not opened. Remove the mark before you start a program for the first time, with `xattr -dr com.apple.quarantine libgoccia`. If the window is already there, click Done, run that command and start the program again.
 
 ### Windows
 
