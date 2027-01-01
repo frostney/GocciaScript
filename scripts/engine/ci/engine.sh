@@ -633,20 +633,24 @@ STEP
 step "A first use or a new realm that the system refuses memory for, at any allocation, ends the run and works in the next" <<'STEP'
 scripts/engine/unit-fpc.sh runner \
   -obuild/setup-no-memory-test scripts/engine/setup-no-memory-test.pas
-# with the JIT, where a refused run may also finish, beside the one without it, where none may. Checking the heap changes
-# which allocations there are, so a third run goes without it
-GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test > build/setup-no-memory-jit.log 2>&1 &
-with_jit=$!
-timeout 600 build/setup-no-memory-test > build/setup-no-memory-plain.log 2>&1 &
-plain=$!
-export GOCCIA_JIT=0
-failed=0
-GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test || failed=1
+# with the JIT, where a refused run may also finish, and without it, where none may. Checking the heap changes which
+# allocations there are, so another run goes without it. It also takes most of the time, so those runs go in two parts
+runs=()
+start() {
+  local log="build/setup-no-memory-${#runs[@]}.log"
+  env "$1" "$2" timeout 600 build/setup-no-memory-test "${@:3}" > "$log" 2>&1 &
+  runs+=("$!")
+}
+for jit in 1 0; do
+  for part in 1/2 2/2; do start GOCCIA_GC_VERIFY=1 "GOCCIA_JIT=$jit" "$part"; done
+done
+start GOCCIA_GC_VERIFY= GOCCIA_JIT=1
 # all have ended, and every result is in the log, before the step fails
-wait "$with_jit" || failed=1
-wait "$plain" || failed=1
-cat build/setup-no-memory-jit.log build/setup-no-memory-plain.log
+failed=0
+for run in "${runs[@]}"; do wait "$run" || failed=1; done
+cat build/setup-no-memory-*.log
 [ "$failed" = 0 ]
+export GOCCIA_JIT=0
 for case in 'a new realm' Temporal; do
   GOCCIA_NO_SNAPSHOT=1 timeout 300 build/setup-no-memory-test "$case"
 done

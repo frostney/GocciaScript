@@ -3514,7 +3514,9 @@ threadvar
     preludes, so a realm's K-th entry is the same intrinsic as another realm's K-th (MapIntrinsic) }
   IntrinsicList: TValue;
   IntrinsicListIdx: Integer;   { its index among the realm values }
+  { the first RealmTotal count: a place past them is empty, left by a realm that was dropped }
   Realms: array of TRealmRec;
+  RealmTotal: Integer;
   RealmValSlots: array of PValue;
   RealmPtrSlots: array of PPointer;
   RealmIntSlots: array of PInteger;
@@ -3670,7 +3672,7 @@ end;
 
 function RealmCount: Integer;
 begin
-  Result := Length(Realms);
+  Result := RealmTotal;
   if Result = 0 then Result := 1;   { (the list starts with the second one) }
 end;
 
@@ -3680,7 +3682,10 @@ begin
   { (the running realm's state is in the threadvars alone, not in its saved copy) }
   if CurRealm <> Old then LoadRealm(Old);
   CurRealm := Old;
-  SetLength(Realms, NewR);
+  { its place stays for the next one: SetLength asks the system for a block to shrink an array too, and this follows a
+    request that was refused }
+  Realms[NewR] := Default(TRealmRec);
+  RealmTotal := NewR;
 end;
 
 function CreateRealm(var R: Integer): Boolean;
@@ -3688,8 +3693,12 @@ var Old, NewR, I, TlsSize: Integer; Before, After: array of Byte; Base: PByte; L
 begin
   if not Assigned(RealmInitProc) then Exit(ThrowTypeError('this host cannot create realms'));
   ReserveSetupStacks;
-  if Length(Realms) = 0 then SetLength(Realms, 1);
-  if Length(Realms) > REALM_MAX then Exit(ThrowError('RangeError', 'too many realms'));
+  if Realms = nil then
+  begin
+    SetLength(Realms, 1);
+    RealmTotal := 1;
+  end;
+  if RealmTotal > REALM_MAX then Exit(ThrowError('RangeError', 'too many realms'));
   { GOCCIA_REALMCHECK=<size of the TLS segment>: report the thread-local bytes the new realm's Init procedures changed
     that the switch back did not restore (state a realm needs that no Init procedure registered) }
   {$IFDEF GOCCIA_JIT}
@@ -3704,9 +3713,10 @@ begin
     Move(Base^, Before[0], TlsSize);
   end;
   Old := CurRealm;
-  NewR := Length(Realms);
+  NewR := RealmTotal;
   SaveRealm(Old);
-  SetLength(Realms, NewR + 1);
+  if NewR = Length(Realms) then SetLength(Realms, NewR + 1);
+  RealmTotal := NewR + 1;
   PreludePrivNewRealm(NewR);
   { from here on what goes wrong has to put the old realm's state back (AbandonRealm) }
   CurRealm := NewR;
@@ -15362,7 +15372,7 @@ begin
   GlobalObj := VUndefined; Pending := VUndefined; CurNewTarget := VUndefined; ConstructNT := VUndefined;
   { the realms and the slots their Init procedures registered, and realm 0's global declarations: the thread's next
     engine registers and declares its own }
-  Realms := nil; CurRealm := 0; RealmInit := False; MultiRealm := False;
+  Realms := nil; RealmTotal := 0; CurRealm := 0; RealmInit := False; MultiRealm := False;
   { the preludes' private names (XPrivateKeyAt): their key atoms go with the heap }
   PreludePrivCount := 0; PreludePriv := nil;
   { the values the slots name go with the heap too: the thread's next engine registers the same thread variables

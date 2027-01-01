@@ -2687,6 +2687,7 @@ begin
   S.DiscardOnError := DiscardOnError;
   S.Scoped := FState.Entries = 0;
   S.Limited := S.Scoped and not FSuiteLimits;
+  if S.Limited then FinishSupersede;
   if Loads then
   begin
     S.Rules := BeginSetUpLoads;
@@ -3761,6 +3762,7 @@ begin
     ReportSetUpFailure(Result, Err);
     Exit;
   end;
+  FinishSupersede;
   FStepEvaluationMark := ModuleEvaluationStartMark;
   TakeMarks;
   { until ReportPending says what the step left, also when an exception keeps it from that }
@@ -4104,6 +4106,7 @@ begin
     Exit;
   end;
   FStepReported := False;
+  FinishSupersede;
   FStepEvaluationMark := ModuleEvaluationStartMark;
   TakeMarks;
   if Stepping then FStepsLeft := True;
