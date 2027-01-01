@@ -5,6 +5,7 @@ program SandboxShellTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes,
+  Math,
   SysUtils,
 
   TestingPascalLibrary,
@@ -35,6 +36,7 @@ type
     FCommands: array of string;
     FFailure: string;
     FRefusals: array of Integer;
+    FScriptsEnd: NativeUInt;
     procedure RunFromHere;
     procedure GoDown;
   protected
@@ -2017,28 +2019,32 @@ begin
     end;
 end;
 
-{ Uses the stack down to where an engine lets a script use it, then runs the
-  commands at each step on the way back. }
+{ Uses the stack down to FScriptsEnd, then runs the commands at each step on
+  the way back. }
 procedure TDeepShellThread.GoDown;
 var
   Used: array[0..1023] of Byte;
 begin
   FillChar(Used, SizeOf(Used), 1);
-  if NativeStackPosition > NativeStackLimit then
+  if NativeStackPosition > FScriptsEnd then
     GoDown;
   if Used[High(Used)] = 1 then
     RunFromHere;
 end;
 
 procedure TDeepShellThread.Execute;
+var
+  Bottom, Size: NativeUInt;
 begin
+  { As an engine does it, which keeps a quarter of the smallest stack free also
+    where less than that stack can be used: Windows takes up to 40 KiB of it. }
+  TryGetThreadStackBounds(Bottom, Size);
+  FScriptsEnd := Bottom + Max(Size, SMALLEST_NATIVE_STACK) div 4;
   GoDown;
 end;
 
 procedure TTestSandboxShell.TestCommandsEndBeforeASmallStackDoes;
 const
-  { the smallest stack that the engine supports }
-  SMALL_STACK = 128 * 1024;
   LEVELS = 120;
   NESTING = 60;
   STARS = 500;
@@ -2059,7 +2065,7 @@ begin
   FFs.MakeDirectory(Repeated('/a', LEVELS), True);
   FFs.MakeDirectory('/empty');
   FFs.WriteAllText(Repeated('/a', LEVELS) + '/f', Repeated('a', 300));
-  Thread := TDeepShellThread.Create(True, SMALL_STACK);
+  Thread := TDeepShellThread.Create(True, SMALLEST_NATIVE_STACK);
   try
     Thread.FShell := FShell;
     Thread.FCommands := ['echo hi', 'ls -R /', 'tree /', 'echo /**/f',
