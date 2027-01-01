@@ -4,7 +4,7 @@ program HeapVerifyTest;
   the cell's field: a pointer into the nursery that no write barrier recorded, one to a freed cell and one that no
   cell starts at. Each fault is planted in an engine's heap by a store that goes past the write barrier. A finding
   ends the process with status 70, so the test runs itself once for each fault and reads what that run printed.
-  A heap of several hundred pages with no fault in it passes, so no pointer into any of them is called bad. }
+  A heap of almost three hundred pages with no fault in it passes, so no pointer into any of them is called bad. }
 
 {$mode delphiunicode}{$H+}
 
@@ -18,7 +18,7 @@ uses
 
 const
   ENGINE_FAULT_STATUS = 70;
-  PAGED_ARRAYS = 4500;        { of PAGED_CAP values each: 15 to a page, so 300 pages }
+  PAGED_ARRAYS = 4500;        { of PAGED_CAP values each: 16 to a page, so 282 pages }
   PAGED_CAP = 2040;
   LARGE_CAP = 4000;           { a cell over 16,384 bytes, which is in no page }
 
