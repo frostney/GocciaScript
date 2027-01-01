@@ -112,3 +112,33 @@ group("String integration with RegExp", () => {
     };
   } }).setup);
 });
+
+group("RegExp searches of a long text", () => {
+  const source = (() => {
+    const body = "  const value = compute(input, options);\n  if (value > 1) { Ledger.record(value); }\n  return value;\n";
+    const part = (i) => `import { a${i}, b${i} } from "./mod${i}.js";\nexport { c${i} } from "../lib/c${i}";\n` +
+      `export function f${i}(input, options) {\n${body}}\n`.repeat(4);
+    return Array.from({ length: 50 }, (_, i) => part(i)).join("\n");
+  });
+
+  bench("matchAll() of multiline import lines", ({ *setup() {
+    const input = source();
+    yield () => {
+      const specifiers = [...input.matchAll(/^((?:import|export)\b[^;]*?\bfrom\s*)(["'])(\.\.?\/[^"']+)\2/gm)];
+    };
+  } }).setup);
+
+  bench("replace() of a word", ({ *setup() {
+    const input = source();
+    yield () => {
+      const replaced = input.replace(/\bLedger\b/g, "Book");
+    };
+  } }).setup);
+
+  bench("test() of a pattern that matches nowhere", ({ *setup() {
+    const input = source();
+    yield () => {
+      const found = /^(?:class|enum)\b/m.test(input);
+    };
+  } }).setup);
+});
