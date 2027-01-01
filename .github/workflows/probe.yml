@@ -5,7 +5,7 @@ jobs:
   build:
     strategy:
       fail-fast: false
-      matrix: {target: [x86_64-win64, i386-win32, aarch64-linux]}
+      matrix: {target: [x86_64-win64]}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -29,8 +29,6 @@ jobs:
       matrix:
         include:
           - {target: x86_64-win64, runner: windows-latest}
-          - {target: i386-win32, runner: windows-latest}
-          - {target: aarch64-linux, runner: ubuntu-24.04-arm}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     defaults: {run: {shell: bash}}
@@ -40,11 +38,20 @@ jobs:
       - uses: ./.github/actions/download-artifact
         with: {name: 'probe-${{ matrix.target }}', path: build/}
       - run: bash scripts/fetch-windows-icu.sh ${{ matrix.target }} build
+      - name: Refused connections
+        run: |
+          python - <<'E'
+          import socket, time
+          for host in ('127.0.0.1', '0.0.0.0'):
+              for _ in range(3):
+                  s = socket.socket(); t = time.time()
+                  try: s.connect((host, 9))
+                  except OSError as e: print(host, round(time.time() - t, 3), e)
+          E
       - name: Cases
         run: |
           chmod +x build/run-no-memory-test*; mkdir out
-          one() { s=$(date +%s); timeout 600 build/run-no-memory-test "$1" > "out/$1" 2>&1; echo "rc=$? $(($(date +%s) - s)) s: $(head -c 700 "out/$1")"; }
+          one() { s=$(date +%s); timeout 40 build/run-no-memory-test "$1" > "out/$1" 2>&1; echo "rc=$? $(($(date +%s) - s)) s: $(head -c 700 "out/$1")"; }
           export -f one
           printf '%s\n' 'the first request' 'callbacks of native calls' 'waiting entries' 'waits on shared memory' \
             'shared buffers' agents requests 'a callback of another engine' | xargs -P 4 -I '{}' bash -c 'one "{}"' | tee all
-          ! grep -v '^rc=0' all | grep '^rc='

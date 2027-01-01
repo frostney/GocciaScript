@@ -90,10 +90,8 @@ end;
 function WrapSharedBlock(B: PSharedBlock): TValue;
 var O: PObj;
 begin
-  { asks for all its memory before the object holds the block: refused it, the block loses no reference }
-  ReserveSharedBuffer;
-  O := NewObject(RootShapeFor(SharedBufferProto), 0, okArrayBuffer);
   RetainBlock(B);
+  O := NewObject(RootShapeFor(SharedBufferProto), 0, okArrayBuffer);
   O^.OFlags := O^.OFlags or ofShared;
   { a growable one is not fixed length: typed arrays and DataViews over it track its length (bfResizable) }
   if B^.MaxByteLength >= 0 then O^.OFlags := O^.OFlags or bfResizable;
@@ -159,11 +157,8 @@ begin
   end;
   B := NewSharedBlock(Len, MaxLen);
   if B = nil then begin PopRoots(1); Exit(ThrowError('RangeError', 'Array buffer allocation failed')); end;
-  try
-    Res := WrapSharedBlock(B);
-  finally
-    ReleaseBlock(B);   { the object holds the reference }
-  end;
+  Res := WrapSharedBlock(B);
+  ReleaseBlock(B);   { the object holds the reference }
   PushRoot(Res);
   if ObjOf(RootAt(TempTop - 1))^.Shape^.Proto <> RootAt(TempTop - 2) then
     SetProto(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 2));
@@ -578,15 +573,8 @@ begin
     AsyncCount := 0;
   end;
   Token := AsyncCount;
-  { every list has its room before the wait is added, which nothing takes back: a wait the lists do not know would take
-    the token of a later one }
+  { the promise list's growth reserved before the wait is added, which nothing takes back }
   if not EnsureElementsCapChecked(ObjOf(AsyncPromises), Token + 1) then begin PopRoots(1); Exit(False); end;
-  if AsyncCount = Length(AsyncDeadlines) then
-  begin
-    SetLength(AsyncLive, AsyncCount * 2 + 8);
-    { last: it is asked for the room }
-    SetLength(AsyncDeadlines, AsyncCount * 2 + 8);
-  end;
   if SharedWaitAsyncAdd(SharedBlockOf(ObjOf(Args[1])^.Aux1), ByteIdx, @CellStillHolds, @Cell, Token) = wrNotEqual then
   begin
     PopRoots(1);
@@ -594,6 +582,11 @@ begin
     Exit(True);
   end;
   ArrayPush(ObjOf(AsyncPromises), RootAt(TempTop - 1));
+  if AsyncCount = Length(AsyncDeadlines) then
+  begin
+    SetLength(AsyncDeadlines, AsyncCount * 2 + 8);
+    SetLength(AsyncLive, AsyncCount * 2 + 8);
+  end;
   AsyncDeadlines[Token] := WaitDeadline(T);
   AsyncLive[Token] := True;
   Inc(AsyncCount);
