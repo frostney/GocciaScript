@@ -4104,13 +4104,60 @@ begin
   ShapeRecharge(Result);
 end;
 
-function ValidPtr(P: Pointer): Boolean; forward;
+const
+  STRETCH_BITS = 18;   { a stretch of memory is as long as a page (PAGE_SIZE), so parts of two pages at most lie in it }
 
-{ after a collection: no live old cell may point into the nursery or at a freed cell }
+type
+  { the pages with a part in the stretch of memory Number }
+  TStretch = record
+    Number: PtrUInt;
+    Pages: array[0..1] of PPage;
+  end;
+  PStretch = ^TStretch;
+
+procedure FindStretch(S: PStretch; Number: PtrUInt);
+var I, Count: Integer; From: PtrUInt;
+begin
+  S^.Number := Number;
+  S^.Pages[0] := nil;
+  S^.Pages[1] := nil;
+  Count := 0;
+  From := Number shl STRETCH_BITS;
+  for I := 0 to PageCount - 1 do
+    if (PtrUInt(Pages[I]^.Base) < From + PAGE_SIZE) and (PtrUInt(Pages[I]^.Base) + PAGE_SIZE > From) then
+    begin
+      S^.Pages[Count] := Pages[I];
+      Inc(Count);
+      if Count = 2 then Exit;
+    end;
+end;
+
+function InPage(P: PPage; B: PByte): Boolean; inline;
+begin
+  Result := (B >= P^.Base) and (B < P^.Bump);
+end;
+
+function StartsCell(P: PPage; B: PByte): Boolean; inline;
+begin
+  Result := (B - P^.Base) mod P^.CellSize = 0;
+end;
+
+{ After a collection: no live old cell may point into the nursery or at a freed cell.
+  GC stress runs this twice for every few kilobytes a program allocates, over every field of every old cell. So a
+  field is named by a text only once it is found bad, and the pages around an address are looked up once for all the
+  pointers into the same stretch of memory. }
 procedure VerifyHeap(const Phase: string);
-var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
-  procedure Bad(C: PCell; const Field: string; V: QWord);
+const
+  NO_INDEX = -1;
+  STRETCHES = 256;
+var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge; Barrier: Boolean;
+    Known: array[0..STRETCHES - 1] of TStretch;
+  procedure Bad(C: PCell; const Name: string; Index: Integer; const Fault: string; V: QWord);
+  var Field: string;
   begin
+    Field := Name;
+    if Index <> NO_INDEX then Field := Field + '[' + IntToStr(Index) + ']';
+    Field := Field + Fault;
     {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
     BeginEngineCheckReport;
     Write(ErrOutput, 'heap verify (', Phase, ' minor ', GCMinorCount, ' major ', GCMajorCount, '): cell ',
@@ -4120,19 +4167,31 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
     StopOnEngineCheck('heap verification');
     {$POP}
   end;
-  procedure CheckP(C: PCell; const Field: string; Ptr: Pointer);
+  { ValidPtr's answer, from the pages in the address's stretch of memory }
+  function Valid(B: PByte): Boolean;
+  var Number: PtrUInt; S: PStretch; J: Integer;
+  begin
+    if (B >= NurseryStart) and (B < NurseryTop) then Exit(True);
+    Number := PtrUInt(B) shr STRETCH_BITS;
+    S := @Known[Number and (STRETCHES - 1)];
+    if S^.Number <> Number then FindStretch(S, Number);
+    for J := 0 to High(S^.Pages) do
+      if (S^.Pages[J] <> nil) and InPage(S^.Pages[J], B) then Exit(StartsCell(S^.Pages[J], B));
+    Result := (PtrUInt(B) and 7) = 0;
+  end;
+  procedure CheckP(C: PCell; const Name: string; Ptr: Pointer; Index: Integer = NO_INDEX);
   var B: PByte;
   begin
     if Ptr = nil then Exit;
     B := Ptr;
-    if (B >= NurseryStart) and (B < NurseryLimit) then Bad(C, Field + ' (nursery)', PtrUInt(Ptr));
-    if Phase = 'barrier' then Exit;
-    if not ValidPtr(Ptr) then Bad(C, Field + ' (invalid)', PtrUInt(Ptr));
-    if (PCell(Ptr)^.Kind = ckFree) or (PCell(Ptr)^.Kind = ckForward) then Bad(C, Field + ' (freed)', PtrUInt(Ptr));
+    if (B >= NurseryStart) and (B < NurseryLimit) then Bad(C, Name, Index, ' (nursery)', PtrUInt(Ptr));
+    if Barrier then Exit;
+    if not Valid(B) then Bad(C, Name, Index, ' (invalid)', PtrUInt(Ptr));
+    if (PCell(Ptr)^.Kind = ckFree) or (PCell(Ptr)^.Kind = ckForward) then Bad(C, Name, Index, ' (freed)', PtrUInt(Ptr));
   end;
-  procedure CheckV(C: PCell; const Field: string; V: TValue);
+  procedure CheckV(C: PCell; const Name: string; V: TValue; Index: Integer = NO_INDEX);
   begin
-    if (V shr 48) = TAG_PTR_HI then CheckP(C, Field, Pointer(PtrUInt(V and PTR_MASK)));
+    if (V shr 48) = TAG_PTR_HI then CheckP(C, Name, Pointer(PtrUInt(V and PTR_MASK)), Index);
   end;
   procedure CheckCell(C: PCell);
   var J: Integer; O: PObj; VA: PValueArray;
@@ -4144,7 +4203,7 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
       ckValueArray:
         begin
           VA := PValueArray(C);
-          for J := 0 to Integer(VA^.Len) - 1 do CheckV(C, 'data[' + IntToStr(J) + ']', VA^.Data[J]);
+          for J := 0 to Integer(VA^.Len) - 1 do CheckV(C, 'data', VA^.Data[J], J);
         end;
       ckUpval: CheckV(C, 'value', PUpval(C)^.Value);
       ckAccessor: begin CheckV(C, 'getter', PAccessor(C)^.Getter); CheckV(C, 'setter', PAccessor(C)^.Setter); end;
@@ -4155,11 +4214,13 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
           CheckP(C, 'overflow', O^.Overflow);
           CheckV(C, 'aux1', O^.Aux1);
           CheckV(C, 'aux2', O^.Aux2);
-          for J := 0 to Min(O^.InlineCap, O^.Shape^.Count) - 1 do CheckV(C, 'slot[' + IntToStr(J) + ']', O^.Slots[J]);
+          for J := 0 to Min(O^.InlineCap, O^.Shape^.Count) - 1 do CheckV(C, 'slot', O^.Slots[J], J);
         end;
     end;
   end;
 begin
+  Barrier := Phase = 'barrier';
+  for I := 0 to High(Known) do Known[I].Number := High(PtrUInt);   { no address is in that stretch }
   for I := 0 to PageCount - 1 do
   begin
     P := Pages[I];
@@ -4168,14 +4229,14 @@ begin
     begin
       C := PCell(Q);
       if (C^.Kind <> ckFree) and (C^.Kind <> ckForward) and
-         ((Phase <> 'barrier') or ((C^.Flags and cfRemembered) = 0)) then CheckCell(C);
+         (not Barrier or ((C^.Flags and cfRemembered) = 0)) then CheckCell(C);
       Inc(Q, P^.CellSize);
     end;
   end;
   L := LargeList;
   while L <> nil do
   begin
-    if (Phase <> 'barrier') or ((L^.Cell^.Flags and cfRemembered) = 0) then CheckCell(L^.Cell);
+    if not Barrier or ((L^.Cell^.Flags and cfRemembered) = 0) then CheckCell(L^.Cell);
     L := L^.Next;
   end;
 end;
@@ -4201,7 +4262,7 @@ begin
   B := P;
   if (B >= NurseryStart) and (B < NurseryTop) then Exit(True);
   for I := 0 to PageCount - 1 do
-    if (B >= Pages[I]^.Base) and (B < Pages[I]^.Bump) then Exit(((B - Pages[I]^.Base) mod Pages[I]^.CellSize) = 0);
+    if InPage(Pages[I], B) then Exit(StartsCell(Pages[I], B));
   Result := (PtrUInt(P) and 7) = 0;   { permanent or large: at least aligned }
 end;
 
