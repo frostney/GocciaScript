@@ -25,7 +25,7 @@ export const isConstructor = (f) => {
 // the realm's globals that are not built-ins: the test framework's
 const FRAMEWORK = [
   "describe", "test", "it", "expect", "beforeEach", "afterEach", "beforeAll", "afterAll", "vi", "jest", "mock",
-  "fn", "spyOn", "onTestFinished", "bench", "suite",
+  "fn", "spyOn", "onTestFinished", "onTestFailed", "bench", "suite",
 ];
 
 // the executors a Promise subclass's constructor receives from each combinator that makes a promise capability

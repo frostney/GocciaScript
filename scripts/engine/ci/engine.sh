@@ -666,6 +666,13 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/new-field-init-collection-test
 STEP
 
+step "Closures over many variables survive a single collection at each of their allocations, interpreted and compiled" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/closure-captures-collection-test scripts/engine/closure-captures-collection-test.pas
+timeout 120 build/closure-captures-collection-test
+GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/closure-captures-collection-test
+STEP
+
 step "Proxy getOwnPropertyDescriptor survives a single collection at each of its allocations" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/proxy-get-own-property-collection-test scripts/engine/proxy-get-own-property-collection-test.pas

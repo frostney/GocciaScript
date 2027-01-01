@@ -10,7 +10,7 @@ unit Goccia.Core;
 interface
 
 uses
-  SysUtils, Math;
+  SysUtils, Math, Goccia.NativeStackBounds;
 
 type
   TValue = QWord;
@@ -64,7 +64,7 @@ const
   okFunction = 2;   { bytecode closure: Native = PFuncTemplate, Aux2 = upvalue array }
   okNative = 3;     { native function: Native = TNativeFn, Aux1 = data }
   okBound = 4;      { Aux1 = target, Aux2 = value array [this, args...] }
-  okError = 5;
+  okError = 5;      { OFlags ofNoFailure: thrown to end something, and no failure where nothing catches it }
   okBoolean = 6; okNumber = 7; okStringObj = 8;  { Aux1 = primitive }
   okArguments = 9;
   okModuleNS = 24;       { a module namespace (10.4.6): Aux1 = [key, cell, ...] sorted by key; Goccia.Modules }
@@ -90,6 +90,7 @@ const
     collection sets to GCMajorCount when it finds the RegExp alive: the patterns it leaves unset are freed }
   okRegExp = 17;
   { 29: Goccia.RegExpV's RegExp String Iterator (okRegExpStrIter) }
+  ofNoFailure = 4;  { an error the host does not report when nothing catches it (IsNoFailure) }
   { a memory refusal's error: how many of the next marks leave it out (HeapHeldMark), counted down there }
   ofRefusal = 3;
   ofBigLen = 32;    { an array whose length is past its dense elements (see ArrayLength) }
@@ -791,6 +792,7 @@ function NewUpval: PUpval;
 function NewAccessor(Getter, Setter: TValue): PAccessor;
 function KindFlags(O: PObj): Byte; inline;
 procedure SetKindFlags(O: PObj; Code: Byte); inline;
+function IsNoFailure(V: TValue): Boolean;
 function GetSlot(O: PObj; I: Integer): TValue; inline;
 procedure SetSlot(O: PObj; I: Integer; V: TValue); inline;
 function AddProperty(O: PObj; Key: PStr; V: TValue; Flags: Byte): Integer;
@@ -914,13 +916,25 @@ var
 function InterruptPending: Boolean; inline;
 
 { ---- the native stack ---- }
-{ records how far this thread's native stack may grow (its bounds from the system, a margin kept for the
-  error path); call it on the thread, before deep recursion is possible }
+{ records how far the native stack that the thread runs on may grow (its bounds from the system, a margin kept for the
+  error path); call it on that stack, before deep recursion is possible }
 procedure StackGuardInit;
 { the guard again with Bytes more of the stack kept free above its margin, for the native code a host lets a script
   call (Goccia.VM SetNativeStackReserve): at most half the stack, and always RESERVE_LEAVES left, so nothing on a stack
   of that size or less; nothing either where the bounds are unknown }
 procedure StackGuardReserve(Bytes: PtrUInt);
+{ the guard for the bounds that Goccia.NativeStackBounds has now, whichever stack the caller is on, with the reserve that
+  the engine was given last }
+procedure StackGuardFollow;
+type
+  { the guard, and the limits that the shared code has with it, for an engine that runs on another stack for a while }
+  TStackGuard = record
+    Limit, Margin, Reserve: PtrUInt;
+    Shared: TNativeStackLimits;
+  end;
+function StackGuardNow: TStackGuard;
+{ False when it is not as it was, because the host set another reserve meanwhile, which is the engine's on every stack }
+function StackGuardRestore(const Guard: TStackGuard): Boolean;
 { True once less than the margin of the native stack is left: a native recursion (a Proxy without traps around a
   prototype cycle, a chain of bound functions) then throws a RangeError instead of overflowing the stack }
 function NativeStackLow: Boolean; noinline;
@@ -1021,7 +1035,7 @@ function TimeOriginInit: Boolean;
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} Goccia.NumericText, Goccia.TimingUtils, Goccia.NativeStackBounds, Goccia.ThreadCleanupRegistry,
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} Goccia.NumericText, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry,
   Goccia.EngineFault, Goccia.StringHash,
   Goccia.NumberBits, Goccia.ThreadState;
 
@@ -1158,6 +1172,7 @@ const
 threadvar
   NativeStackLimit: PtrUInt;   { 0: unguarded }
   NativeStackMargin: PtrUInt;  { the margin of a stack too small for NATIVE_STACK_MARGIN, else 0 }
+  NativeStackReserved: PtrUInt;  { StackGuardReserve's Bytes }
   CurProfile: TLangProfile;
   { the mocked clocks, each held as its value + 1 so the zero a new thread starts with means none }
   EpochOverrideP1, MonoOverrideP1: Double;
@@ -1178,12 +1193,27 @@ begin
 end;
 
 procedure StackGuardReserve(Bytes: PtrUInt);
-var Low, Size: NativeUInt;
 begin
+  NativeStackReserved := Bytes;
+  RefreshNativeStack;
+  StackGuardFollow;
+end;
+
+procedure StackGuardFollow;
+var Low, Size: NativeUInt; Bytes: PtrUInt; Bounds: TNativeStackLimits;
+begin
+  Bytes := NativeStackReserved;
   NativeStackLimit := 0;
   NativeStackMargin := 0;
-  if TryGetThreadStackBounds(Low, Size) then
+  { not asked for again: the limits can be for the stack that the thread goes back to, and not for the one it is on }
+  Bounds := NativeStackLimitsNow;
+  Low := Bounds.Bottom;
+  Size := Bounds.Size;
+  if Size <> 0 then
   begin
+    { what is left of a stack that is not the thread's own can be less than any stack has: the margins stay as wide as
+      the smallest one's, and a script finds that little room is left }
+    if Size < SMALLEST_NATIVE_STACK then Size := SMALLEST_NATIVE_STACK;
     NativeStackMargin := MarginOf(Size, NATIVE_STACK_PART, NATIVE_STACK_MARGIN);
     if NativeStackMargin = NATIVE_STACK_MARGIN then NativeStackMargin := 0;
     if Size <= RESERVE_LEAVES then Bytes := 0
@@ -1196,6 +1226,26 @@ begin
       too deep for the stack left is a SyntaxError where it is parsed, not a RangeError when it runs }
     SetNativeStackLimit(Low + MarginOf(Size, NESTING_CHECK_PART, NESTING_CHECK_MARGIN), NativeStackMargin <> 0);
   end;
+end;
+
+function StackGuardNow: TStackGuard;
+begin
+  Result.Limit := NativeStackLimit;
+  Result.Margin := NativeStackMargin;
+  Result.Reserve := NativeStackReserved;
+  Result.Shared := NativeStackLimitsNow;
+end;
+
+function StackGuardRestore(const Guard: TStackGuard): Boolean;
+begin
+  RestoreNativeStackLimits(Guard.Shared);
+  Result := Guard.Reserve = NativeStackReserved;
+  if Result then
+  begin
+    NativeStackLimit := Guard.Limit;
+    NativeStackMargin := Guard.Margin;
+  end
+  else StackGuardFollow;
 end;
 
 function NativeStackShare(Bytes: PtrUInt): PtrUInt;
@@ -1672,7 +1722,8 @@ end;
 
 function HeapAttachedVars: TArray<Pointer>;
 begin
-  Result := [@TempRoots, {$IFNDEF GOCCIA_COMMIT_STEPS}@TempTop, {$ENDIF}@NativeStackLimit, @NativeStackMargin, @TimeOriginMs, @TimeOriginMonoNs];
+  Result := [@TempRoots, {$IFNDEF GOCCIA_COMMIT_STEPS}@TempTop, {$ENDIF}@NativeStackLimit, @NativeStackMargin,
+    @NativeStackReserved, @TimeOriginMs, @TimeOriginMonoNs];
 end;
 
 procedure HeapInit(NurseryBytes: SizeInt);
@@ -5269,6 +5320,11 @@ end;
 procedure SetKindFlags(O: PObj; Code: Byte); inline;
 begin
   O^.OFlags := (O^.OFlags and ofObjectBits) or Code;
+end;
+
+function IsNoFailure(V: TValue): Boolean;
+begin
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okError) and (ObjOf(V)^.OFlags and ofNoFailure <> 0);
 end;
 
 function GetSlot(O: PObj; I: Integer): TValue; inline;

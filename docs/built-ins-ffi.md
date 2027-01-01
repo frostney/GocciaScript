@@ -40,7 +40,7 @@ On macOS a library that opens windows or menus works only on the process's main 
 |--------|-------------|
 | `library.bind(funcName, signature)` | Bind a native function. Each entry in `{ args, returns }` is a scalar type name or FFI type descriptor. Returns a callable function. |
 | `library.symbol(name)` | Get a raw pointer to a named symbol |
-| `library.close()` | Logically close the library and invalidate its bound functions and symbol pointers. Native unloading waits until all dependents are released, which happens when the engine is torn down. |
+| `library.close()` | Close the library: its bound functions and pointers throw from then on. A library a function was bound or a symbol taken from stays loaded until the process ends, because its threads and cleanup functions can still run its code. Any other library is unloaded. |
 | `library.path` | The path argument passed to `FFI.open`, as given (a `URL` is reported as its href) |
 | `library.closed` | Whether the library has been closed |
 
@@ -216,6 +216,8 @@ persistent.close();
 
 Callbacks may enter JavaScript only on the runtime thread that created them. A foreign-thread invocation returns the callback ABI's zero value and raises `TypeError` after the enclosing native call returns. If JavaScript throws, native code receives the zero value; later callbacks in that native call are suppressed, and the original exception is rethrown after native code returns. When the system has no memory for the callback, that ends the run in the same way, and no script can catch it. No Pascal or JavaScript exception unwinds through a native callback frame. Callback `utf8string` returns are rejected because their storage lifetime cannot be guaranteed. A callback that returns a `pointer` takes an `FFIPointer`, a [function pointer](#function-pointers), a view of native memory or `null`, and no buffer of the script's, for the same reason.
 
+Native code can call back on another stack than the one it was called on, such as a coroutine's. The engine finds where that stack ends, so a recursion in the callback ends with a `RangeError` there too. Outside Windows, the page directly below the stack has to be one that nobody may access (`PROT_NONE`). Where the engine finds none, the callback does not run, and the native call throws an `Error`. It cannot always tell; see [Embedding: Threading](embedding.md#threading).
+
 ### `stdcall` Callbacks
 
 On 32-bit Windows, the callbacks that the Windows API takes are `stdcall`: the callback removes its own arguments from the stack. An FFI callback is `cdecl` and leaves them there, unless its signature has `stdcall: true`:
@@ -256,3 +258,4 @@ A callback cannot tell which of the two its caller expects, and the wrong one en
 - [ADR 0095](adr/0095-custom-bidirectional-ffi-abi-engine.md) — custom bidirectional ABI architecture and trade-offs
 - [ADR 0102](adr/0102-explicit-bounded-ffi-call-descriptors.md) — explicit bounded high-arity, variadic, aggregate-metadata, and nullable-call contracts
 - [ADR 0428](adr/0428-ffi-memory-function-pointers-and-exact-numbers.md) — native memory, function pointers, BigInt 64-bit integers, and checked numbers
+- [ADR 0431](adr/0431-ffi-libraries-stay-loaded.md) — why a library a script used stays loaded

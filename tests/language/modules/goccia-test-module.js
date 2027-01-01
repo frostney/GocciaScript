@@ -16,6 +16,7 @@ import {
   it,
   mock,
   onTestFinished,
+  onTestFailed,
   spyOn,
   test,
 } from "goccia:test";
@@ -34,6 +35,7 @@ describe("goccia:test", () => {
     expect(typeof afterEach).toBe("function");
     expect(typeof afterAll).toBe("function");
     expect(typeof onTestFinished).toBe("function");
+    expect(typeof onTestFailed).toBe("function");
   });
 
   test("exports the mocking helpers", () => {

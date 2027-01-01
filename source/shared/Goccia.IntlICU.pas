@@ -13,7 +13,6 @@ type
 
 function IntlICUAvailable: Boolean;
 
-function TryICUCanonicalizeLocale(const ATag: string; out ACanonical: string): Boolean;
 function TryICUGetAvailableLocales(out ALocales: Goccia.IntlTypes.TStringArray): Boolean;
 function TryICUMaximizeLocale(const ATag: string; out AMaximized: string): Boolean;
 function TryICUMinimizeLocale(const ATag: string; out AMinimized: string): Boolean;
@@ -137,12 +136,6 @@ implementation
 
 function IntlICUAvailable: Boolean;
 begin
-  Result := False;
-end;
-
-function TryICUCanonicalizeLocale(const ATag: string; out ACanonical: string): Boolean;
-begin
-  ACanonical := '';
   Result := False;
 end;
 
@@ -1814,42 +1807,6 @@ begin
   Result := FormattedValueToFieldSpans(AFormattedValue, AFormatted, Spans) and
     BuildPartsFromFieldSpans(AFormatted, Spans, AFieldCategory,
       ARangeSpanCategory, AMapper, AParts);
-end;
-
-function TryICUCanonicalizeLocale(const ATag: string; out ACanonical: string): Boolean;
-var
-  Status: TICUErrorCode;
-  LocaleId: array[0..LOCALE_ID_CAPACITY - 1] of AnsiChar;
-  TagBuf: array[0..LOCALE_ID_CAPACITY - 1] of AnsiChar;
-  ParsedLen, ResultLen: LongInt;
-  TagBytes: TBytes;
-begin
-  Result := False;
-  ACanonical := '';
-
-  if not EnsureLoaded then
-    Exit;
-
-  if not TryEncodeASCIIBytes(ATag, TagBytes) then
-    Exit;
-  FillChar(LocaleId, SizeOf(LocaleId), 0);
-  Status := ICU_SUCCESS;
-  ParsedLen := 0;
-
-  IntlFunctions.UlocForLanguageTag(BytePointer(TagBytes), @LocaleId[0],
-    LOCALE_ID_CAPACITY, ParsedLen, Status);
-  if not ICUSucceeded(Status) then
-    Exit;
-
-  FillChar(TagBuf, SizeOf(TagBuf), 0);
-  Status := ICU_SUCCESS;
-  ResultLen := IntlFunctions.UlocToLanguageTag(@LocaleId[0], @TagBuf[0],
-    LOCALE_ID_CAPACITY, True, Status);
-  if not ICUSucceeded(Status) or (ResultLen <= 0) then
-    Exit;
-
-  ACanonical := DecodeASCIIZ(@TagBuf[0]);
-  Result := ACanonical <> '';
 end;
 
 // ICU's available locales as BCP 47 tags: uloc_getAvailable gives ICU locale

@@ -1397,8 +1397,9 @@ begin
     Box.At := 0;
     Box.MaxMemory := 16 * MB;
     Box.MakesAtEnd := 6 * MB;
+    { (the last array that fits can leave too little room for console.log, so the script lets go of two) }
     Box.Write('/fills.js', 'const held = []; try { while (true) held.push(new Array(10000).fill(1)); } ' +
-      'catch { console.log(held.length > 100); }');
+      'catch { const made = held.length; held.length = made - 2; console.log(made > 100); }');
     Expect(Box, NEST + 'globalThis.spin = (n) => new ArrayBuffer(n).byteLength; ' +
       'console.log(runScript("/fills.js").stdout.trim());', 'true', 'a run that fills the limit');
     Check(Box.MadeAtEnd = IntToStr(6 * MB), 'the memory of a run that ended: ' + Box.MadeAtEnd);
