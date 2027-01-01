@@ -202,6 +202,7 @@ const CLASSIFICATION: Record<string, Classification> = {
   // `describe is not defined`.
   "r-faketimers.test.js": { kind: "timers", bun: "skip", vitest: "gate" },
   "s-each.test.js": { kind: "lifecycle", bun: "advisory", vitest: "gate" },
+  "t-context.test.js": { kind: "lifecycle", bun: "advisory", vitest: "gate" },
 };
 
 type Verdict = {

@@ -124,17 +124,12 @@ function extractAliases(cldrDir) {
     scriptAliases[key] = value._replacement;
   }
 
-  return { languageAliases, territoryAliases, scriptAliases };
-}
-
-function extractGrandfatheredTags(languageAliases) {
-  const grandfathered = {};
-  for (const [key, replacement] of Object.entries(languageAliases)) {
-    if (key.includes("-")) {
-      grandfathered[key] = replacement;
-    }
+  const variantAliases = {};
+  for (const [key, value] of Object.entries(alias.variantAlias)) {
+    variantAliases[key] = value._replacement;
   }
-  return grandfathered;
+
+  return { languageAliases, territoryAliases, scriptAliases, variantAliases };
 }
 
 function extractPluralRules(cldrDir, type) {
@@ -567,14 +562,11 @@ function collectAllSections(cldrDir) {
   sections.push({ name: "likely-subtags", data: likelySubtags });
 
   console.log("  aliases...");
-  const { languageAliases, territoryAliases, scriptAliases } = extractAliases(cldrDir);
+  const { languageAliases, territoryAliases, scriptAliases, variantAliases } = extractAliases(cldrDir);
   sections.push({ name: "language-aliases", data: languageAliases });
   sections.push({ name: "territory-aliases", data: territoryAliases });
   sections.push({ name: "script-aliases", data: scriptAliases });
-
-  console.log("  grandfathered tags...");
-  const grandfathered = extractGrandfatheredTags(languageAliases);
-  sections.push({ name: "grandfathered-tags", data: grandfathered });
+  sections.push({ name: "variant-aliases", data: variantAliases });
 
   console.log("  plural rules (cardinal)...");
   const cardinalRules = extractPluralRules(cldrDir, "cardinal");

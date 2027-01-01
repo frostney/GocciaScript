@@ -2,8 +2,9 @@
 description: >
   The order in which the hooks of one suite and the onTestFinished callbacks of
   one test run, as in Vitest 4.1.10: beforeAll and beforeEach first to last,
-  afterEach, afterAll and onTestFinished last to first (#3752). A hook
-  registered once the tests run is never called.
+  afterEach, afterAll and onTestFinished last to first (#3752), and the
+  functions beforeAll and beforeEach return after the afterAll and afterEach
+  hooks (#3843). A hook registered once the tests run is never called.
 features: [Goccia]
 ---*/
 
@@ -76,6 +77,90 @@ describe("hooks that wait", () => {
       "finished 2", "finished 2 done", "finished 1", "finished 1 done",
       "afterAll 2", "afterAll 2 done", "afterAll 1", "afterAll 1 done",
     ]);
+  });
+});
+
+describe("the functions beforeAll and beforeEach return", () => {
+  const log = [];
+  const logs = (name) => () => { log.push(name); };
+  describe("outer", () => {
+    beforeAll(() => logs("beforeAll cleanup 1"));
+    beforeAll(async () => async () => {
+      await later(2);
+      log.push("beforeAll cleanup 2");
+    });
+    beforeEach(() => logs("beforeEach cleanup 1"));
+    beforeEach(() => Promise.resolve(async () => {
+      log.push("beforeEach cleanup 2");
+      await later(2);
+      log.push("beforeEach cleanup 2 done");
+    }));
+    afterEach(logs("afterEach"));
+    afterAll(logs("afterAll"));
+    describe("inner", () => {
+      beforeEach(() => ({ then(resolve) { resolve(logs("inner cleanup")); } }));
+      afterEach(logs("inner afterEach"));
+      afterAll(logs("inner afterAll"));
+      test("logs", () => {
+        onTestFinished(logs("finished"));
+        log.push("test");
+      });
+    });
+  });
+
+  test("run last to first after the after hooks, a test's before onTestFinished", () => {
+    expect(log).toEqual([
+      "test", "inner afterEach", "afterEach",
+      "inner cleanup", "beforeEach cleanup 2", "beforeEach cleanup 2 done", "beforeEach cleanup 1",
+      "finished", "inner afterAll",
+      "afterAll", "beforeAll cleanup 2", "beforeAll cleanup 1",
+    ]);
+  });
+});
+
+describe("a function returned for more than one test", () => {
+  const log = [];
+  describe("suite", () => {
+    let runs = 0;
+    const shared = (...args) => { log.push(`shared ${args.length}`); };
+    beforeEach(() => shared);
+    beforeEach(() => {
+      const run = ++runs;
+      return () => { log.push(`run ${run}`); };
+    });
+    test("one", () => {});
+    test("two", () => {});
+    test.skip("three", () => {});
+  });
+
+  test("is called once after each test that runs, with no arguments", () => {
+    expect(log).toEqual(["run 1", "shared 0", "run 2", "shared 0"]);
+  });
+});
+
+describe("what the after hooks or a cleanup return, and what is no function", () => {
+  const log = [];
+  const never = () => { log.push("called"); };
+  describe.each([
+    ["undefined", undefined], ["null", null], ["a number", 1], ["a string", "f"], ["a symbol", Symbol("f")],
+    ["an array of functions", [never]], ["an object holding one", { value: never }],
+  ])("%s", (_, value) => {
+    beforeAll(() => value);
+    beforeAll(async () => value);
+    beforeEach(() => value);
+    beforeEach(async () => value);
+    test("passes", () => {});
+  });
+  describe("a function an after hook or a cleanup returns", () => {
+    beforeAll(() => () => never);
+    beforeEach(() => () => never);
+    afterEach(() => never);
+    afterAll(() => never);
+    test("passes", () => {});
+  });
+
+  test("is not called", () => {
+    expect(log).toEqual([]);
   });
 });
 

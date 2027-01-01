@@ -65,9 +65,9 @@ threadvar
   CompileFailKind: Integer;
   ParseErrorName: UnicodeString;
   { where HostCompileEntry's source was rejected (0 when the error has no position) and the fix the parser
-    suggests ('' for none) }
+    suggests ('' for none), and the language switch that lets the source through ('' for none) }
   ParseErrorLine, ParseErrorColumn: Integer;
-  ParseErrorSuggestion: UnicodeString;
+  ParseErrorSuggestion, ParseErrorFeature: UnicodeString;
   { the next module compiled keeps its completion value as its function's result (a host that reports an entry
     module's last value); cleared by the compile }
   ModuleReturnLast: Boolean;
@@ -107,6 +107,7 @@ begin
   ParseErrorLine := 0;
   ParseErrorColumn := 0;
   ParseErrorSuggestion := '';
+  ParseErrorFeature := '';
   { the run's limits stopped the compile (Goccia.VM CompileStopDue), or its deadline passed or its host asked to stop
     before the compile failed on its own: the failure is the run's abort, and the error a caller throws for it is the
     one the abort throws at a back edge. The look reads the clock, so a deadline the timer thread has not marked yet
@@ -126,6 +127,7 @@ begin
     ParseErrorLine := TGocciaError(E).Line;
     ParseErrorColumn := TGocciaError(E).Column;
     ParseErrorSuggestion := UnicodeString(TGocciaError(E).Suggestion);
+    if E is TGocciaSyntaxError then ParseErrorFeature := UnicodeString(TGocciaSyntaxError(E).Feature);
   end
   else if E is EEarlySyntaxError then
   begin
@@ -1407,6 +1409,7 @@ begin
   ModuleWarningEntry := '';
   ParseErrorName := '';
   ParseErrorSuggestion := '';
+  ParseErrorFeature := '';
   EntryWarningMessages := nil;
   EntryWarningSuggestions := nil;
   EntryWarningLines := nil;

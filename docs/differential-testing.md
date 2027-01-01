@@ -71,6 +71,7 @@ oracle instead of inheriting a default.
 | `q-reflectconstruct.test.js` | language | skip | gate |
 | `r-faketimers.test.js` | timers | gate | skip |
 | `s-each.test.js` | lifecycle | gate | advisory |
+| `t-context.test.js` | lifecycle | gate | advisory |
 
 `o-asynccontext.test.js` covers `node:async_hooks` propagation only, and stops
 there on purpose. Bun 1.3.14 does not honour the `defaultValue` or `name`
@@ -206,8 +207,11 @@ reverse — shows up as `vitest file verdict differs`.
 a failed `beforeAll` (including into nested suites and from an `async` hook that
 rejects), a failed `afterAll` leaving already-passed tests alone,
 `beforeEach`/`afterEach` failures failing the test they wrap, the order in which
-several `afterEach`, `afterAll` and `onTestFinished` hooks run and what runs
-after one that throws, and a hook registered while the tests run being ignored.
+several `afterEach`, `afterAll` and `onTestFinished` hooks and the cleanups that
+`beforeAll` and `beforeEach` return run, what still runs after one that throws,
+and a hook registered while the tests run being ignored. `t-context.test.js`
+covers the [test context](testing-context.md): who is given it, where a test's
+callbacks are refused, and what `context.skip` leaves of a test.
 
 Counts cannot tell a skipped test from one whose body ran and passed, so each
 case records what actually executed into a module-level marker array, and a

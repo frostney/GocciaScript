@@ -650,6 +650,12 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/fetch-body-copies-test
 STEP
 
+step "The heap check of --gc-verify finds a planted fault in each kind of field and names it" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/heap-verify-test scripts/engine/heap-verify-test.pas
+timeout 120 build/heap-verify-test
+STEP
+
 step "Constructing a class with fields survives a single collection at each of its allocations" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/new-field-init-collection-test scripts/engine/new-field-init-collection-test.pas
@@ -666,6 +672,16 @@ step "A run that creeps up to its memory limit keeps the young values it stores"
 scripts/engine/unit-fpc.sh engine \
   -obuild/charge-cut-nursery-test scripts/engine/charge-cut-nursery-test.pas
 timeout 120 build/charge-cut-nursery-test
+STEP
+
+step "A collection that the system refuses memory leaves every value as it was, in the script and in the host" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/collection-no-memory-test scripts/engine/collection-no-memory-test.pas
+export GOCCIA_NURSERY_KB=64 GOCCIA_GC_VERIFY=1
+# a case each, side by side
+seq 0 9 | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
+# what the JIT keeps outside the heap
+timeout 120 build/collection-no-memory-test 6
 STEP
 
 step "The collection before the memory limit counts what the nursery's cells take in old space" <<'STEP'
