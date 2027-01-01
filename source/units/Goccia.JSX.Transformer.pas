@@ -2011,9 +2011,9 @@ begin
 end;
 
 { Notes the callee of a `new` that the character just copied starts, goes on or
-  ends: an expression in brackets, or a member after a `.` or in `[…]`. What is
-  in the brackets is read as any other source is, another `new` in it
-  included. }
+  ends: an expression in brackets, a member after a `.` or in `[…]`, or a
+  non-null assertion. What is in the brackets is read as any other source is,
+  another `new` in it included. }
 procedure TGocciaJSXTransformer.NoteCalleeOperator(const ABefore: Integer);
 var
   GoesOn: Boolean;
@@ -2026,6 +2026,10 @@ begin
   case FSource[FLastSignificant] of
     '.', '#':
       if GoesOn then
+        FCalleeEnd := FLastSignificant;
+    // TypeScript's non-null assertion, on the line of what it asserts.
+    '!':
+      if GoesOn and not HasLineBreakBetween(ABefore + 1, FLastSignificant) then
         FCalleeEnd := FLastSignificant;
     '(', '[':
       begin

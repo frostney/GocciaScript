@@ -232,6 +232,10 @@ threadvar
     every access from a threadvar would copy its reference in a try/finally }
   OpenUpvals: PValue;
   OpenCount, OpenCap: Integer;
+  { more open upvalues, sorted too, each below OpenUpvals's last one: those whose place in that list would have moved
+    many others (FindOrOpenUpvalAside), until MergeUpvalsAside puts them there }
+  AsideUpvals: PValue;
+  AsideCount: Integer;
   GlobalObj: TValue;
   Pending: TValue;
   CurNewTarget: TValue;       { set while a native function runs as a constructor }
@@ -626,7 +630,7 @@ procedure LimitsDropTimer;
 procedure ClearTimeoutAbort;
 { F called as an entry is: the frame bound (SetMaxFrames) counted from the frame F gets, not from the stack's
   bottom (a test function the test runner calls from its own frames) }
-function CallRebased(F, This: TValue; var R: TValue): Boolean;
+function CallRebased(F, This: TValue; Args: PValue; Argc: Integer; var R: TValue): Boolean;
 { where the running script is: the innermost frame of user code (a file, <stdin>, or eval, Function or ShadowRealm
   code), its source and the line and column of the instruction running; False outside any }
 function CallSiteNow(out Source: UnicodeString; out Line, Column: Integer): Boolean;
@@ -3353,15 +3357,15 @@ begin
   RestoreRunAbort;
 end;
 
-function CallRebased(F, This: TValue; var R: TValue): Boolean;
+function CallRebased(F, This: TValue; Args: PValue; Argc: Integer; var R: TValue): Boolean;
 var SavedBase: Integer;
 begin
-  if FrameLimitBase = FRAME_MAX then Exit(CallValue(F, This, nil, 0, R));
+  if FrameLimitBase = FRAME_MAX then Exit(CallValue(F, This, Args, Argc, R));
   SavedBase := FrameLimitBase;
   FrameLimitBase := Min(FrameTop + SavedBase, FRAME_MAX);
   RaiseFrameBound(fbwCallEntry);
   try
-    Result := CallValue(F, This, nil, 0, R);
+    Result := CallValue(F, This, Args, Argc, R);
   finally
     FrameLimitBase := SavedBase;
     RaiseFrameBound(fbwCallReturn);
@@ -3981,6 +3985,7 @@ begin
     for I := 0 to StackTop - 1 do CheckRoot(VStack[I], 'stack', I);
     for I := 0 to FrameTop - 1 do begin CheckRoot(FrameAt(I)^.Closure, 'frame', I); CheckRoot(FrameAt(I)^.NewTarget, 'newtarget', I); end;
     for I := 0 to OpenCount - 1 do CheckRoot(OpenUpvals[I], 'upval', I);
+    for I := 0 to AsideCount - 1 do CheckRoot(AsideUpvals[I], 'upval aside', I);
     for I := 0 to ExtraRootCount - 1 do CheckRoot(ExtraRoots[I]^, 'extra', I);
     for I := 0 to TempTop - 1 do CheckRoot(TempRoots[I], 'temp', I);
     CheckRoot(GlobalObj, 'global', 0);
@@ -3992,6 +3997,7 @@ begin
     GCVisit(FrameAt(I)^.NewTarget);
   end;
   for I := 0 to OpenCount - 1 do GCVisit(OpenUpvals[I]);
+  for I := 0 to AsideCount - 1 do GCVisit(AsideUpvals[I]);
   for I := 0 to GLexCount - 1 do GCVisit(GLexCells[I]);
   ScanRealms;
   for I := 0 to ExtraRootCount - 1 do GCVisit(ExtraRoots[I]^);
@@ -4004,11 +4010,70 @@ end;
 
 { ---------------- upvalues ---------------- }
 
-{ room for one more open upvalue }
-procedure GrowOpenUpvals; noinline;
+const
+  UPVALS_MOVED = 64;     { an upvalue that opening in OpenUpvals would move more others than this goes aside }
+  UPVALS_ASIDE = 512;    { the room aside }
+
+{ room for Count more open upvalues }
+procedure GrowOpenUpvals(Count: Integer = 1); noinline;
 begin
-  OpenCap := OpenCap * 2 + 64;
+  while OpenCount + Count > OpenCap do OpenCap := OpenCap * 2 + 64;
   ReallocMem(OpenUpvals, OpenCap * SizeOf(TValue));
+end;
+
+{ how many of the first Count upvalues of List, which is sorted by stack index ascending, have one below Idx }
+function UpvalsBelow(List: PValue; Count, Idx: Integer): Integer;
+var Hi, Mid: Integer;
+begin
+  Result := 0; Hi := Count;
+  while Result < Hi do
+  begin
+    Mid := (Result + Hi) shr 1;
+    if PUpval(PtrOf(List[Mid]))^.StackIndex < Idx then Result := Mid + 1 else Hi := Mid;
+  end;
+end;
+
+{ the upvalues aside from stack index FromIdx on, into OpenUpvals }
+procedure MergeUpvalsAside(FromIdx: Integer); noinline;
+var First, I, J, P: Integer;
+begin
+  First := UpvalsBelow(AsideUpvals, AsideCount, FromIdx);
+  I := OpenCount;
+  if OpenCount + AsideCount - First > OpenCap then GrowOpenUpvals(AsideCount - First);
+  Inc(OpenCount, AsideCount - First);
+  { from the last one down: what lies above it in one move, then itself }
+  for J := AsideCount - 1 - First downto 0 do
+  begin
+    P := UpvalsBelow(OpenUpvals, I, PUpval(PtrOf(AsideUpvals[First + J]))^.StackIndex);
+    Move(OpenUpvals[P], OpenUpvals[P + J + 1], (I - P) * SizeOf(TValue));
+    OpenUpvals[P + J] := AsideUpvals[First + J];
+    I := P;
+  end;
+  AsideCount := First;
+end;
+
+{ The upvalue of stack index Idx, which is not in OpenUpvals and would be entry Place there: one that is aside, a new
+  one put aside, or undefined when it belongs in OpenUpvals. Put into OpenUpvals one at a time, n upvalues below many
+  others took time in n squared: a closure that names two groups of variables in turn, as a class of private methods
+  makes, or many closures made from the last variable to the first. So one that would move more than UPVALS_MOVED waits
+  in a second, short list. }
+function FindOrOpenUpvalAside(Idx, Place: Integer): TValue; noinline;
+var I: Integer; U: PUpval;
+begin
+  I := UpvalsBelow(AsideUpvals, AsideCount, Idx);
+  if (I < AsideCount) and (PUpval(PtrOf(AsideUpvals[I]))^.StackIndex = Idx) then Exit(AsideUpvals[I]);
+  if OpenCount - Place <= UPVALS_MOVED then Exit(VUndefined);
+  if AsideCount = UPVALS_ASIDE then
+  begin
+    MergeUpvalsAside(0);
+    I := 0;
+  end;
+  U := NewUpval;
+  U^.StackIndex := Idx;
+  Result := MkPtr(U);
+  Move(AsideUpvals[I], AsideUpvals[I + 1], (AsideCount - I) * SizeOf(TValue));
+  AsideUpvals[I] := Result;
+  Inc(AsideCount);
 end;
 
 function FindOrOpenUpval(Idx: Integer): TValue;
@@ -4040,6 +4105,11 @@ begin
     else Hi := Mid - 1;
   end;
   if (I >= 0) and (PUpval(PtrOf(OpenUpvals[I]))^.StackIndex = Idx) then Exit(OpenUpvals[I]);
+  if (AsideCount > 0) or (OpenCount - 1 - I > UPVALS_MOVED) then
+  begin
+    V := FindOrOpenUpvalAside(Idx, I + 1);
+    if V <> VUndefined then Exit(V);
+  end;
   U := NewUpval;
   U^.StackIndex := Idx;
   V := MkPtr(U);
@@ -4050,18 +4120,47 @@ begin
   Result := V;
 end;
 
+procedure CloseUpval(U: PUpval); inline;
+begin
+  U^.Value := VStack[U^.StackIndex];
+  WriteBarrier(@U^.Hdr, U^.Value);
+  U^.StackIndex := -1;
+end;
+
+{ CloseUpvals for the upvalues aside, once OpenUpvals has none left from FromIdx on. One that would lie above
+  OpenUpvals's last one then becomes that list's last. }
+procedure CloseUpvalsAside(FromIdx: Integer); noinline;
+var V: TValue;
+begin
+  while AsideCount > 0 do
+  begin
+    V := AsideUpvals[AsideCount - 1];
+    if PUpval(PtrOf(V))^.StackIndex >= FromIdx then CloseUpval(PUpval(PtrOf(V)))
+    else
+    begin
+      if (OpenCount > 0) and (PUpval(PtrOf(OpenUpvals[OpenCount - 1]))^.StackIndex > PUpval(PtrOf(V))^.StackIndex) then Exit;
+      if OpenCount >= OpenCap then GrowOpenUpvals;
+      OpenUpvals[OpenCount] := V;
+      Inc(OpenCount);
+    end;
+    Dec(AsideCount);
+  end;
+end;
+
+{ closes the open upvalues from stack index FromIdx on }
 procedure CloseUpvals(FromIdx: Integer); inline;
 var U: PUpval;
 begin
-  while OpenCount > 0 do
-  begin
-    U := PUpval(PtrOf(OpenUpvals[OpenCount - 1]));
-    if U^.StackIndex < FromIdx then Break;
-    U^.Value := VStack[U^.StackIndex];
-    WriteBarrier(@U^.Hdr, U^.Value);
-    U^.StackIndex := -1;
+  if OpenCount = 0 then Exit;
+  U := PUpval(PtrOf(OpenUpvals[OpenCount - 1]));
+  if U^.StackIndex < FromIdx then Exit;   { it lies above those aside too }
+  repeat
+    CloseUpval(U);
     Dec(OpenCount);
-  end;
+    if OpenCount = 0 then Break;
+    U := PUpval(PtrOf(OpenUpvals[OpenCount - 1]));
+  until U^.StackIndex < FromIdx;
+  if AsideCount > 0 then CloseUpvalsAside(FromIdx);
 end;
 
 { ---------------- global declarations ---------------- }
@@ -10261,6 +10360,7 @@ begin
   Fr := FrameAt(FrameTop - 1);
   T := Fr^.Tpl;
   { the open upvalues of the frame: none, unless a mapped arguments object (10.4.4) opened its parameters' }
+  if AsideCount > 0 then MergeUpvalsAside(Fr^.Base);
   NU := 0;
   while (OpenCount - 1 - NU >= 0) and (PUpval(PtrOf(OpenUpvals[OpenCount - 1 - NU]))^.StackIndex >= Fr^.Base) do Inc(NU);
   State := NewValueArray(T^.MaxRegs + 4 + NU * 2);
@@ -11059,6 +11159,7 @@ begin
   end;
   { the frame's open upvalues (closures made in it): closed now, reopened on its registers when it resumes, so
     the closures and the frame keep sharing the variables }
+  if AsideCount > 0 then MergeUpvalsAside(Fr^.Base);
   NU := 0;
   while (OpenCount - 1 - NU >= 0) and (PUpval(PtrOf(OpenUpvals[OpenCount - 1 - NU]))^.StackIndex >= Fr^.Base) do Inc(NU);
   if ResumeCode >= Live then Live := ResumeCode + 1
@@ -15278,6 +15379,8 @@ begin
   FrameTop := 0; Handlers := nil; HandlerTop := 0;
   if OpenUpvals <> nil then FreeMem(OpenUpvals);
   OpenUpvals := nil; OpenCount := 0; OpenCap := 0;
+  if AsideUpvals <> nil then FreeMem(AsideUpvals);
+  AsideUpvals := nil; AsideCount := 0;
   { a registered root's value goes with the heap: the thread's next engine roots the same thread variables before its
     set-up assigns them, and a collection in between (GCStress collects at nursery allocations) would scan what they
     still pointed to (#2549). Memory freed before this (Goccia.Weak's state) unregisters its roots first
@@ -15448,6 +15551,8 @@ begin
   OpenUpvals := GetMem(256 * SizeOf(TValue));
   OpenCap := 256;
   OpenCount := 0;
+  AsideUpvals := GetMem(UPVALS_ASIDE * SizeOf(TValue));
+  AsideCount := 0;
   Pending := VUndefined;
   CurNewTarget := VUndefined;
   ConstructNT := VUndefined;   { a threadvar starts as 0, which is the number 0, not undefined }

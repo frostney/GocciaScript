@@ -36,7 +36,8 @@ function TakeUnhandledRejection(var Reason: TValue): Boolean;
 { the test runner's attribution of host work to the describe body, hook or test that left it (GocciaTestRunner's
   per-unit accounting): RejectionMark counts the promises rejected without a handler so far, TakeRejections removes
   those tracked since a mark and returns them (an opaque list), FirstUnhandledOf goes through such a list for the first
-  promise that is rejected, has no handler and had no report of it canceled, gives its reason and skips the rest; with
+  promise that is rejected, has no handler and had no report of it canceled, takes it and those before it off the list
+  and gives its reason, so that the next call goes on behind it; with
   JobErrorsToHost a queued callback that throws is recorded (TakeJobErrors, which gives the first and drops the rest)
   instead of ending the run; DiscardJobs drops every queued job }
 function RejectionMark: Integer;
@@ -708,15 +709,14 @@ begin
 end;
 
 function FirstUnhandledOf(List: TValue; var Reason: TValue): Boolean;
-var At: TChainPos; Found: Boolean;
+var P: TValue;
 begin
   Result := False;
-  if not IsRejectionList(List) then Exit;
-  Found := ChainFirst(ObjOf(List)^.Aux1, At);
-  while Found and not StillUnhandled(ChainAt(At)) do Found := ChainNext(At);
-  if not Found then Exit;
-  Reason := ObjOf(ChainAt(At))^.Aux1;
-  Result := True;
+  while not Result and NextRejected(List, P) do
+  begin
+    Result := StillUnhandled(P);
+    if Result then Reason := ObjOf(P)^.Aux1;
+  end;
 end;
 
 threadvar
@@ -829,7 +829,7 @@ begin
   O^.Aux1 := V;
   WriteBarrier(@O^.Hdr, V);
   { rejected with no handler yet: the host checks again at the end of the run }
-  if (State = psRejected) and ((O^.OFlags and 1) = 0) then
+  if (State = psRejected) and ((O^.OFlags and 1) = 0) and not IsNoFailure(V) then
   begin
     PushRoot(P);
     TrackRejection(P);
@@ -1708,6 +1708,11 @@ begin
           Result := CallValue(A, VUndefined, nil, 0, R);
           AsyncCtx := RootAt(TempTop - 1);
           PopRoots(1);
+          if not Result and not Aborting and IsNoFailure(Pending) then
+          begin
+            Pending := VUndefined;
+            Result := True;
+          end;
           { the test runner attributes it to the unit that queued it }
           if not Result and JobErrorsToHost and not Aborting then
           begin

@@ -12,7 +12,11 @@ import {
   SectionHeading,
   TextLink,
 } from "@/components/page-section";
-import { LimitControls, ProgramTabs, RunPanel } from "@/components/sandbox-run";
+import {
+  CommandPanel,
+  LimitControls,
+  ProgramTabs,
+} from "@/components/sandbox-run";
 import {
   ADD,
   ADD_TITLE,
@@ -49,7 +53,7 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
             <TextLink href="#virtual-filesystem">Try the limits</TextLink>
           </HStack>
         </VStack>
-        <RunPanel sample={TASK} engine={engine} />
+        <CommandPanel sample={TASK} engine={engine} />
       </Section>
 
       <Section variant="page-split">
