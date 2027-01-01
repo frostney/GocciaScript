@@ -4,7 +4,8 @@ program WideObjectsLimitTest;
 
   Its overflow slots and its shape's names, flags and hash double, and nothing looked at the limit before they did: one
   object with many names took the heap and the charged bytes up to 14 % past it. What a property makes grow is reserved
-  first now, in whichever way the property is added, so the script gets a RangeError, and the object is as it was.
+  first now, in whichever way the property is added, so the script gets a RangeError, and the object is as it was. What
+  only changes an object's shape, such as another prototype, makes no second copy of its names.
 
   Each program adds properties until the limit refuses one, or makes an object at once from something as wide. look(),
   a function of the host's, notes after each property how far the heap and the charged bytes are past the limit, and
@@ -21,6 +22,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Math,
   SysUtils,
+  Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed;
 
@@ -41,7 +43,7 @@ const
   MOST_PAST = 2 * NURSERY_MIN_ROOM;
   { an object with 64 properties and more, read once: what is made from it is as wide }
   WIDE = 'let wide = {}; for (let i = 0; i < 40000; i++) wide["w" + i] = i; ';
-  PROGRAMS: array[0..17] of TProgram = (
+  PROGRAMS: array[0..26] of TProgram = (
     (Name: 'names added by assignment'; Setup: 'let o = {};'; Step: 'o["k" + n] = n;'; Drop: ''),
     (Name: 'the same few names on object after object'; Setup: WIDE + 'const names = Object.keys(wide); let all = [], o;';
      Step: 'if (n % 40000 === 0) all.push(o = {}); o[names[n % 40000]] = n;'; Drop: 'all = o = wide = null;'),
@@ -80,7 +82,24 @@ const
     (Name: 'an arguments object whose length is deleted';
      Setup: 'let values = new Array(Math.floor(limit / 300)).fill(0), all = []; ' +
        'function made() { delete arguments.length; return arguments; }';
-     Step: 'all.push(made(...values));'; Drop: 'all = values = null;')
+     Step: 'all.push(made(...values));'; Drop: 'all = values = null;'),
+    (Name: 'an arguments object with many names, its length deleted'; Setup: WIDE + 'let all = []; ' +
+       'function made() { Object.assign(arguments, wide); delete arguments.length; return arguments; }';
+     Step: 'all.push(made());'; Drop: 'all = wide = null;'),
+    (Name: 'Symbol.for'; Setup: ''; Step: 'Symbol.for("s" + n);'; Drop: ''),
+    (Name: 'another prototype, again and again'; Setup: 'let o = {}; const a = {}, b = {};';
+     Step: 'o["k" + n] = n; if (n % 5000 === 0) Object.setPrototypeOf(o, n % 10000 === 0 ? a : b);'; Drop: ''),
+    (Name: 'another prototype, in a literal'; Setup: WIDE + 'let all = []; const a = {};';
+     Step: 'all.push({ ...wide, __proto__: a });'; Drop: 'all = wide = null;'),
+    (Name: 'another attribute, again and again'; Setup: 'let o = {};';
+     Step: 'o["k" + n] = n; if (n % 5000 === 0) Object.defineProperty(o, "k" + n, { enumerable: false });'; Drop: ''),
+    (Name: 'object after object not extensible'; Setup: WIDE + 'let all = [];';
+     Step: 'all.push(Object.preventExtensions({ ...wide }));'; Drop: 'all = wide = null;'),
+    (Name: 'a function''s prototype, read after many names'; Setup: WIDE + 'let all = [];';
+     Step: 'const f = Object.assign(function () {}, wide); f.prototype.x = 1; all.push(f);'; Drop: 'all = wide = null;'),
+    (Name: 'a value of an FFI array type'; Setup: 'const type = FFI.array("u8", 8000); let all = [];';
+     Step: 'all.push(type.create());'; Drop: 'all = null;'),
+    (Name: 'FFI array type after type'; Setup: 'let all = [];'; Step: 'all.push(FFI.array("u8", 20000));'; Drop: '')
   );
 
 var
@@ -127,6 +146,7 @@ begin
     Engine.SourceKind := gskScript;
     Engine.ResultForm := grfString;
     Engine.MaxMemory := Limit;
+    Engine.Capabilities := TGocciaCapabilities.None.Allow(gcFFI);
     if not Engine.PrepareHost(ErrorText) then Exit('no host: ' + ErrorText);
     F := Engine.Values.NewFunction('look', 0, LookFromScript, nil);
     Engine.Values.DefineGlobal('look', F);

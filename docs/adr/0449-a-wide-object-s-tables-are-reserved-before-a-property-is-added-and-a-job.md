@@ -30,12 +30,19 @@ room in between.
 The check has a name of its own, `ReserveProperty`, and `DefineOwnChecked` is `DefineOwn` with it. `DefineOwn` stays as
 it was for the engine's set-up. The callers whose number of properties a script decides use the checked one: assignment,
 `Object.defineProperty`, computed keys, class fields, global bindings, spread, `JSON.parse`, `structuredClone` and the
-other natives that build an object from what the script gave them. An object is as it was when a property is refused: an
+other natives that build an object from what the script gave them, `Symbol.for` and the values of an FFI array type
+among them. An object is as it was when a property is refused: an
 array's `length`, too, changes only afterwards.
 
 **An `arguments` object that becomes an ordinary one reserves the names of its indexes as well.** The name of an index
 stays for as long as the engine does, so a refusal after the names are made would leave the script with less memory than
 it had, and the next refusals would end the run.
+
+**A new shape record for a wide object takes the old one's arrays.** `Object.setPrototypeOf`, `Object.freeze`, another
+attribute of a property and `Object.preventExtensions` copied all names and flags, unreserved, so that inline caches
+would miss. A dictionary shape belongs to one object, so the new record can take its arrays, as `delete` already did,
+and there is nothing left to refuse. A function's `prototype`, made at its first use and put before the other
+properties, is made before the function gets many of them, because a read of it has no room reserved.
 
 **The table of all names waits until it fits.** Every new name and symbol needs a place in it, and the engine makes names
 in places that cannot fail. So the table, which doubled when it was half full, doubles then only if the larger one fits
@@ -60,5 +67,6 @@ first few would then go through the segments, and a script can be told of the fa
 - A property name made for a refused property stays, as every name does.
 - Counted in instructions on x86_64 Linux, spreading an object of five properties costs 2 % more and filling an object
   with 500 names 4 %; `await`, `then` and an assignment to a small object cost the same.
+- `Object.freeze` of an object with 20,000 properties takes 4 ms instead of 6.4 s: it copied the shape once for each.
 - Near the limit a look-up of a name can pass over more places of the table than before.
 - A native added later that builds an object from a script's data has to use `DefineOwnChecked`. Nothing enforces it.

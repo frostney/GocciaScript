@@ -722,7 +722,9 @@ function TryStrCompare(A, B: PStr; out Cmp: Integer): Boolean;
 function RootShapeFor(Proto: TValue): PShape;
 function NewDictShape(Proto: TValue): PShape;
 { a fresh shape with S's properties and no transitions: an object that takes it misses every inline cache
-  that recorded S (the global object, when a global lexical binding starts to shadow one of its properties) }
+  that recorded S (the global object, when a global lexical binding starts to shadow one of its properties). A
+  dictionary is its object's alone, so the fresh one takes its arrays and S holds nothing any more: the object has to
+  take the fresh one }
 function ShapeFork(S: PShape): PShape;
 function ShapeLookup(S: PShape; Key: PStr): Integer;
 { O holds a key marked kfBuiltinSlot (a prelude built-in's private element, or the internal key that brands an object
@@ -783,15 +785,15 @@ function KindFlags(O: PObj): Byte; inline;
 procedure SetKindFlags(O: PObj; Code: Byte); inline;
 function GetSlot(O: PObj; I: Integer): TValue; inline;
 procedure SetSlot(O: PObj; I: Integer; V: TValue); inline;
-{ whether there is room for what O's next property, Key, makes grow: its overflow slots, and the names, flags and hash
-  of a wide shape, each of which doubles (#3748). Reserved as HeapReserve reserves, so False, with O unchanged and the
-  refusal recorded for the caller's RangeError (Goccia.VM's ReserveProperty throws it), when it does not fit after a full
-  collection. Collects: O, and the value the property is to get, stay rooted. An object that is not wide has room: what
-  grows there is a small cell, which the nursery's bound refuses at the next safe point }
-function PropertyReserved(O: PObj; Key: PStr): Boolean; inline;
+{ whether there is room for what the next property, Key, of O makes grow, an object that PropertyGrows is true of: its
+  overflow slots, and the names, flags and hash of a wide shape, each of which doubles (#3748). Reserved as HeapReserve
+  reserves, so False, with O unchanged and the refusal recorded for the caller's RangeError (Goccia.VM's ReserveProperty
+  throws it), when it does not fit after a full collection. Collects: O, and the value the property is to get, stay
+  rooted }
 function WidePropertyReserved(O: PObj; Key: PStr): Boolean;
-{ whether one more property makes an array of O's grow that PropertyReserved reserves: mostly not, and then nothing has to
-  be rooted for it }
+{ whether one more property makes an array of O's grow that WidePropertyReserved reserves: mostly not, and then nothing
+  has to be rooted for it. Not for an object that is not wide: what grows there is a small cell, which the nursery's
+  bound refuses at the next safe point }
 function PropertyGrows(O: PObj): Boolean; inline;
 function WidePropertyGrowth(O: PObj): Int64;
 { the bytes that the wide shape of an object with Count properties added one after the other holds, its hash included }
@@ -4148,13 +4150,29 @@ end;
 function ShapeFork(S: PShape): PShape;
 begin
   Result := NewShape(nil, S^.Proto);
-  Result^.IsDict := S^.IsDict;
-  if S^.IsDict then FreshDict := Result;
   Result^.Count := S^.Count;
-  Result^.Keys := Copy(S^.Keys, 0, S^.Count);
-  Result^.PFlags := Copy(S^.PFlags, 0, S^.Count);
   Result^.HasAccessors := S^.HasAccessors;
   Result^.HasIndexKeys := S^.HasIndexKeys;
+  if S^.IsDict then
+  begin
+    { the arrays of an object with many properties are not made twice: a copy could pass the memory limit (#3748). The
+      record left behind holds nothing until the next major collection retires it }
+    Result^.IsDict := True;
+    FreshDict := Result;
+    Result^.Keys := S^.Keys;
+    Result^.PFlags := S^.PFlags;
+    Result^.HashKeys := S^.HashKeys;
+    Result^.HashSlots := S^.HashSlots;
+    Result^.HashMask := S^.HashMask;
+    S^.Keys := nil; S^.PFlags := nil; S^.HashKeys := nil; S^.HashSlots := nil;
+    S^.Count := 0; S^.HashMask := -1;
+    ShapeRecharge(S);
+  end
+  else
+  begin
+    Result^.Keys := Copy(S^.Keys, 0, S^.Count);
+    Result^.PFlags := Copy(S^.PFlags, 0, S^.Count);
+  end;
   ShapeRecharge(Result);
 end;
 
@@ -5066,11 +5084,6 @@ begin
   Result := (Need = 0) or (ShapeLookup(O^.Shape, Key) >= 0) or HeapReserve(Need);
 end;
 
-function PropertyReserved(O: PObj; Key: PStr): Boolean; inline;
-begin
-  Result := (O^.Shape^.Count < WIDE_SHAPE_KEYS) or WidePropertyReserved(O, Key);
-end;
-
 function WideShapeBytes(Count: Integer): Int64;
 var Cap: Integer;
 begin
@@ -5174,23 +5187,9 @@ begin
       end;
     end;
   end;
-  N := NewShape(nil, Old^.Proto);
-  N^.IsDict := True;
-  FreshDict := N;
-  N^.HasAccessors := Old^.HasAccessors;
-  N^.HasIndexKeys := Old^.HasIndexKeys;
   if Old^.IsDict then
   begin
-    { a dictionary belongs to its object alone: the new identity takes its arrays, and the record left behind holds
-      nothing until the next major collection retires it }
-    N^.Keys := Old^.Keys;
-    N^.PFlags := Old^.PFlags;
-    N^.HashKeys := Old^.HashKeys;
-    N^.HashSlots := Old^.HashSlots;
-    N^.HashMask := Old^.HashMask;
-    Old^.Keys := nil; Old^.PFlags := nil; Old^.HashKeys := nil; Old^.HashSlots := nil;
-    Old^.Count := 0; Old^.HashMask := -1;
-    ShapeRecharge(Old);
+    N := ShapeFork(Old);
     for I := Idx to Last - 1 do
     begin
       N^.Keys[I] := N^.Keys[I + 1];
@@ -5200,6 +5199,9 @@ begin
   end
   else
   begin
+    N := NewDictShape(Old^.Proto);
+    N^.HasAccessors := Old^.HasAccessors;
+    N^.HasIndexKeys := Old^.HasIndexKeys;
     SetLength(N^.Keys, Last);
     SetLength(N^.PFlags, Last);
     J := 0;
@@ -5242,16 +5244,9 @@ begin
   if Old^.IsDict then
   begin
     { a new identity, so inline caches holding the old dictionary shape miss }
-    N := NewShape(nil, Old^.Proto);
-    N^.Count := Old^.Count;
-    N^.Keys := Copy(Old^.Keys, 0, Old^.Count);
-    N^.PFlags := Copy(Old^.PFlags, 0, Old^.Count);
+    N := ShapeFork(Old);
     N^.PFlags[Idx] := Flags;
-    N^.HasAccessors := Old^.HasAccessors or ((Flags and pfAccessor) <> 0);
-    N^.HasIndexKeys := Old^.HasIndexKeys;
-    N^.IsDict := True;
-    FreshDict := N;
-    ShapeRecharge(N);
+    N^.HasAccessors := N^.HasAccessors or ((Flags and pfAccessor) <> 0);
     O^.Shape := N;
     Exit;
   end;
@@ -5286,7 +5281,13 @@ begin
     TAWatchedChanged(O);
   end;
   N := RootShapeFor(P);
-  for I := 0 to Old^.Count - 1 do N := ShapeAdd(N, Old^.Keys[I], Old^.PFlags[I]);
+  if Old^.IsDict and (Old^.Count >= WIDE_SHAPE_KEYS) then
+  begin
+    { it stays a dictionary, its arrays not made twice }
+    N := ShapeFork(Old);
+    N^.Proto := P;
+  end
+  else for I := 0 to Old^.Count - 1 do N := ShapeAdd(N, Old^.Keys[I], Old^.PFlags[I]);
   O^.Shape := N;
 end;
 

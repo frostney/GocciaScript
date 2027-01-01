@@ -864,8 +864,9 @@ function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
   and the new ones, live together while they are copied, stay within the memory limit (#3655). Collects: A stays
   rooted, and the caller roots what else it holds }
 function EnsureElementsCapChecked(A: PObj; Need: Integer): Boolean; inline;
-{ Goccia.Core's PropertyReserved, else ThrowMemoryLimit: the check before a property whose name the script decides, so
-  that an object with many stays within the memory limit (#3748). Collects: what the caller holds is rooted }
+{ Goccia.Core's WidePropertyReserved where PropertyGrows, else ThrowMemoryLimit: the check before a property whose name
+  the script decides, so that an object with many stays within the memory limit (#3748). Collects: what the caller holds
+  is rooted }
 function ReserveProperty(O: PObj; Key: PStr): Boolean; inline;
 { HeapReserveString(Len), else ThrowMemoryLimit: the check before a heap string of Len code units whose length the
   script chose. Collects }
@@ -5448,9 +5449,23 @@ begin
   Result := EnsureElementsCapReserved(A, Need) or ThrowMemoryLimit;
 end;
 
+function ReserveWideProperty(O: PObj; Key: PStr): Boolean; noinline;
+begin
+  { a function's prototype property is made while it has few others: making it puts it before them, in a shape made
+    anew, and a read of it that is the first has no room reserved }
+  if (O^.OKind = okFunction) and (Key <> AtomPrototype) then
+  begin
+    PushRoot(MkPtr(O));
+    FunctionPrototypeOf(RootAt(TempTop - 1));
+    O := ObjOf(RootAt(TempTop - 1));
+    PopRoots(1);
+  end;
+  Result := WidePropertyReserved(O, Key) or ThrowMemoryLimit;
+end;
+
 function ReserveProperty(O: PObj; Key: PStr): Boolean; inline;
 begin
-  Result := PropertyReserved(O, Key) or ThrowMemoryLimit;
+  Result := not PropertyGrows(O) or ReserveWideProperty(O, Key);
 end;
 
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -6478,11 +6493,11 @@ end;
 function DemoteArgumentsChecked(var Obj: TValue): Boolean;
 var N: Integer; Room: Int64;
 begin
-  N := ObjOf(Obj)^.Elements^.Len;
+  { the indexes, the length and what the script added }
+  N := ObjOf(Obj)^.Elements^.Len + 1 + ObjOf(Obj)^.Shape^.Count;
   if N > SMALL_ELEMENTS then
   begin
-    { a slot for each index, its place in the shape, and its name, which stays for as long as the engine does }
-    N := N + 1 + ObjOf(Obj)^.Shape^.Count;
+    { a slot for each, its place in the shape, and an index's name, which stays for as long as the engine does }
     Room := ValueArrayBytes(N) + WideShapeBytes(N) + IndexNameBytes(ObjOf(Obj)^.Elements^.Len);
     PushRoot(Obj);
     Result := ReserveHeap(Room);

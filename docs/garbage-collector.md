@@ -387,10 +387,15 @@ An object's property slots are reserved as well, with its shape's names, flags a
 looks at an object of 64 properties or more (`WIDE_SHAPE_KEYS`), before an assignment, `Object.defineProperty`, a
 computed key, a class's public or private field or a global binding adds one, and for each property of an object that a
 spread, `JSON.parse` or another native builds from what the script gave it (`DefineOwnChecked`). Below 64, what grows
-is a small cell, and adding a property costs one comparison more. The engine's own set-up adds its properties with `DefineOwn`,
-which reserves nothing. An `arguments` object that becomes an ordinary one reserves its slots, its shape and the text of
-each index at once: a name stays for as long as the engine does, so a refusal after they are made could not give that
-memory back.
+is a small cell, and adding a property costs one comparison more. The engine's own set-up adds its properties with
+`DefineOwn`, which reserves nothing. An `arguments` object that becomes an ordinary one reserves its slots, its shape and
+the text of each index at once: a name stays for as long as the engine does, so a refusal after they are made could not
+give that memory back.
+
+Another prototype, other attributes of a property and the end of extensibility give such an object a new shape record,
+so that inline caches miss. The record takes the old one's arrays (`ShapeFork`), which are never made twice. A
+function's `prototype`, which goes before the properties that were added first, is made when the function is about to
+pass 64 properties, or at the next growth after that.
 
 Nothing can refuse a name its place in the table of all names, so that table doubles only once the larger one fits
 under the limit beside the old one (`AtomGrowsNow`). Until then it fills up further, and the names themselves use up the
