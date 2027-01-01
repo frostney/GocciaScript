@@ -698,11 +698,8 @@ begin
   if HasStructuredStdout then
     FCanPrintProfile := False;
   if HasStructuredStdout and HasReadableStdout then
-  begin
-    WriteLn(ErrOutput, 'Error: Cannot write structured and human-readable formats both to stdout. Provide an --output file for one of them.');
-    ExitCode := 1;
-    Exit;
-  end;
+    raise TCLIUsageError.Create('Cannot write structured and human-readable formats both to stdout. Provide an --output ' +
+      'file for one of them.');
   { the progress lines stay out of a structured report on stdout, and the scripts' console lines go to stderr }
   if HasStructuredStdout then
     FShowProgress := False;
@@ -721,10 +718,7 @@ begin
   { stdin when there are no paths or the only one is "-"; "-" among others is refused }
   UseStdin := (APaths.Count = 0) or ((APaths.Count = 1) and IsStdinPath(APaths[0]));
   FFromStdin := UseStdin;
-  if not UseStdin then
-    for I := 0 to APaths.Count - 1 do
-      if IsStdinPath(APaths[I]) then
-        raise TCLIUsageError.Create('stdin is supported only as the sole input.');
+  RequireStdinAlone(APaths);
   Files := TStringList.Create;
   StdinSource := nil;
   try

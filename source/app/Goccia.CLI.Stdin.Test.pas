@@ -3,9 +3,11 @@ program Goccia.CLI.Stdin.Test;
 {$I Goccia.inc}
 
 uses
+  Classes,
   StrUtils,
   SysUtils,
 
+  CLI.Options,
   TestingPascalLibrary,
 
   Goccia.CLI.Stdin;
@@ -20,6 +22,7 @@ type
     procedure TestPathArgumentsWinOverStdin;
     procedure TestPathArgumentsAtTerminalUsePaths;
     procedure TestDecisionIsTotalOverTheMatrix;
+    procedure TestStdinBesideOtherInputsIsRefused;
     procedure TestUsageExitCodeIsTwo;
     procedure TestUsageNoteIsEmptyForNonStdinCommands;
     procedure TestUsageNoteNamesTheProgramAndEscapeHatch;
@@ -47,6 +50,8 @@ begin
     TestPathArgumentsAtTerminalUsePaths);
   Test('Decision covers every combination of the three inputs',
     TestDecisionIsTotalOverTheMatrix);
+  Test('"-" beside other inputs is a usage error',
+    TestStdinBesideOtherInputsIsRefused);
   Test('Usage-error exit code is 2', TestUsageExitCodeIsTwo);
   Test('Usage note is empty for commands that never read stdin',
     TestUsageNoteIsEmptyForNonStdinCommands);
@@ -109,6 +114,40 @@ begin
     .ToBe(True);
   Expect<Boolean>(DecideStdinInput(False, True, False) = sdReadStdin)
     .ToBe(True);
+end;
+
+procedure TCLIStdinTests.TestStdinBesideOtherInputsIsRefused;
+
+  function Refusal(const APaths: array of string): string;
+  var
+    Paths: TStringList;
+    I: Integer;
+  begin
+    Result := '';
+    Paths := TStringList.Create;
+    try
+      for I := 0 to High(APaths) do
+        Paths.Add(APaths[I]);
+      try
+        RequireStdinAlone(Paths);
+      except
+        on E: TCLIUsageError do
+          Result := E.Message;
+      end;
+    finally
+      Paths.Free;
+    end;
+  end;
+
+const
+  REFUSED = 'stdin is supported only as the sole input.';
+begin
+  Expect<string>(Refusal([])).ToBe('');
+  Expect<string>(Refusal(['-'])).ToBe('');
+  Expect<string>(Refusal(['a.js', 'b.js'])).ToBe('');
+  Expect<string>(Refusal(['a.js', '-'])).ToBe(REFUSED);
+  Expect<string>(Refusal(['-', 'a.js'])).ToBe(REFUSED);
+  Expect<string>(Refusal(['-', '-'])).ToBe(REFUSED);
 end;
 
 procedure TCLIStdinTests.TestUsageExitCodeIsTwo;

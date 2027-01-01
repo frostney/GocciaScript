@@ -2020,7 +2020,7 @@ console.log("Output paths set in a config stay inside the config's directory..."
     writeFileSync(join(project, "goccia.json"), '{"coverage-output": "missing/cov.lcov", "coverage-format": "lcov"}\n');
     const missingDirectory = run(RUNNER, ["main.js"], { cwd: project });
     expectExit(missingDirectory, 1, "config output under a missing directory");
-    expectIncludes(missingDirectory.combined, `the directory ${join(realpathSync(project), "missing")} does not exist`, "config output under a missing directory");
+    expectIncludes(missingDirectory.combined, `the directory "${join(realpathSync(project), "missing")}" does not exist`, "config output under a missing directory");
     expectExcludes(missingDirectory.combined, "symbolic link", "config output under a missing directory");
 
     // A link at the name, or a linked directory on the way, cannot carry the
@@ -2092,7 +2092,7 @@ if (!isWindows) {
       symlinkSync(outside, join(project, "out"));
       const swapped = await running;
       expectExit(swapped, 1, `config "${key}" with out/ swapped mid-run`);
-      expectIncludes(swapped.combined, `Refusing to write ${join(project, "out", file)}`, `config "${key}" with out/ swapped mid-run`);
+      expectIncludes(swapped.combined, `Refusing to write "${join(project, "out", file)}"`, `config "${key}" with out/ swapped mid-run`);
       if (existsSync(join(outside, file))) throw new Error(`config "${key}" followed the swapped directory to ${outside}`);
       removeLink(join(project, "out"));
       rmSync(join(project, "out.real"), { recursive: true, force: true });

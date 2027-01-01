@@ -687,16 +687,16 @@ console.log("Stdin smoke (BenchmarkRunner)...");
   if (!outDash.includes("sum")) throw new Error(`BenchmarkRunner stdin ("-" arg) expected "sum" benchmark, got: ${outDash}`);
 }
 
-// -- Stdin mixed-with-paths rejection (all three runners) ----------------------
+// -- Stdin mixed-with-paths rejection (every app that takes several inputs) -----
 
-console.log("Stdin mixed-with-paths rejection (Loader, TestRunner, BenchmarkRunner)...");
+console.log("Stdin mixed-with-paths rejection (Loader, TestRunner, BenchmarkRunner, Bundler)...");
 {
   const tmp = mkdtemp("goccia-stdin-mix-");
   try {
     const f = join(tmp, "x.js");
     writeFileSync(f, "1;\n");
 
-    for (const [bin, label] of [[RUNNER, "Loader"], [TESTRUNNER, "TestRunner"], [BENCHRUNNER, "BenchmarkRunner"]] as const) {
+    for (const [bin, label] of [[RUNNER, "Loader"], [TESTRUNNER, "TestRunner"], [BENCHRUNNER, "BenchmarkRunner"], [BUNDLER, "Bundler"]] as const) {
       const proc = await $`${bin} - ${f} 2>&1`.nothrow();
       if (proc.exitCode !== 2) throw new Error(`${label} should reject "-" mixed with file paths with exit 2, got ${proc.exitCode}`);
       if (!proc.text().includes("stdin is supported only as the sole input"))
@@ -727,6 +727,7 @@ console.log("Usage errors exit 2 in every app...");
     cases.push([RUNNER, [script, script, "--source-map=x.map"], "--source-map=<file> supports a single input file or stdin."]);
     cases.push([RUNNER, [script, "--multifile", "--source-map"], "--source-map cannot be combined with --multifile"]);
     cases.push([BUNDLER, [script, "--multifile", "--source-map"], "--source-map cannot be combined with --multifile"]);
+    cases.push([BENCHRUNNER, [script, "--format=json", "--format=console"], "Cannot write structured and human-readable formats both to stdout."]);
     cases.push([BARE, ["a.js", "b.js"], "Unexpected argument: b.js"]);
     for (const binary of [RUNNER, BENCHRUNNER]) {
       cases.push([binary, [script, "--profile-output=p.json"], "--profile-output requires --profile="]);

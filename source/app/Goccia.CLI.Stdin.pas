@@ -16,6 +16,8 @@ unit Goccia.CLI.Stdin;
 interface
 
 uses
+  Classes,
+
   CLI.Options;
 
 const
@@ -57,6 +59,10 @@ type
 function DecideStdinInput(const AHasInputArgs, AHasExplicitStdinArg,
   AStdinIsTerminal: Boolean): TGocciaStdinDecision;
 
+{ Raises TCLIUsageError when "-" stands beside other inputs in APaths: the
+  order of a stream against files has no meaning. }
+procedure RequireStdinAlone(const APaths: TStrings);
+
 { The key sequence that ends terminal input on this platform, for use in
   user-facing guidance.  A Unix console signals EOF on Ctrl-D, but the
   Windows console needs Ctrl-Z followed by Enter — telling a Windows user
@@ -92,7 +98,9 @@ uses
 {$IFDEF MSWINDOWS}
   Windows,
 {$ENDIF}
-  SysUtils;
+  SysUtils,
+
+  Goccia.ScriptLoader.Input;
 
 function DecideStdinInput(const AHasInputArgs, AHasExplicitStdinArg,
   AStdinIsTerminal: Boolean): TGocciaStdinDecision;
@@ -104,6 +112,17 @@ begin
   if AStdinIsTerminal then
     Exit(sdShowUsage);
   Result := sdReadStdin;
+end;
+
+procedure RequireStdinAlone(const APaths: TStrings);
+var
+  I: Integer;
+begin
+  if APaths.Count < 2 then
+    Exit;
+  for I := 0 to APaths.Count - 1 do
+    if IsStdinPath(APaths[I]) then
+      raise TCLIUsageError.Create('stdin is supported only as the sole input.');
 end;
 
 function EndOfInputKeys: string;

@@ -34,7 +34,17 @@ uses
   SysUtils;
 
 type
-  EHostOutputRefused = class(Exception);
+  { The message names each host path in double quotes, so that a caller can
+    show them as its settings say (MessageNamingFileAs). }
+  EHostOutputRefused = class(Exception)
+  private
+    FPaths: TStringArray;
+  public
+    constructor CreateNaming(const AMessage: string;
+      const APaths: array of string);
+    { the host paths that the message names }
+    property Paths: TStringArray read FPaths;
+  end;
 
 { Registers APath (as the option holds it) as an output a config confined to
   ACanonicalRoot, the config's directory. ACanonicalPath is APath with its
@@ -92,6 +102,17 @@ type
 
 var
   ConfinedOutputs: array of TConfinedOutput;
+
+constructor EHostOutputRefused.CreateNaming(const AMessage: string;
+  const APaths: array of string);
+var
+  I: Integer;
+begin
+  inherited Create(AMessage);
+  SetLength(FPaths, Length(APaths));
+  for I := 0 to High(APaths) do
+    FPaths[I] := APaths[I];
+end;
 
 destructor THostOutputStream.Destroy;
 begin
@@ -174,8 +195,8 @@ begin
     RegisterConfinedHostOutput safe for direct callers as well. }
   if not HostPathIsWellFormed(APath) or
      not HostPathIsWellFormed(ACanonicalPath) then
-    raise EHostOutputRefused.CreateFmt('%s (%s)',
-      [APath, HOST_PATH_MALFORMED_REASON]);
+    raise EHostOutputRefused.CreateNaming('"' + APath + '" (' +
+      HOST_PATH_MALFORMED_REASON + ')', [APath]);
   Root := StripTrailingDelimiter(ACanonicalRoot);
   Canonical := StripTrailingDelimiter(ACanonicalPath);
   Entry := Default(TConfinedOutput);
@@ -195,7 +216,8 @@ begin
     Entry.Route := StringReplace(Entry.Route, PathDelim, '/', [rfReplaceAll]);
   end
   else
-    raise EHostOutputRefused.CreateFmt('%s is not inside %s',
+    raise EHostOutputRefused.CreateNaming('"' + ACanonicalPath +
+      '" is not inside "' + ACanonicalRoot + '"',
       [ACanonicalPath, ACanonicalRoot]);
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Entry.RootKnown := DirectoryIdentity(Root, Entry.RootDevice,
@@ -259,10 +281,19 @@ begin
   Result := FindConfinedOutput(APath, Entry, Route, Canonical);
 end;
 
-procedure Refuse(const APath, AReason: string);
+{ AReason names the directory ADirectory, if any, in double quotes. }
+procedure Refuse(const APath, AReason: string; const ADirectory: string = '');
 begin
-  raise EHostOutputRefused.CreateFmt('Refusing to write %s: %s; a config ' +
-    'may only write inside its own directory', [APath, AReason]);
+  raise EHostOutputRefused.CreateNaming('Refusing to write "' + APath + '": ' +
+    AReason + '; a config may only write inside its own directory',
+    [APath, ADirectory]);
+end;
+
+procedure RefuseMissingDirectory(const APath, ADirectory: string);
+begin
+  raise EHostOutputRefused.CreateNaming('Cannot write "' + APath +
+    '": the directory "' + ADirectory + '" does not exist',
+    [APath, ADirectory]);
 end;
 
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
@@ -287,14 +318,14 @@ begin
     identity it had when the config was read. }
   Directory := fpOpen(PAnsiChar(@PathBytes[0]), O_RDONLY or O_NONBLOCK);
   if Directory < 0 then
-    Refuse(APath, AEntry.Root + ' cannot be opened: ' +
-      SysErrorMessage(fpgeterrno));
+    Refuse(APath, '"' + AEntry.Root + '" cannot be opened: ' +
+      SysErrorMessage(fpgeterrno), AEntry.Root);
   try
     if (fpFStat(Directory, Info) <> 0) or not fpS_ISDIR(Info.st_mode) or
        not AEntry.RootKnown or (QWord(Info.st_dev) <> AEntry.RootDevice) or
        (QWord(Info.st_ino) <> AEntry.RootInode) then
-      Refuse(APath, AEntry.Root + ' is no longer the directory it was when ' +
-        'the config was read');
+      Refuse(APath, '"' + AEntry.Root + '" is no longer the directory it ' +
+        'was when the config was read', AEntry.Root);
     Parts := SplitRoute(ARoute);
     Walked := AEntry.Root;
     { Each directory on the route, relative to the one before, never
@@ -312,22 +343,22 @@ begin
           no-follow either way; never trust the path after mkdirat. }
         if (HostMkdirAt(Directory, PAnsiChar(@PathBytes[0]),
              NEW_DIRECTORY_MODE) <> 0) and (HostErrnoLocation^ <> ESysEEXIST) then
-          Refuse(APath, Walked + ' cannot be created (' + HostErrorText + ')');
+          Refuse(APath, '"' + Walked + '" cannot be created (' +
+            HostErrorText + ')', Walked);
         Next := HostOpenAt(Directory, PAnsiChar(@PathBytes[0]),
           O_RDONLY or HOST_O_NOFOLLOW or O_NONBLOCK);
       end;
       if Next < 0 then
       begin
         if HostErrnoLocation^ = ESysENOENT then
-          raise EHostOutputRefused.CreateFmt('Cannot write %s: the ' +
-            'directory %s does not exist', [APath, Walked]);
-        Refuse(APath, Walked + ' is a symbolic link or cannot be opened (' +
-          HostErrorText + ')');
+          RefuseMissingDirectory(APath, Walked);
+        Refuse(APath, '"' + Walked + '" is a symbolic link or cannot be ' +
+          'opened (' + HostErrorText + ')', Walked);
       end;
       fpClose(Directory);
       Directory := Next;
       if (fpFStat(Directory, Info) <> 0) or not fpS_ISDIR(Info.st_mode) then
-        Refuse(APath, Walked + ' is not a directory');
+        Refuse(APath, '"' + Walked + '" is not a directory', Walked);
     end;
     if AParentsOnly then
       Exit(nil);
@@ -371,7 +402,8 @@ begin
   if HostPathIsSymlink(APath) or
      not SameHostPath(StripTrailingDelimiter(CanonicalHostPath(APath)),
        StripTrailingDelimiter(ACanonicalPath)) then
-    Refuse(APath, 'its directory no longer resolves to ' + ACanonicalPath);
+    Refuse(APath, 'its directory no longer resolves to "' + ACanonicalPath +
+      '"', ACanonicalPath);
 end;
 
 function OpenConfinedOutput(const APath: string; const AEntry: TConfinedOutput;
@@ -384,13 +416,12 @@ begin
   if HostPathIsSymlink(APath) then
     Refuse(APath, 'it is a symbolic link');
   if not HostDirectoryExists(ExtractFileDir(ExpandFileName(APath))) then
-    raise EHostOutputRefused.CreateFmt('Cannot write %s: the directory %s ' +
-      'does not exist', [APath, ExtractFileDir(ExpandFileName(APath))]);
+    RefuseMissingDirectory(APath, ExtractFileDir(ExpandFileName(APath)));
   Parent := CanonicalHostPath(ExtractFileDir(ExpandFileName(APath)));
   if (Parent <> '') and not SameHostPath(StripTrailingDelimiter(Parent),
      StripTrailingDelimiter(ExtractFileDir(ACanonicalPath))) then
-    Refuse(APath, 'its directory no longer resolves to ' +
-      ExtractFileDir(ACanonicalPath));
+    Refuse(APath, 'its directory no longer resolves to "' +
+      ExtractFileDir(ACanonicalPath) + '"', ExtractFileDir(ACanonicalPath));
   Result := TFileStream.Create(APath, fmCreate);
 end;
 {$IFEND}
@@ -442,8 +473,8 @@ begin
   begin
     Parent := ExtractFileDir(ExpandFileName(APath));
     if not ForceHostDirectories(Parent) then
-      raise EHostOutputRefused.CreateFmt('Cannot create output directory "%s"',
-        [Parent]);
+      raise EHostOutputRefused.CreateNaming('Cannot create output directory "' +
+        Parent + '"', [Parent]);
   end;
 end;
 

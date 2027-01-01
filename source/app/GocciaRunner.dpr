@@ -1703,10 +1703,7 @@ begin
       PrintJsonReport;
     Exit;
   end;
-  { "-" with paths: stdin cannot be interleaved with files }
-  for I := 0 to APaths.Count - 1 do
-    if IsStdinPath(APaths[I]) then
-      raise TCLIUsageError.Create('stdin is supported only as the sole input.');
+  RequireStdinAlone(APaths);
   { a directory is its script files; every config governing the inputs is checked before any of them runs }
   Files := TStringList.Create;
   try

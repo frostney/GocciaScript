@@ -220,6 +220,17 @@ export function verifyBundlerLayout(bundler = BUNDLER, runner = RUNNER): void {
     if (hidden.code !== 1 || hidden.output.includes(tmp) || !hidden.output.includes("Cannot create output directory"))
       throw new Error(`exit ${hidden.code}\n${hidden.output}`);
   });
+  check("a configured output that cannot be written is named as --hide-paths says", (tmp) => {
+    write(join(tmp, "a.js"));
+    write(join(tmp, "taken"), "a file");
+    write(join(tmp, "goccia.json"), JSON.stringify({ output: "taken/x.gbc" }));
+    const shown = invoke(bundler, ["a.js"], undefined, tmp);
+    if (shown.code !== 1 || !shown.output.includes(`Refusing to write "${join(tmp, "taken", "x.gbc")}"`))
+      throw new Error(`exit ${shown.code}\n${shown.output}`);
+    const hidden = invoke(bundler, ["a.js", "--hide-paths"], undefined, tmp);
+    if (hidden.code !== 1 || hidden.output.includes(tmp) || !hidden.output.includes('Refusing to write "taken/x.gbc": '))
+      throw new Error(`exit ${hidden.code}\n${hidden.output}`);
+  });
   check("output that names no usable destination is a usage error", (tmp) => {
     const first = write(join(tmp, "a.js"));
     const second = write(join(tmp, "b.js"));
@@ -227,6 +238,8 @@ export function verifyBundlerLayout(bundler = BUNDLER, runner = RUNNER): void {
     usageError([first, second, `--output=${out}`], "--output must be a directory when compiling multiple files.");
     usageError([first, "--multifile", `--output=${out}`], "--output=<file> cannot be combined with --multifile");
     usageError(["--multifile", `--output=${out}`], "--output=<file> cannot be combined with --multifile", "1;\n");
+    for (const mixed of [[first, "-"], ["-", first]])
+      usageError([...mixed, "--multifile", `--output=${out}/`], "stdin is supported only as the sole input.", "1;\n");
     usageError([`--output=${out}/`], "--output must be a file when compiling from stdin.", "1;\n");
     if (existsSync(out)) throw new Error("A usage error created the output");
   });
@@ -264,8 +277,6 @@ export function verifyBundlerLayout(bundler = BUNDLER, runner = RUNNER): void {
     succeeds(["--multifile", `--output=${out}`], "1;\n---\n2;\n");
     has(join(out, "_stdin_[part1].gbc"));
     has(join(out, "_stdin_[part2].gbc"));
-    const file = write(join(tmp, "_stdin_[part1].js"));
-    collision(tmp, [file, "-", "--multifile", `--output=${out}`], [file, "<stdin>[part1]"], join(out, "_stdin_[part1].gbc"), "3;\n---\n4;\n");
   });
   check("relocated module tree retains companion resolution", (tmp) => {
     const source = join(tmp, "src");

@@ -242,7 +242,7 @@ procedure TBundlerApp.EmitBytecode(const ASource: TStringList; const AOutput: TB
 var
   Engine: TGocciaEngine;
   FileConfig: TConfigEntryArray;
-  FileConfigPath, Parent: string;
+  FileConfigPath, Path: string;
   NoUnsafe: TGocciaUnsafeRequests;
   Bytes: TBytes;
   R: TGocciaRunResult;
@@ -295,13 +295,12 @@ begin
   except
     on E: Exception do
     begin
-      if (E is EFCreateError) or (E is EHostOutputRefused) then
-      begin
+      if E is EFCreateError then
         E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath,
-          EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide));
-        Parent := ExtractFileDir(ExpandFileName(AOutput.OutputPath));
-        E.Message := MessageNamingFileAs(E.Message, Parent, EngineOptions.ShownPathWhen(Parent, Hide));
-      end;
+          EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide))
+      else if E is EHostOutputRefused then
+        for Path in EHostOutputRefused(E).Paths do
+          E.Message := MessageNamingFileAs(E.Message, Path, EngineOptions.ShownPathWhen(Path, Hide));
       raise;
     end;
   end;
@@ -589,6 +588,7 @@ var
   Inputs, Found, Files, StdinNames: TStringList;
   InputRoot: string;
 begin
+  RequireStdinAlone(APaths);
   if FOutputPath.Present and (FOutputPath.Value <> '') and
      not OutputPathIsDirectory and
      ((APaths.Count > 1) or
