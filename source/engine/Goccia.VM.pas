@@ -3572,11 +3572,13 @@ var I: Integer;
 begin
   with Realms[R] do
   begin
-    SetLength(Vals, Length(RealmValSlots));
+    { only the first time: SetLength asks the system for the block again when the length stays, and a switch between two
+      realms that exist must not be refused memory }
+    if Length(Vals) <> Length(RealmValSlots) then SetLength(Vals, Length(RealmValSlots));
     for I := 0 to High(RealmValSlots) do Vals[I] := RealmValSlots[I]^;
-    SetLength(Ptrs, Length(RealmPtrSlots));
+    if Length(Ptrs) <> Length(RealmPtrSlots) then SetLength(Ptrs, Length(RealmPtrSlots));
     for I := 0 to High(RealmPtrSlots) do Ptrs[I] := RealmPtrSlots[I]^;
-    SetLength(Ints, Length(RealmIntSlots));
+    if Length(Ints) <> Length(RealmIntSlots) then SetLength(Ints, Length(RealmIntSlots));
     for I := 0 to High(RealmIntSlots) do Ints[I] := RealmIntSlots[I]^;
   end;
   Realms[R].GLexCells := GLexCells; Realms[R].GLexNames := GLexNames; Realms[R].GLexConst := GLexConst;
