@@ -20,8 +20,10 @@ import {
   createSiteMarkdown,
   renderHomeMarkdown,
   renderInstallationMarkdown,
+  renderWebAssemblyMarkdown,
 } from "@/lib/site-markdown";
 import { TEST262_COUNT_NOTE } from "@/lib/test262-counts";
+import * as webassembly from "@/lib/webassembly";
 import { expectCodeMarked, expectPageMarked } from "./unmarked-code";
 
 const TEXT =
@@ -49,6 +51,13 @@ test("a text without either stays as it is", () => {
   expect(inlineParts(text)).toEqual([{ kind: "text", text }]);
 });
 
+const SIZES = {
+  version: "0.24.0",
+  download: 2_900_000,
+  unpacked: 15_300_000,
+  localeData: 3_200_000,
+};
+
 /** The sentences in what a module exports. Code, and what it printed, is shown
  *  as code already. */
 const NOT_PROSE = new Set([
@@ -58,6 +67,8 @@ const NOT_PROSE = new Set([
   "options",
   "flags",
   "clip",
+  "program",
+  "PRICE",
 ]);
 const SENTENCES = new Set(["text", "more", "step", "what", "desc"]);
 function sentences(value: unknown, key = ""): string[] {
@@ -83,6 +94,7 @@ test("code in a text is marked as code, and no text has a long dash", () => {
     installation,
     installation.installWays(null),
     sandbox,
+    webassembly,
     examplesPage,
     EXAMPLES,
     DOCS_PARTS,
@@ -91,6 +103,9 @@ test("code in a text is marked as code, and no text has a long dash", () => {
     performance,
     compatibility,
     { TEST262_COUNT_NOTE },
+    { text: webassembly.npmVersionText("0.24.0") },
+    { text: webassembly.sizeText(SIZES) },
+    webassembly.sizeFigures(SIZES),
   ].flatMap((value) => sentences(value));
   expect(texts).toContain(home.CONTROLS_TEXT);
   expect(texts).toContain(home.USES[0].text);
@@ -98,6 +113,12 @@ test("code in a text is marked as code, and no text has a long dash", () => {
   for (const text of [
     installation.PIN.text,
     sandbox.ADD[0].text,
+    webassembly.CROSSING_TEXT[0],
+    webassembly.FRAMEWORKS[0].text[0],
+    webassembly.HOSTS[0].text[0],
+    webassembly.NEEDS_MORE,
+    webassembly.npmVersionText("0.24.0"),
+    webassembly.sizeFigures(SIZES)[1].text,
     examplesPage.EXAMPLE_PROGRAMS[0].text,
     EXAMPLES[0].desc,
     DOCS_PARTS[0].groups[0].entries[0].text,
@@ -127,6 +148,7 @@ test("a page's Markdown has its code marked, titles included", async () => {
   for (const path of [["docs"], ["sandbox"], ["examples"], ["playground"]])
     expectPageMarked((await createSiteMarkdown(path)) ?? "");
   expectPageMarked(renderInstallationMarkdown(null));
+  expectPageMarked(renderWebAssemblyMarkdown(null, "0.24.0", SIZES));
   expectPageMarked(renderHomeMarkdown(null, homeFigures(null, null)));
 });
 
