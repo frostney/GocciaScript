@@ -274,7 +274,7 @@ const
 
 ### Inlining Hot-Path Routines
 
-The engine's units compile with `{$INLINE ON}`, and the small routines every instruction or native uses are `inline`: the value helpers of `Goccia.Core`, `PushRoot` / `RootAt` / `PopRoots`, `WriteBarrier`, the per-unit `Arg`, and the VM's bound checks (`FramesFull`, `StackOver`; in `FastLoop` `FramesShort` and `StackShort`, which never call, [ADR 0437](adr/0437-windows-commits-an-engine-s-stacks-in-steps.md)). Routines on cold paths are marked `noinline` so they stay out of their callers: the abort of a spent limit (`XAbort`), the refusal of a memory limit (`DeliverMemoryRefusal`), a bad operand in code read from a file (`XBadOperand`).
+The engine's units compile with `{$INLINE ON}`, and the small routines every instruction or native uses are `inline`: the value helpers of `Goccia.Core`, `PushRoot` / `RootAt` / `PopRoots`, `WriteBarrier`, `Goccia.NativeArguments`' `Arg`, and the VM's bound checks (`FramesFull`, `StackOver`; in `FastLoop` `FramesShort` and `StackShort`, which never call, [ADR 0437](adr/0437-windows-commits-an-engine-s-stacks-in-steps.md)). Routines on cold paths are marked `noinline` so they stay out of their callers: the abort of a spent limit (`XAbort`), the refusal of a memory limit (`DeliverMemoryRefusal`), a bad operand in code read from a file (`XBadOperand`).
 
 **Why selective inlining?**
 

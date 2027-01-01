@@ -114,7 +114,7 @@ Create `source/engine/prelude/checksum.js`:
 })
 ```
 
-**The exports are the object's properties.** `shared.hostModules` maps the module's name to a function, which runs on the first import and returns that object. Each property is a named export. `goccia:` modules have no default export.
+**The exports are the object's properties.** `shared.hostModules` maps the module's name to a function, which runs on the first import and returns that object. Each property is a named export. This module has no default export.
 
 **Convert here.** `previous >>> 0` gives the native a number from 0 to 2³² − 1, whatever the script passed. It also throws the `TypeError` for a symbol or a BigInt.
 
@@ -156,12 +156,7 @@ Call it in `InstallHostGlobals`, in the same unit. The chain that starts with `C
 
 ## Put It behind a Switch
 
-A script gets the module with a command-line option, or with the same key in a `goccia.json`:
-
-```bash
-lwpt build runner
-./build/GocciaRunner checksum.js --experimental-checksum
-```
+A script gets the module with the command-line option `--experimental-checksum`, or with the same key in a `goccia.json`:
 
 ```json
 { "experimental-checksum": true }
@@ -182,6 +177,13 @@ The option is one object in `source/app/Goccia.CLI.Options.pas`. `ExperimentalAS
 
 ```pascal
   Add(AEngineOptions.ExperimentalChecksum);
+```
+
+Build the runner, and the script from the top of this page runs:
+
+```bash
+lwpt build runner
+./build/GocciaRunner checksum.js --experimental-checksum
 ```
 
 GocciaRunner, its sandbox mode included, GocciaTestRunner, GocciaBenchmarkRunner and GocciaREPL now take the option and list it in `--help`. GocciaBundler, which runs no script, lists it too and ignores it. A program that [embeds the engine](embedding.md#runtime-extensions) has no options. It sets the configuration itself:
@@ -297,6 +299,8 @@ test("goccia:checksum", () => {
 bun run scripts/check-test-structure.ts
 ```
 
+This test imports the module before its watch starts, so it does not see what runs during that import. A module that is built on its first import also goes into `SPECIFIERS` in `lazy-setup-host-modules.js`, which imports each one under the watch, and into `FILES` in `scripts/test-cli-apps.ts`, which checks that the watch saw the build.
+
 ## Document It
 
 - **The exports** get a section in [Built-in Objects](built-ins.md), or a page of their own when they need more than a table, as [AST Built-ins](built-ins-ast.md) is. A new page also needs its place in the site's menu, `website/src/lib/docs-groups.ts`.
@@ -312,6 +316,6 @@ bun run scripts/check-test-structure.ts
 - [ ] Its `{$I …}` and its `CallPrelude` in `Goccia.HostAPI`, after `<goccia:host>` when it reads `shared.config`
 - [ ] The switch: six places in `Goccia.CLI.Options`, one in `HostConfigJson`
 - [ ] A test file per export and a `goccia.json` in `tests/built-ins/Goccia/<name>/`
-- [ ] A tripwire test and the switch in `tests/built-ins/prelude-intrinsics/`
+- [ ] A tripwire test and the switch in `tests/built-ins/prelude-intrinsics/`, and a module built on its first import in the two [lists](#the-tripwire-test) of such modules
 - [ ] The heap stress run, when a native allocates
 - [ ] The documentation

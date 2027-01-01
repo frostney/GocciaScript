@@ -659,9 +659,9 @@ begin
   Opt.Pattern := ArgStr(Args, Argc, 1);
   Opt.Regex := ArgFlag(Args, Argc, 2);
   Opt.IgnoreCase := ArgFlag(Args, Argc, 3);
-  Opt.MaxResults := Integer(Trunc(ArgNum(Args, Argc, 4)));
-  Opt.MaxBytes := Trunc(ArgNum(Args, Argc, 5));
-  Opt.Context := Integer(Trunc(ArgNum(Args, Argc, 6)));
+  Opt.MaxResults := Integer(ArgInt(Args, Argc, 4));
+  Opt.MaxBytes := ArgInt(Args, Argc, 5);
+  Opt.Context := Integer(ArgInt(Args, Argc, 6));
   if not SearchFiles(Args, Argc, 7, 'grep', Files) then Exit(False);
   try
     Found := SandboxGrep(Box.Fs, Files, Opt);
@@ -725,7 +725,7 @@ var Query: UnicodeString; Limit: Int64; Files: TSandboxSearchFileArray; Found: T
 begin
   if Box = nil then Exit(NoSandbox);
   Query := FoldSandboxFuzzyQuery(ArgStr(Args, Argc, 1));
-  Limit := Trunc(ArgNum(Args, Argc, 2));
+  Limit := ArgInt(Args, Argc, 2);
   if not SearchFiles(Args, Argc, 3, 'fuzzyFind', Files) then Exit(False);
   SetLength(Found, Length(Files));
   Count := 0;

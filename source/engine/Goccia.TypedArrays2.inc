@@ -1074,7 +1074,7 @@ end;
 function NewArrayBufferOf(Bytes: PByte; Len: Int64; out V: TValue): Boolean;
 begin
   V := VUndefined;
-  Result := AllocBuffer(ArrayBufferCtor, Len, -1, V);
+  Result := AllocBuffer(ArrayBufferCtor, Len, -1, V, High(Int64));
   if Result and (Len > 0) then Move(Bytes^, BufferData(ObjOf(V))^, Len);
 end;
 
@@ -1084,12 +1084,14 @@ begin
   if Len mod TAElemSize[Kind] <> 0 then
     Exit(ThrowError('RangeError', 'byte length of ' + TANames[Kind] + ' should be a multiple of ' +
       IntToStr(TAElemSize[Kind])));
-  Result := NewTAOf(Kind, Len div TAElemSize[Kind], TAProtosV[Kind], V);
+  Result := NewTAOf(Kind, Len div TAElemSize[Kind], TAProtosV[Kind], V, MAX_VIEW_BYTES);
   if Result and (Len > 0) then Move(Bytes^, TAData(ObjOf(V))^, Len);
 end;
 
 function NewUint8Array(const Bytes: TBytes; out V: TValue): Boolean;
 begin
+  V := VUndefined;
+  if Length(Bytes) > MAX_BUFFER_BYTES then Exit(ThrowError('RangeError', 'Array buffer allocation failed'));
   Result := NewTypedArrayOf(taUint8, Pointer(Bytes), Length(Bytes), V);
 end;
 

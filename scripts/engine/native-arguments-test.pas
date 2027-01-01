@@ -26,7 +26,8 @@ const
   NOT_A_NUMBER_INTEGER = -5;
   MEMORY_LIMIT = 64 * 1024 * 1024;
   PAST_THE_MEMORY_LIMIT = 128 * 1024 * 1024;
-  PAST_THE_LARGEST_BUFFER = Int64(1) shl 30 + 8;
+  OVER_ONE_GIB = '1073741832';   { the most bytes a script's own ArrayBuffer takes, and 8 more }
+  TWO_GIB = '2147483648';   { one byte more than a view's length can say }
   ELEMENT_BYTES = 16;
   { an object the engine moves at the next collection, and enough garbage for one }
   MOVES = 'const made = (key, value) => ({ [key]() { for (const i of Array(200).keys()) globalThis.litter = [i, "x" + i]; ' +
@@ -122,20 +123,40 @@ begin
   Result := True;
 end;
 
+{ (index, count, ...): the readers of values as they are, for an index past the count the native was given: the
+  argument on the stack there is not read }
+function ReadPastCount(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var
+  Index, Count: Integer;
+  Number: UnicodeString;
+begin
+  Index := ArgInt(Args, Argc, 1);
+  Count := ArgInt(Args, Argc, 2);
+  Check(Index <= Argc, 'readPastCount needs an argument at the index');
+  Str(ArgNum(Args, Count, Index):0:0, Number);
+  Res := StrFromUnicode(BoolToStr(Arg(Args, Count, Index) = VUndefined, 'undefined', 'a value') + '|' + Number + '|' +
+    IntToStr(ArgInt(Args, Count, Index)) + '|' + ArgStr(Args, Count, Index) + '|' +
+    BoolToStr(ArgFlag(Args, Count, Index), 'true', 'false'));
+  Result := True;
+end;
+
 { ---- bytes ---- }
 
-{ (kind, length): the typed array of the bytes 1, 2, 3 and on; kind -1 makes an ArrayBuffer }
+{ (kind, length): the typed array of the bytes 1, 2, 3 and on; kind -1 makes an ArrayBuffer. A length past the memory
+  limit comes without bytes: it is refused before any is read }
 function MakeOfBytes(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var
   Bytes: TBytes;
   I, Kind: Integer;
+  Len: Int64;
 begin
   Kind := ArgInt(Args, Argc, 1);
-  SetLength(Bytes, ArgInt(Args, Argc, 2));
+  Len := ArgInt(Args, Argc, 2);
+  if Len <= MEMORY_LIMIT then SetLength(Bytes, Len);
   if Length(Bytes) <= High(Byte) then
     for I := 0 to High(Bytes) do Bytes[I] := I + 1;
-  if Kind < 0 then Exit(NewArrayBufferOf(Pointer(Bytes), Length(Bytes), Res));
-  Result := NewTypedArrayOf(Kind, Pointer(Bytes), Length(Bytes), Res);
+  if Kind < 0 then Exit(NewArrayBufferOf(Pointer(Bytes), Len, Res));
+  Result := NewTypedArrayOf(Kind, Pointer(Bytes), Len, Res);
 end;
 
 { the bytes of the argument as text, copied before a collection and read after it }
@@ -184,6 +205,7 @@ begin
   Define('readStrArg', ReadStrArg);
   Define('readStrArgText', ReadStrArgText);
   Define('readPlain', ReadPlain);
+  Define('readPastCount', ReadPastCount);
   Define('makeOfBytes', MakeOfBytes);
   Define('readBytes', ReadBytes);
 end;
@@ -224,9 +246,17 @@ begin
     'readPlain(1)].join();', '0.00|0||false,0.00|0||false,2.75|2||false,-2.75|-2||false,0.00|0|12|false,0.00|0||true,1.00|1||false');
   Expect(AEngine, 'let ran = 0; const o = { valueOf() { ran++; return 1; }, toString() { ran++; return "x"; } }; ' +
     'readPlain(o) + ":" + ran;', '0.00|0||false:0');
+  Expect(AEngine, '[5, "text", true].map((v) => readPastCount(3, 2, v)).join();',
+    'undefined|0|0||false,undefined|0|0||false,undefined|0|0||false');
+  Expect(AEngine, 'readPastCount(3, 3, "text");', 'a value|0|0|text|false');
 end;
 
 procedure CheckMaking(AEngine: TGocciaEngine);
+const
+  REFUSAL = 'const refusal = (kind, length) => { try { makeOfBytes(kind, length); return "made"; } ' +
+    'catch (e) { return e.name + ": " + e.message; } }; ';
+  OVER_LIMIT = 'RangeError: Array buffer allocation of ' + OVER_ONE_GIB +
+    ' bytes exceeds the memory limit of 67108864 bytes';
 var
   Kind: Integer;
 begin
@@ -239,13 +269,16 @@ begin
   Expect(AEngine, UnicodeString(Format('makeOfBytes(%d, 0).length + ":" + makeOfBytes(-1, 0).byteLength;', [taFloat64])), '0:0');
   Expect(AEngine, UnicodeString(Format('try { makeOfBytes(%d, 6); "made"; } catch (e) { e.name + ": " + e.message; }', [taInt32])),
     'RangeError: byte length of Int32Array should be a multiple of 4');
-  { the memory limit, and the largest buffer there is }
+  { the memory limit }
   Expect(AEngine, UnicodeString(Format('[-1, %d].map((kind) => { try { makeOfBytes(kind, %d); return "made"; } catch (e) { return e.name; } }).join();',
     [taUint8, PAST_THE_MEMORY_LIMIT])), 'RangeError,RangeError');
   Check(HeapPeakBytes < MEMORY_LIMIT, 'the bytes were made before their memory was reserved');
-  if SizeOf(Pointer) > 4 then
-    Expect(AEngine, UnicodeString(Format('[-1, %d].map((kind) => { try { makeOfBytes(kind, %d); return "made"; } catch (e) { return e.name; } }).join();',
-      [taUint8, PAST_THE_LARGEST_BUFFER])), 'RangeError,RangeError');
+  { only the memory limit refuses more bytes than a script's own ArrayBuffer takes, and a view's length has 32 bits }
+  Expect(AEngine, REFUSAL + '[refusal(-1, ' + OVER_ONE_GIB + '), refusal(' + IntToStr(taUint8) + ', ' +
+    OVER_ONE_GIB + ')].join();', OVER_LIMIT + ',' + OVER_LIMIT);
+  Expect(AEngine, REFUSAL + '[refusal(' + IntToStr(taUint8) + ', ' + TWO_GIB + '), refusal(' + IntToStr(taFloat64) +
+    ', ' + TWO_GIB + ')].join();',
+    'RangeError: Invalid typed array length: 2147483648,RangeError: Invalid typed array length: 268435456');
   { what a script made of the globals is not read }
   Expect(AEngine, 'const kept = [ArrayBuffer, Uint8Array]; globalThis.ArrayBuffer = class {}; globalThis.Uint8Array = class {}; ' +
     'const made = [makeOfBytes(-1, 2), makeOfBytes(' + IntToStr(taUint8) + ', 2)]; [globalThis.ArrayBuffer, globalThis.Uint8Array] = kept; ' +
