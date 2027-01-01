@@ -2616,9 +2616,8 @@ begin
     Old := ObjOf(R[A])^.Shape;
     CI := ShapeLookup(Old, Key);
   end;
-  XFastDefProp(R[A], Key, R[(I shr 24) and $FFFF]);
-  Result := True;
-  if (Old = nil) or Old^.IsDict or not IsObject(R[A]) then Exit;
+  Result := XFastDefProp(R[A], Key, R[(I shr 24) and $FFFF]);
+  if not Result or (Old = nil) or Old^.IsDict or not IsObject(R[A]) then Exit;
   O := ObjOf(R[A]);
   NS := O^.Shape;
   if NS^.IsDict then Exit;
@@ -2644,7 +2643,7 @@ begin
   case TOp(I and $FF) of
     opClosure: XFastClosure(Fr, R, A, I shr 40);
     opNewObj: XFastNewObj(R, A, I shr 40);
-    opDefProp: XFastDefProp(R[A], PStr(PtrOf(Fr^.Tpl^.Consts[I shr 40])), R[(I shr 24) and $FFFF]);
+    opDefProp: Exit(XFastDefProp(R[A], PStr(PtrOf(Fr^.Tpl^.Consts[I shr 40])), R[(I shr 24) and $FFFF]));
     opNot: R[A] := MkBool(not ToBool(R[(I shr 24) and $FFFF]));
     opTypeof: R[A] := TypeofValue(R[(I shr 24) and $FFFF]);
   end;
@@ -3042,8 +3041,7 @@ begin
   if IsInt(VB) and (ObjOf(VStack[A])^.OKind = okArray) then
     Exit(SetElemV(VStack[A], VB, VStack[Fr^.Base + Integer(I shr 40)]));
   if not ToPropKey(VB, Key) then Exit(False);
-  DefineOwn(VStack[A], Key, VStack[Fr^.Base + Integer(I shr 40)], pfDefault);
-  Result := True;
+  Result := DefineOwnChecked(VStack[A], Key, VStack[Fr^.Base + Integer(I shr 40)], pfDefault);
 end;
 
 { GetIter (JH_Misc's case on its own: JH_Misc's string temporaries give each of its calls an exception frame) }

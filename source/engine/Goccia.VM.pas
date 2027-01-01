@@ -864,6 +864,9 @@ function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
   and the new ones, live together while they are copied, stay within the memory limit (#3655). Collects: A stays
   rooted, and the caller roots what else it holds }
 function EnsureElementsCapChecked(A: PObj; Need: Integer): Boolean; inline;
+{ Goccia.Core's PropertyReserved, else ThrowMemoryLimit: the check before a property whose name the script decides, so
+  that an object with many stays within the memory limit (#3748). Collects: what the caller holds is rooted }
+function ReserveProperty(O: PObj; Key: PStr): Boolean; inline;
 { HeapReserveString(Len), else ThrowMemoryLimit: the check before a heap string of Len code units whose length the
   script chose. Collects }
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -932,6 +935,11 @@ function OrdinaryHasInstance(C, V: TValue; var Res: Boolean): Boolean;
   trap's error pending }
 function OwnKeys(O: PObj; OnlyEnumerable: Boolean; var Keys: TValue): Boolean;
 function DefineOwn(O: TValue; Key: PStr; V: TValue; Flags: Byte): Boolean;
+{ DefineOwn of a property whose name the script decides: what it makes grow is reserved first (ReserveProperty), so
+  False, with O unchanged and the RangeError pending, when that does not fit. Collects }
+function DefineOwnChecked(O: TValue; Key: PStr; V: TValue; Flags: Byte): Boolean; inline;
+{ DefineOwnChecked's, where an array of the object grows with one more property }
+function DefineOwnGrowing(O: TValue; Key: PStr; V: TValue; Flags: Byte): Boolean;
 function GetIterator(V: TValue; var It: TValue; const NotIterable: UnicodeString = ''): Boolean;
 function IteratorStep(It: TValue; var Value: TValue; var Done: Boolean): Boolean;
 { an intrinsic iterator's own step (its next native): never through a replaced next }
@@ -982,6 +990,10 @@ function ArgsMapStore(O: PObj; U: PUpval; Idx: Int64; V: TValue): Boolean;
 procedure ArgsUnmap(O: PObj; Idx: Int64);
 { [[Delete]] on an ordinary object (and the exotic ones the engine models in it): False for a non-configurable property }
 function DeleteIfConfigurable(O: PObj; Key: PStr): Boolean;
+{ the same with its answer in Ok, for a script's object that can be an arguments object: its length, deleted, makes it an
+  ordinary one, which can be refused for memory (DemoteArgumentsChecked). False with the RangeError pending then, and V
+  unchanged. Collects }
+function DeleteOrdinary(V: TValue; Key: PStr; var Ok: Boolean): Boolean; inline;
 function ProxyDelete(PV: TValue; Key: PStr; var Ok: Boolean): Boolean;
 function ArrayIterationIntact: Boolean;
 { 7.3.18 LengthOfArrayLike: ToLength(Get(O, "length")) }
@@ -4344,26 +4356,32 @@ begin
 end;
 
 { 9.1.1.4.17 CreateGlobalVarBinding }
-procedure CreateGlobalVarBinding(Key: PStr; Deletable: Boolean);
+function CreateGlobalVarBinding(Key: PStr; Deletable: Boolean): Boolean;
 var F: Byte;
 begin
-  if not GlobalOwn(Key, F) and GlobalExtensible then
-    DefineOwn(GlobalObj, Key, VUndefined, pfWritable or pfEnumerable or Ord(Deletable) * pfConfigurable);
+  if not GlobalOwn(Key, F) and GlobalExtensible and
+     not DefineOwnChecked(GlobalObj, Key, VUndefined, pfWritable or pfEnumerable or Ord(Deletable) * pfConfigurable) then
+    Exit(False);
   GVarAdd(Key);
+  Result := True;
 end;
 
 { 9.1.1.4.18 CreateGlobalFunctionBinding }
-procedure CreateGlobalFunctionBinding(Key: PStr; V: TValue; Deletable: Boolean);
+function CreateGlobalFunctionBinding(Key: PStr; V: TValue; Deletable: Boolean): Boolean;
 var F: Byte; P: PObj;
 begin
   if not GlobalOwn(Key, F) or ((F and pfConfigurable) <> 0) then
-    DefineOwn(GlobalObj, Key, V, pfWritable or pfEnumerable or Ord(Deletable) * pfConfigurable)
+  begin
+    if not DefineOwnChecked(GlobalObj, Key, V, pfWritable or pfEnumerable or Ord(Deletable) * pfConfigurable) then
+      Exit(False);
+  end
   else
   begin
     P := ObjOf(GlobalObj);
     SetSlot(P, ShapeLookup(P^.Shape, Key), V);   { CanDeclareGlobalFunction held: a writable data property }
   end;
   GVarAdd(Key);
+  Result := True;
 end;
 
 function ThrowRedeclared(Key: PStr): Boolean;
@@ -4428,7 +4446,8 @@ begin
     GlobalVarTypeAdd(T^.GdiTypedVars[I], T^.GdiTypedVarCodes[I]);
   end;
   if Fork then ObjOf(GlobalObj)^.Shape := ShapeFork(ObjOf(GlobalObj)^.Shape);
-  for I := 0 to High(T^.GdiVars) do CreateGlobalVarBinding(T^.GdiVars[I], T^.GdiKind = 2);
+  for I := 0 to High(T^.GdiVars) do
+    if not CreateGlobalVarBinding(T^.GdiVars[I], T^.GdiKind = 2) then Exit(False);
   Result := True;
 end;
 
@@ -5429,6 +5448,11 @@ begin
   Result := EnsureElementsCapReserved(A, Need) or ThrowMemoryLimit;
 end;
 
+function ReserveProperty(O: PObj; Key: PStr): Boolean; inline;
+begin
+  Result := PropertyReserved(O, Key) or ThrowMemoryLimit;
+end;
+
 function ReserveStringHeap(Len: Int64): Boolean; inline;
 begin
   Result := HeapReserveString(Len) or ThrowMemoryLimit;
@@ -5871,6 +5895,21 @@ begin
   else
     AddProperty(P, Key, V, Flags);
   Result := True;
+end;
+
+function DefineOwnGrowing(O: TValue; Key: PStr; V: TValue; Flags: Byte): Boolean;
+begin
+  PushRoot(O); PushRoot(V);
+  Result := ReserveProperty(ObjOf(O), Key);
+  O := RootAt(TempTop - 2); V := RootAt(TempTop - 1);
+  PopRoots(2);
+  if Result then Result := DefineOwn(O, Key, V, Flags);
+end;
+
+function DefineOwnChecked(O: TValue; Key: PStr; V: TValue; Flags: Byte): Boolean; inline;
+begin
+  if PropertyGrows(ObjOf(O)) then Result := DefineOwnGrowing(O, Key, V, Flags)
+  else Result := DefineOwn(O, Key, V, Flags);
 end;
 
 procedure DefineHidden(O: TValue; const Name: UnicodeString; V: TValue);
@@ -6442,8 +6481,9 @@ begin
   N := ObjOf(Obj)^.Elements^.Len;
   if N > SMALL_ELEMENTS then
   begin
-    { a slot for each index, and its name and flags in the shape }
-    Room := ValueArrayBytes(N) + Int64(N) * (SizeOf(PStr) + SizeOf(Byte));
+    { a slot for each index, its place in the shape, and its name, which stays for as long as the engine does }
+    N := N + 1 + ObjOf(Obj)^.Shape^.Count;
+    Room := ValueArrayBytes(N) + WideShapeBytes(N) + IndexNameBytes(ObjOf(Obj)^.Elements^.Len);
     PushRoot(Obj);
     Result := ReserveHeap(Room);
     Obj := RootAt(TempTop - 1);
@@ -6451,6 +6491,13 @@ begin
     if not Result then Exit;
   end;
   Obj := DemoteArguments(Obj);
+  Result := True;
+end;
+
+function DeleteOrdinary(V: TValue; Key: PStr; var Ok: Boolean): Boolean; inline;
+begin
+  if (ObjOf(V)^.OKind = okArguments) and (Key = AtomLength) and not DemoteArgumentsChecked(V) then Exit(False);
+  Ok := DeleteIfConfigurable(ObjOf(V), Key);
   Result := True;
 end;
 
@@ -6851,10 +6898,19 @@ begin
     ValueArrayStore(O^.Elements, Idx, V);
     Exit(True);
   end;
+  if PropertyGrows(O) then
+  begin
+    PushRoot(Obj); PushRoot(V);
+    Result := ReserveProperty(O, Key);
+    O := ObjOf(RootAt(TempTop - 2));
+    V := RootAt(TempTop - 1);
+    PopRoots(2);
+    if not Result then Exit;
+  end;
   { ES2026 §10.4.2.1 step 2.k: an index at or past an array's length extends it; one too far for its elements stays a
     property of the shape. Set before AddProperty, whose overflow allocation can collect and move a young O (safe
-    because the prototype-chain, non-extensible and read-only length checks above already ran and AddProperty cannot
-    fail). }
+    because the prototype-chain, non-extensible and read-only length checks above already ran, the room is reserved
+    and AddProperty cannot fail). }
   if (O^.OKind = okArray) and IndexFromString(Key, Idx) then
   begin
     if (O^.Elements <> nil) and (Idx >= ArrayLength(O)) then
@@ -8345,7 +8401,7 @@ begin
   if IsNullish(Trap) then
   begin
     if IsObject(ObjOf(PV)^.Aux1) and (ObjOf(ObjOf(PV)^.Aux1)^.OKind = okProxy) then Result := ProxyDelete(ObjOf(PV)^.Aux1, Key, Ok)
-    else begin Ok := DeleteIfConfigurable(ObjOf(ObjOf(PV)^.Aux1), Key); Result := True; end;
+    else Result := DeleteOrdinary(ObjOf(PV)^.Aux1, Key, Ok);
   end
   else
   begin
@@ -10064,7 +10120,7 @@ begin
     if not PollInterrupt then begin PopRoots(3); Exit(False); end;
     K := Atomize(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
     if not GetV(RootAt(TempTop - 2), K, V) then begin PopRoots(3); Exit(False); end;
-    DefineOwn(RootAt(TempTop - 3), K, V, pfDefault);
+    if not DefineOwnChecked(RootAt(TempTop - 3), K, V, pfDefault) then begin PopRoots(3); Exit(False); end;
   end;
   PopRoots(3);
   Result := True;
@@ -10102,7 +10158,7 @@ var P: TValue; Steps: Integer; IsProxy: Boolean;
       if ForInOwnHas(ObjOf(RootAt(TempTop - 3)), Key) then Continue;
       if AList and not ArrayPushChecked(ObjOf(RootAt(TempTop - 4)),
         ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]) then begin PopRoots(1); Exit; end;
-      if AMark and not DefineOwn(RootAt(TempTop - 3), Key, VUndefined, pfDefault) then begin PopRoots(1); Exit; end;
+      if AMark and not DefineOwnChecked(RootAt(TempTop - 3), Key, VUndefined, pfDefault) then begin PopRoots(1); Exit; end;
     end;
     PopRoots(1);
     Result := True;
@@ -10950,8 +11006,7 @@ begin
   else if (O^.OFlags and 8) <> 0 then
     Exit(ThrowTypeError('Cannot define property ' + StrToUnicode(Key) + ', object is not extensible'));
   if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
-  DefineOwn(Obj, Key, V, pfDefault);
-  Result := True;
+  Result := DefineOwnChecked(Obj, Key, V, pfDefault);
 end;
 
 { opDefEnumMember: an enum member's 7.3.8 DefinePropertyOrThrow(O, P, the data descriptor of value V, not writable,
@@ -10970,8 +11025,7 @@ begin
     if (O^.OFlags and 8) <> 0 then
       Exit(ThrowTypeError('Cannot define property ' + StrToUnicode(Key) + ', object is not extensible'));
     if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
-    DefineOwn(Obj, Key, V, pfEnumerable);
-    Exit(True);
+    Exit(DefineOwnChecked(Obj, Key, V, pfEnumerable));
   end;
   Result := EnumMemberHook(Obj, Key, V);
 end;
@@ -12101,13 +12155,17 @@ begin
   R[A] := MkPtr(NewObject(RootShapeFor(ObjectProto), Max(4, N), okPlain));
 end;
 
-{ FastLoop's opDefProp (as Execute's): an object literal's data property Key on Obj }
-procedure XFastDefProp(Obj: TValue; Key: PStr; V: TValue); noinline;
+{ FastLoop's opDefProp (as Execute's): an object literal's data property Key on Obj. An object spread into the literal
+  before it can have made it wide }
+function XFastDefProp(Obj: TValue; Key: PStr; V: TValue): Boolean; noinline;
 var O: PObj; CI: Integer;
 begin
+  Result := True;
   O := ObjOf(Obj);
   CI := ShapeLookup(O^.Shape, Key);
-  if CI < 0 then AddProperty(O, Key, V, pfDefault)
+  if CI < 0 then
+    if O^.Shape^.Count >= WIDE_SHAPE_KEYS then Result := DefineOwnChecked(Obj, Key, V, pfDefault)
+    else AddProperty(O, Key, V, pfDefault)
   else if O^.Shape^.PFlags[CI] = pfDefault then SetSlot(O, CI, V)
   else DefineOwn(Obj, Key, V, pfDefault);   { replaces an accessor of the same name }
 end;
@@ -12923,7 +12981,11 @@ LReload:
           Fr^.PC := PC;
           if not GlobalDeclInst(Tpl) then goto LThrow;
         end;
-      opDefGlobalFunc: CreateGlobalFunctionBinding(PStr(PtrOf(K[I shr 40])), R[A], ((I shr 24) and $FFFF) = 1);
+      opDefGlobalFunc:
+        begin
+          Fr^.PC := PC;
+          if not CreateGlobalFunctionBinding(PStr(PtrOf(K[I shr 40])), R[A], ((I shr 24) and $FFFF) = 1) then goto LThrow;
+        end;
       opMakeGLex: GLexCells[Tpl^.GdiLexBase + Integer(I shr 40)] := FindOrOpenUpval(Fr^.Base + A);
       opGetGLex:
         begin
@@ -12974,6 +13036,8 @@ LReload:
             ThrowTypeError('Cannot add a private element to a non-extensible object');
             goto LThrow;
           end;
+          { (a base class can return one object each time, which then gets the elements of class after class) }
+          if not ReserveProperty(ObjOf(R[A]), Key) then goto LThrow;
           B := (I shr 24) and $FFFF;
           if TOp(I and $FF) = opDefPrivField then AddProperty(ObjOf(R[A]), Key, R[B], pfWritable)
           else if not Bool then AddProperty(ObjOf(R[A]), Key, R[B], 0)
@@ -13239,7 +13303,11 @@ LReload:
             Fr^.PC := PC;
             if not ProxyDelete(VB, PStr(PtrOf(K[I shr 40])), Bool) then goto LThrow;
           end
-          else if IsObject(VB) then Bool := DeleteIfConfigurable(ObjOf(VB), PStr(PtrOf(K[I shr 40])))
+          else if IsObject(VB) then
+          begin
+            Fr^.PC := PC;
+            if not DeleteOrdinary(VB, PStr(PtrOf(K[I shr 40])), Bool) then goto LThrow;
+          end
           else
           begin
             Fr^.PC := PC;
@@ -13276,7 +13344,7 @@ LReload:
                 begin
                   if not ProxyDelete(R[(I shr 24) and $FFFF], Key, Bool) then goto LThrow;
                 end
-                else Bool := DeleteIfConfigurable(ObjOf(R[(I shr 24) and $FFFF]), Key);
+                else if not DeleteOrdinary(R[(I shr 24) and $FFFF], Key, Bool) then goto LThrow;
                 if not Bool and Tpl^.IsStrict then
                 begin
                   XThrowCannotDelete(Key);
@@ -14242,7 +14310,13 @@ LReload:
           O := ObjOf(R[A]);
           V := R[(I shr 24) and $FFFF];
           CI := ShapeLookup(O^.Shape, Key);
-          if CI < 0 then AddProperty(O, Key, V, pfDefault)
+          if CI < 0 then
+            if O^.Shape^.Count >= WIDE_SHAPE_KEYS then
+            begin
+              Fr^.PC := PC;
+              if not DefineOwnChecked(R[A], Key, V, pfDefault) then goto LThrow;
+            end
+            else AddProperty(O, Key, V, pfDefault)
           else if O^.Shape^.PFlags[CI] = pfDefault then SetSlot(O, CI, V)
           else DefineOwn(R[A], Key, V, pfDefault);   { replaces an accessor of the same name }
         end;
@@ -14258,7 +14332,7 @@ LReload:
           end;
           if not ToPropKey(VB, Key) then goto LThrow;
           if Tpl^.Loaded and not OpdDefineTarget(R[A], Key) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          DefineOwn(R[A], Key, R[I shr 40], pfDefault);
+          if not DefineOwnChecked(R[A], Key, R[I shr 40], pfDefault) then goto LThrow;
         end;
       opDefMethod:
         begin
@@ -14268,7 +14342,8 @@ LReload:
           if Tpl^.Loaded and not (OpdDefineTarget(R[A], Key) and (OpdClosure(V) or OpdArray(V))) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           ObjOf(V)^.Aux1 := R[A];
           WriteBarrier(@ObjOf(V)^.Hdr, R[A]);
-          DefineOwn(R[A], Key, V, pfHidden);
+          Fr^.PC := PC;
+          if not DefineOwnChecked(R[A], Key, V, pfHidden) then goto LThrow;
         end;
       opDefGetter, opDefSetter:
         begin
@@ -14292,8 +14367,8 @@ LReload:
           begin
             if TOp(I and $FF) = opDefGetter then VB := MkPtr(NewAccessor(R[B], VUndefined))
             else VB := MkPtr(NewAccessor(VUndefined, R[B]));
-            if Bool then DefineOwn(R[A], Key, VB, pfEnumerable or pfConfigurable or pfAccessor)
-            else DefineOwn(R[A], Key, VB, pfConfigurable or pfAccessor);
+            Fr^.PC := PC;
+            if not DefineOwnChecked(R[A], Key, VB, pfConfigurable or pfAccessor or Ord(Bool) * pfEnumerable) then goto LThrow;
           end;
         end;
 
@@ -15008,7 +15083,7 @@ LReload:
             ThrowTypeError('Cannot redefine a non-configurable property with a computed method name');
             goto LThrow;
           end;
-          DefineOwn(R[A], Key, R[(I shr 24) and $FFFF], pfHidden);
+          if not DefineOwnChecked(R[A], Key, R[(I shr 24) and $FFFF], pfHidden) then goto LThrow;
         end;
       opDefGetterC, opDefSetterC:
         begin
@@ -15039,7 +15114,7 @@ LReload:
           begin
             if TOp(I and $FF) = opDefGetterC then VB := MkPtr(NewAccessor(R[B], VUndefined))
             else VB := MkPtr(NewAccessor(VUndefined, R[B]));
-            DefineOwn(R[A], Key, VB, pfConfigurable or pfAccessor or Ord(Bool) * pfEnumerable);
+            if not DefineOwnChecked(R[A], Key, VB, pfConfigurable or pfAccessor or Ord(Bool) * pfEnumerable) then goto LThrow;
           end;
         end;
 

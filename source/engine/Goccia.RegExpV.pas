@@ -563,7 +563,8 @@ begin
 end;
 
 { the groups object of the current match (22.2.7.2 steps 33-34): a name shared by several groups gets the
-  value of the one that participated. False with the memory limit's RangeError when a group's copy does not fit }
+  value of the one that participated. False with the memory limit's RangeError when a group's copy, or its property,
+  does not fit }
 function GroupsObject(Sc: TRegexMatcher; S: PStr; Indices: TValue; out Res: TValue): Boolean;
 var G: PObj; NG: TGocciaRegExpNamedGroups; I, K: Integer; V: TValue; Seen: array of PStr; Key: PStr;
   Dup: Boolean;
@@ -587,7 +588,12 @@ begin
       Res := VUndefined;
       Exit(False);
     end;
-    DefineOwn(RootAt(TempTop - 1), Key, V, pfDefault);
+    if not DefineOwnChecked(RootAt(TempTop - 1), Key, V, pfDefault) then
+    begin
+      PopRoots(3);
+      Res := VUndefined;
+      Exit(False);
+    end;
     if V <> VUndefined then
     begin
       SetLength(Seen, Length(Seen) + 1);
@@ -1462,7 +1468,11 @@ begin
             if Caps[I * (N + 1) * 2 + NG[G].Index * 2] < 0 then Continue;
           end;
           GV := RootAt(TempTop - 1 - (N + 1) + NG[G].Index);
-          DefineOwn(RootAt(TempTop - 1), Key, GV, pfDefault);
+          if not DefineOwnChecked(RootAt(TempTop - 1), Key, GV, pfDefault) then
+          begin
+            PopRoots(Rooted);
+            Exit(False);
+          end;
         end;
       end;
       for G := 0 to N do CallArgs[G] := RootAt(TempTop - Rooted + G);

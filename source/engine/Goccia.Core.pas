@@ -728,6 +728,9 @@ function ShapeLookup(S: PShape; Key: PStr): Integer;
 { O holds a key marked kfBuiltinSlot (a prelude built-in's private element, or the internal key that brands an object
   native code made): an instance of a built-in, whatever its prototype is now }
 function HasBuiltinSlot(O: PObj): Boolean;
+const
+  { an object that gets a property beside this many has a shape of its own (a dictionary), which grows in place }
+  WIDE_SHAPE_KEYS = 64;
 function ShapeAdd(S: PShape; Key: PStr; Flags: Byte): PShape;
 procedure ScanShapesForGC;
 { S was retired by a major collection: its prototype died, so no object has it or can get it again }
@@ -780,6 +783,21 @@ function KindFlags(O: PObj): Byte; inline;
 procedure SetKindFlags(O: PObj; Code: Byte); inline;
 function GetSlot(O: PObj; I: Integer): TValue; inline;
 procedure SetSlot(O: PObj; I: Integer; V: TValue); inline;
+{ whether there is room for what O's next property, Key, makes grow: its overflow slots, and the names, flags and hash
+  of a wide shape, each of which doubles (#3748). Reserved as HeapReserve reserves, so False, with O unchanged and the
+  refusal recorded for the caller's RangeError (Goccia.VM's ReserveProperty throws it), when it does not fit after a full
+  collection. Collects: O, and the value the property is to get, stay rooted. An object that is not wide has room: what
+  grows there is a small cell, which the nursery's bound refuses at the next safe point }
+function PropertyReserved(O: PObj; Key: PStr): Boolean; inline;
+function WidePropertyReserved(O: PObj; Key: PStr): Boolean;
+{ whether one more property makes an array of O's grow that PropertyReserved reserves: mostly not, and then nothing has to
+  be rooted for it }
+function PropertyGrows(O: PObj): Boolean; inline;
+function WidePropertyGrowth(O: PObj): Int64;
+{ the bytes that the wide shape of an object with Count properties added one after the other holds, its hash included }
+function WideShapeBytes(Count: Integer): Int64;
+{ the bytes that the names of the indexes 0 to Count - 1 still take, those that have none yet }
+function IndexNameBytes(Count: Integer): Int64;
 function AddProperty(O: PObj; Key: PStr; V: TValue; Flags: Byte): Integer;
 { AddProperty's store once its new shape is known (NewShape: O's shape plus the property in its last slot, an
   add transition an inline cache recorded): the overflow slots grown as needed; can collect }
@@ -3175,6 +3193,17 @@ begin
   Result := A^.Len - B^.Len;
 end;
 
+{ whether a table of atoms that is half full doubles now. Nothing can refuse an atom its place, so a table that does not
+  fit under the memory limit beside the old one waits, up to seven eighths full: an atom takes 48 bytes or
+  more, so by then the new ones have taken more than the room that was missing, and the script is refused first (#3748) }
+function AtomGrowsNow: Boolean; noinline;
+var Size: Int64;
+begin
+  Size := Length(AtomTable);
+  Result := (HeapCeiling <= 0) or ((AtomCount + 1) * 8 > Size * 7) or
+    (HeapUsedBytes + HeapChargedExternalBytes + Size * 2 * SizeOf(PStr) <= HeapCeiling);
+end;
+
 procedure AtomGrow;
 var Old: array of PStr; I, J: Integer;
 begin
@@ -3252,7 +3281,7 @@ procedure LinkAtom(A: PStr); inline;
 var J: Integer;
 begin
   HeapNativeCharge(A^.Hdr.Size + NATIVE_BLOCK_OVERHEAD, True);
-  if (AtomCount + 1) * 2 > Length(AtomTable) then AtomGrow;
+  if ((AtomCount + 1) * 2 > Length(AtomTable)) and AtomGrowsNow then AtomGrow;
   J := Integer(A^.Hash) and AtomMask;
   while AtomTable[J] <> nil do J := (J + 1) and AtomMask;
   AtomTable[J] := A;
@@ -3277,21 +3306,52 @@ begin
   else FreeMem(Atom);
 end;
 
+type
+  { the cells HeapDone frees with the engine, the newest block of them first. A script makes as many keys as it likes
+    and nothing can refuse one's place here, so the list grows by a block and is never copied (ADR 0403) }
+  PFreeLaterBlock = ^TFreeLaterBlock;
+  TFreeLaterBlock = record
+    Next: PFreeLaterBlock;
+    Count: Integer;
+    Cells: array[0..125] of Pointer;
+  end;
+
 threadvar
-  KeyAtoms: array of PStr;
-  KeyAtomCount: Integer;
-  PermanentCells: array of Pointer;
-  PermanentCellCount: Integer;
+  KeyAtoms, PermanentCells: PFreeLaterBlock;
+
+procedure FreeLater(var List: PFreeLaterBlock; P: Pointer);
+var B: PFreeLaterBlock;
+begin
+  B := List;
+  if (B = nil) or (B^.Count > High(B^.Cells)) then
+  begin
+    HeapNativeCharge(SizeOf(B^) + NATIVE_BLOCK_OVERHEAD, True);
+    New(B);
+    B^.Next := List;
+    B^.Count := 0;
+    List := B;
+  end;
+  B^.Cells[B^.Count] := P;
+  Inc(B^.Count);
+end;
+
+procedure FreeCells(var List: PFreeLaterBlock);
+var B, Next: PFreeLaterBlock; I: Integer;
+begin
+  B := List;
+  List := nil;
+  while B <> nil do
+  begin
+    for I := 0 to B^.Count - 1 do FreeMem(B^.Cells[I]);
+    Next := B^.Next;
+    Dispose(B);
+    B := Next;
+  end;
+end;
 
 procedure AddPermanentCell(P: Pointer);
 begin
-  if PermanentCellCount >= Length(PermanentCells) then
-  begin
-    HeapNativeCharge(Int64(PermanentCellCount + 64) * SizeOf(Pointer), True);
-    SetLength(PermanentCells, PermanentCellCount * 2 + 64);
-  end;
-  PermanentCells[PermanentCellCount] := P;
-  Inc(PermanentCellCount);
+  FreeLater(PermanentCells, P);
 end;
 
 function KeyPayloadOffset(Len: Integer): SizeInt; inline;
@@ -3315,13 +3375,7 @@ procedure LinkKeyAtom(A: PStr);
 begin
   HeapNativeCharge(A^.Hdr.Size + NATIVE_BLOCK_OVERHEAD, True);
   PValue(PByte(A) + KeyPayloadOffset(A^.Len))^ := VUndefined;
-  if KeyAtomCount >= Length(KeyAtoms) then
-  begin
-    HeapNativeCharge(Int64(KeyAtomCount + 64) * SizeOf(PStr), True);
-    SetLength(KeyAtoms, KeyAtomCount * 2 + 64);
-  end;
-  KeyAtoms[KeyAtomCount] := A;
-  Inc(KeyAtomCount);
+  FreeLater(KeyAtoms, A);
 end;
 
 { the key atom of Len characters at P, whose hash is Hash }
@@ -4466,11 +4520,23 @@ begin
   if not IsObject(Proto) then begin LastPrimProto := Proto; LastPrimShape := Result; end;
 end;
 
+{ the names and flags that a full shape of Count keys grows to }
+function ShapeKeysCap(Count: Integer): Integer; inline;
+begin
+  Result := Count * 2 + 4;
+end;
+
+{ the hash of a shape of Count keys }
+function ShapeHashCap(Count: Integer): Integer;
+begin
+  Result := 16;
+  while Result < Count * 2 do Result := Result * 2;
+end;
+
 procedure BuildHash(S: PShape); noinline;   { cold: inlined, its dynamic arrays put an exception frame on every ShapeLookup }
 var N, I, J: Integer;
 begin
-  N := 16;
-  while N < S^.Count * 2 do N := N * 2;
+  N := ShapeHashCap(S^.Count);
   SetLength(S^.HashKeys, N);
   SetLength(S^.HashSlots, N);
   for I := 0 to N - 1 do S^.HashKeys[I] := nil;
@@ -4568,7 +4634,7 @@ function ShapeAddSlow(S: PShape; Key: PStr; Flags: Byte): PShape; noinline;
 var I, J: Integer; N: PShape; MakeDict: Boolean; Idx64: Int64;
 begin
   { very wide objects get a private dictionary shape, so they stop minting shared shapes }
-  MakeDict := (S^.Count >= 64) and not S^.IsDict;
+  MakeDict := (S^.Count >= WIDE_SHAPE_KEYS) and not S^.IsDict;
   if not S^.IsDict and not MakeDict then
     for I := 0 to S^.EdgeCount - 1 do
       if (S^.Edges[I].Key = Key) and (S^.Edges[I].Flags = Flags) then Exit(S^.Edges[I].Child);
@@ -4616,8 +4682,8 @@ begin
   if N^.Count >= Length(N^.Keys) then
   begin
     { a lent array is copied by the growth (its parent still holds it): N's own from now on }
-    SetLength(N^.Keys, N^.Count * 2 + 4);
-    SetLength(N^.PFlags, N^.Count * 2 + 4);
+    SetLength(N^.Keys, ShapeKeysCap(N^.Count));
+    SetLength(N^.PFlags, ShapeKeysCap(N^.Count));
     N^.KeysShared := False;
   end;
   N^.Keys[N^.Count] := Key;
@@ -4634,8 +4700,9 @@ begin
     N^.HashKeys[J] := Key;
     N^.HashSlots[J] := N^.Count - 1;
   end
-  else
-    N^.HashMask := -1;
+  { at once, while the room that WidePropertyReserved found is there: a name made before the next look-up can take it }
+  else if N^.IsDict then BuildHash(N)
+  else N^.HashMask := -1;
   ShapeRecharge(N);
   if S <> N then ShapeRecharge(S);
   Result := N;
@@ -4644,7 +4711,7 @@ end;
 function ShapeAdd(S: PShape; Key: PStr; Flags: Byte): PShape;
 var I, J: Integer; E: ^TShapeEdge; H: PInteger;
 begin
-  if not S^.IsDict and (S^.Count < 64) then
+  if not S^.IsDict and (S^.Count < WIDE_SHAPE_KEYS) then
   begin
     E := Pointer(S^.Edges);
     if (S^.EdgeCount > 8) and (Key^.Hash <> 0) then
@@ -4962,6 +5029,64 @@ begin
 end;
 
 function GrowValueCap(Cap, Need, Least: Integer): Integer; forward;
+
+const
+  SHAPE_KEY_BYTES = SizeOf(PStr) + SizeOf(Byte);
+  SHAPE_HASH_BYTES = SizeOf(PStr) + SizeOf(Integer);
+
+{ the bytes that one more property of a wide object makes its overflow slots and its shape grow by, 0 mostly }
+function WidePropertyGrowth(O: PObj): Int64;
+var S: PShape; Need: Int64; I, Cap: Integer;
+begin
+  S := O^.Shape;
+  I := S^.Count - O^.InlineCap;
+  if S^.IsDict and (S^.Count < Length(S^.Keys)) and ((S^.Count + 1) * 2 <= Length(S^.HashKeys)) and
+     ((I < 0) or (O^.Overflow = nil) or (I < Integer(O^.Overflow^.Cap))) then Exit(0);
+  Need := 0;
+  if (I >= 0) and (O^.Overflow <> nil) and (I >= Integer(O^.Overflow^.Cap)) then
+    Need := ValueArrayBytes(GrowValueCap(O^.Overflow^.Cap, I + 1, 4));
+  { the names and flags: a dictionary's in place, a first one's copied }
+  if S^.IsDict then Cap := Length(S^.Keys) else Cap := 0;
+  if S^.Count >= Cap then Inc(Need, Int64(ShapeKeysCap(S^.Count) - Cap) * SHAPE_KEY_BYTES);
+  { the hash, made anew }
+  if S^.IsDict then Cap := Length(S^.HashKeys) else Cap := 0;
+  if (S^.Count + 1) * 2 > Cap then Inc(Need, Int64(ShapeHashCap(S^.Count + 1) - Cap) * SHAPE_HASH_BYTES);
+  Result := Need;
+end;
+
+function PropertyGrows(O: PObj): Boolean; inline;
+begin
+  Result := (O^.Shape^.Count >= WIDE_SHAPE_KEYS) and (WidePropertyGrowth(O) <> 0);
+end;
+
+function WidePropertyReserved(O: PObj; Key: PStr): Boolean;
+var Need: Int64;
+begin
+  Need := WidePropertyGrowth(O);
+  Result := (Need = 0) or (ShapeLookup(O^.Shape, Key) >= 0) or HeapReserve(Need);
+end;
+
+function PropertyReserved(O: PObj; Key: PStr): Boolean; inline;
+begin
+  Result := (O^.Shape^.Count < WIDE_SHAPE_KEYS) or WidePropertyReserved(O, Key);
+end;
+
+function WideShapeBytes(Count: Integer): Int64;
+var Cap: Integer;
+begin
+  Cap := ShapeKeysCap(WIDE_SHAPE_KEYS);
+  while Cap < Count do Cap := ShapeKeysCap(Cap);
+  Result := SHAPE_RECORD_BYTES + Int64(Cap) * SHAPE_KEY_BYTES + Int64(ShapeHashCap(Count)) * SHAPE_HASH_BYTES;
+end;
+
+function IndexNameBytes(Count: Integer): Int64;
+var I: Integer; Digits: TIntDigits;
+begin
+  Result := 0;
+  for I := 0 to Count - 1 do
+    if IntAtomIfExists(I) = nil then
+      Inc(Result, AtomTextSize(Length(Digits) - IntDigits(I, Digits)) + NATIVE_BLOCK_OVERHEAD);
+end;
 
 function AddPropertyTo(O: PObj; NewShape: PShape; V: TValue): Integer;
 var Idx, NewCap, I: Integer; NO: PValueArray;
@@ -5465,10 +5590,8 @@ begin
   for I := 0 to High(AtomTable) do if AtomTable[I] <> nil then FreeMem(AtomTable[I]);
   AtomTable := nil; AtomCount := 0; AtomMask := 0;
   FillChar(CharAtoms, SizeOf(CharAtoms), 0);
-  for I := 0 to KeyAtomCount - 1 do FreeMem(KeyAtoms[I]);
-  KeyAtoms := nil; KeyAtomCount := 0;
-  for I := 0 to PermanentCellCount - 1 do FreeMem(PermanentCells[I]);
-  PermanentCells := nil; PermanentCellCount := 0;
+  FreeCells(KeyAtoms);
+  FreeCells(PermanentCells);
   for I := 0 to ShapeCount - 1 do ShapeRecFree(AllShapes[I]);
   AllShapes := nil; ShapeCount := 0;
   for I := 0 to RetiredCount - 1 do ShapeRecFree(RetiredShapes[I]);
@@ -5517,8 +5640,6 @@ begin
   EphKeys := nil;
   RememberedList := nil;
   AtomTable := nil;
-  KeyAtoms := nil;
-  PermanentCells := nil;
   AllShapes := nil;
   RootShapes := nil;
   RetiredShapes := nil;

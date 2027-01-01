@@ -25422,6 +25422,80 @@ await section("Memory budget: a substring of a built string is reserved before i
   }
 });
 
+// A promise job that calls a built-in, or settles a promise with another one,
+// runs no script, so nothing looked at the memory limit between such jobs: a
+// queue of them ran on past a refusal, and what they made took the heap to
+// three times the limit (#3747, ADR 0449). Each program queues more of them
+// than the limit has room for. Once the jobs are queued, the run must end with
+// the limit's error, and the live heap may pass the limit by what one job makes
+// and what the nursery's floor lets through, less than 1 %.
+await section("Memory budget: a queue of jobs that run no script stays within the limit (#3747)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const pending = "const pending = new Promise(() => {});";
+    const settled = "const settled = Promise.resolve(1);";
+    const cases: Record<string, [jobsPerMiB: number, setup: string, queue: string, fill?: boolean]> = {
+      "promises resolved with a promise": [7000, pending, "kept.push(new Promise((resolve) => resolve(pending)))"],
+      "async functions that return a promise": [4300, `${pending} const f = async () => pending;`, "kept.push(f())"],
+      "a bound built-in as the handler": [4000, `${settled} const f = Promise.resolve.bind(Promise);`, "kept.push(settled.then(f))"],
+      "a proxy of a built-in as the handler": [4000, `${settled} const f = new Proxy(Promise.resolve.bind(Promise), {});`,
+        "kept.push(settled.then(f))"],
+      "a built-in as a thenable's then": [4000, `${pending} const t = { then: pending.then.bind(pending, 1) };`,
+        "kept.push(new Promise((resolve) => resolve(t)))"],
+      // the queue itself takes more than these jobs make, so the heap is filled up once they are queued. What the
+      // jobs that have run leave free is room enough for the rest, so none has to be refused
+      "a built-in in queueMicrotask": [2500, `${pending} const f = pending.then.bind(pending, 1);`, "queueMicrotask(f)", true],
+    };
+    const failures: string[] = [];
+    for (const [label, [jobsPerMiB, setup, queue, fill]] of Object.entries(cases)) {
+      for (const limit of [16, 28, 40]) {
+        const file = join(tmp, "jobs.js");
+        writeFileSync(
+          file,
+          [
+            "const kept = [];",
+            setup,
+            `for (const _ of Array.from({ length: ${jobsPerMiB * limit} }).keys()) ${queue};`,
+            ...(fill
+              ? [
+                  "try {",
+                  "  for (const _ of Array.from({ length: 10000 }).keys()) kept.push(new Array(600).fill(0));",
+                  "} catch (e) {",
+                  "  kept.length -= 40;",
+                  "}",
+                ]
+              : []),
+            'console.log("queued");',
+            "",
+          ].join("\n"),
+        );
+        const run = spawnSync([RUNNER, `--max-memory=${limit}MiB`, "--output=json", file], {
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 60_000,
+        });
+        let json;
+        try {
+          json = JSON.parse(run.stdout.toString());
+        } catch {
+          failures.push(`${label} under ${limit} MiB: expected a JSON report, got exit ${run.exitCode}:\n${run.stdout}${run.stderr}`);
+          continue;
+        }
+        const gc = json.memory?.gc;
+        if ((json.stdout ?? "").trim() !== "queued" || !(fill ? /^(RangeError|MemoryLimitError)?$/ : /^(RangeError|MemoryLimitError)$/).test(json.error?.type ?? ""))
+          failures.push(`${label} under ${limit} MiB: the jobs should be queued${fill ? "" : " and one of them refused"}, got ` +
+            `${JSON.stringify(json.stdout)}, ${JSON.stringify(json.error)}`);
+        if (typeof gc?.peakLiveBytes !== "number" || gc.peakLiveBytes > gc.limitBytes * 1.01)
+          failures.push(`${label} under ${limit} MiB: the live heap should stay within the limit, ` +
+            `peak ${gc?.peakLiveBytes} of ${gc?.limitBytes}`);
+      }
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
 // A string result whose length the script chose is reserved before it is made,
 // as `repeat` is (ADR 0202): the buffer a concatenation grows into (#2890) and
 // the copy a built-in makes of the text it built outside the heap (#2891).

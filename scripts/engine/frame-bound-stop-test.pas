@@ -60,11 +60,11 @@ const
   STOP_WAIT_MS = 20000;
   MEMORY_LIMIT = 8 * 1024 * 1024;
   { what the script keeps before it asks for the ArrayBuffer: objects of empty objects, stored into an array made with
-    room for them all. An object's property slots grow unreserved, so the refusal waits; an array's growth, a long
-    literal's included, is reserved first and would throw it at once (#3655). The heap passes the limit between the
-    30th object and the 35th, and the rest is margin }
-  REFUSAL_ARRAYS = 60;
-  REFUSAL_OBJECTS = 2000;
+    room for them all. The property slots of an object below Goccia.Core's WIDE_SHAPE_KEYS grow unreserved, so the
+    refusal waits; those of a wider one (#3748) and an array's growth, a long literal's included (#3655), are reserved
+    first and would throw it at once. The heap passes the limit before the 1,200th object, and the rest is margin }
+  REFUSAL_ARRAYS = 2000;
+  REFUSAL_OBJECTS = 60;
 
 type
   TStop = (stRequest, stTimerFire);

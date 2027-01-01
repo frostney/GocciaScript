@@ -288,7 +288,11 @@ LGetProp:
           { a bytecode file's code: Execute checks the receiver }
           if Fr^.Tpl^.Loaded then goto LBail;
           Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-          XFastDefProp(R[A], PStr(PtrOf(K[PCardinal(PByte(IP) - 4)^ shr 8])), R[PWord(PByte(IP) - 5)^]);
+          if not XFastDefProp(R[A], PStr(PtrOf(K[PCardinal(PByte(IP) - 4)^ shr 8])), R[PWord(PByte(IP) - 5)^]) then
+          begin
+            InjectThrow := True;
+            Exit(-1);
+          end;
         end;
       opNewObj:
         begin
