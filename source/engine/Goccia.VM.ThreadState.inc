@@ -31,6 +31,8 @@ ThreadStateAdd(HandlerTop, SizeOf(HandlerTop), 'Goccia.VM.HandlerTop');
 ThreadStateAdd(OpenUpvals, SizeOf(OpenUpvals), 'Goccia.VM.OpenUpvals');
 ThreadStateAdd(OpenCount, SizeOf(OpenCount), 'Goccia.VM.OpenCount');
 ThreadStateAdd(OpenCap, SizeOf(OpenCap), 'Goccia.VM.OpenCap');
+ThreadStateAdd(AsideUpvals, SizeOf(AsideUpvals), 'Goccia.VM.AsideUpvals');
+ThreadStateAdd(AsideCount, SizeOf(AsideCount), 'Goccia.VM.AsideCount');
 ThreadStateAdd(GlobalObj, SizeOf(GlobalObj), 'Goccia.VM.GlobalObj');
 ThreadStateAdd(Pending, SizeOf(Pending), 'Goccia.VM.Pending');
 ThreadStateAdd(CurNewTarget, SizeOf(CurNewTarget), 'Goccia.VM.CurNewTarget');

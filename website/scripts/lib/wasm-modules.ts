@@ -41,7 +41,7 @@ const ICU_DATA_FILE = /^icudt\d+l\.dat$/;
 /** How a tag's modules are staged. A cached manifest entry staged another
  *  way (e.g. before ICU data or brotli-11 `.br` siblings were staged) is
  *  staged again. */
-export const WASM_STAGING_REVISION = 3;
+export const WASM_STAGING_REVISION = 4;
 
 /** The URL path the staged modules are served under: `public/engines/` in
  *  the website, so `/engines/<tag>/<sha256 prefix>/<module>`. */
@@ -122,7 +122,7 @@ export function wasmModuleUrls(
   tag: string,
   archiveSha256: string,
   icuDataFile?: string,
-): Omit<VendorWasmModules, "brotliBytes" | "gzipBytes"> {
+): Omit<VendorWasmModules, "bytes" | "brotliBytes" | "gzipBytes"> {
   const dir = `${ENGINES_URL_PREFIX}/${encodeEnginePathSegment(tag)}/${archiveSha256.slice(0, DIGEST_DIRECTORY_LENGTH)}`;
   return {
     loader: `${dir}/${WASM_MODULE_FILES.loader}`,
@@ -223,6 +223,10 @@ export async function stageWasmModules(options: {
   }
   const icuDataFile = await findIcuDataFile(archiveRoot);
   const urls = wasmModuleUrls(tag, archiveSha256, icuDataFile);
+  const bytes: NonNullable<VendorWasmModules["bytes"]> = {
+    loader: 0,
+    testRunner: 0,
+  };
   const brotliBytes: NonNullable<VendorWasmModules["brotliBytes"]> = {
     loader: 0,
     testRunner: 0,
@@ -273,6 +277,7 @@ export async function stageWasmModules(options: {
         const raw = item.raw ?? (await readFile(dest));
         const compressed = await compressBrotli11(raw);
         await writeFile(brotliFileForUrl(publicDir, item.destUrl), compressed);
+        bytes[item.key] = raw.length;
         brotliBytes[item.key] = compressed.length;
         gzipBytes[item.key] = gzipSync(raw).length;
       }),
@@ -282,7 +287,7 @@ export async function stageWasmModules(options: {
     throw err;
   }
 
-  return { ...urls, brotliBytes, gzipBytes };
+  return { ...urls, bytes, brotliBytes, gzipBytes };
 }
 
 /** Remove every staged tag directory under `publicDir/engines/` that is not

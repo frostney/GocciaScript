@@ -656,6 +656,15 @@ const
     '        append(list, v);'#10 +
     '      }'#10 +
     '    }'#10 +
+    '    // a list''s parts without ICU'#10 +
+    '    function plainListParts(items) {'#10 +
+    '      var p = [];'#10 +
+    '      for (var i = 0; i < items.length; i++) {'#10 +
+    '        if (i > 0) append(p, ["literal", ", "]);'#10 +
+    '        append(p, ["element", items[i]]);'#10 +
+    '      }'#10 +
+    '      return p;'#10 +
+    '    }'#10 +
     '    method(ListFormatProto, "format", { format(list) {'#10 +
     '      var s = slotsOf(this, "ListFormat", "Intl.ListFormat.prototype.format");'#10 +
     '      var items = StringListFromIterable(list);'#10 +
@@ -668,7 +677,7 @@ const
     '      var items = StringListFromIterable(list);'#10 +
     '      if (items.length === 0) return [];'#10 +
     '      var p = intlOp(13, listedLocale(s), items, s.type, s.style), out = [];'#10 +
-    '      if (p === undefined) p = [["element", listJoin(items, ", ")]];'#10 +
+    '      if (p === undefined) p = plainListParts(items);'#10 +
     '      for (var i = 0; i < p.length; i++) { var part = {}; cdp(part, "type", p[i][0]); cdp(part, "value", p[i][1]); cdp(out, i, part); }'#10 +
     '      return out;'#10 +
     '    } }.formatToParts);'#10 +
@@ -842,12 +851,9 @@ const
     '      }'#10 +
     '      return s.opts;'#10 +
     '    }'#10 +
-    '    // parenthesized negative currency amounts for currencySign accounting (CLDR: not in German)'#10 +
-    '    function usesAccounting(s) { return s.style === "currency" && s.currencySign === "accounting" && StringPrototypeSlice(s.locale, 0, 2) !== "de"; }'#10 +
     '    function FormatNumeric(s, x) {'#10 +
     '      var r = typeof x === "number" ? intlOp(20, icuLocale(s), nfOpts(s), x, false, false) : intlOp(20, icuLocale(s), nfOpts(s), x.d, true, false);'#10 +
     '      if (r === undefined) r = "" + (typeof x === "number" ? x : x.d);'#10 +
-    '      if (usesAccounting(s) && r[0] === "-") r = "(" + StringPrototypeSlice(r, 1) + ")";'#10 +
     '      return r;'#10 +
     '    }'#10 +
     '    // the part types ICU leaves to the caller'#10 +
@@ -856,15 +862,6 @@ const
     '      for (var i = 0; i < p.length; i++) {'#10 +
     '        if (p[i][0] === "integer" && (nan || inf)) p[i][0] = nan ? "nan" : "infinity";'#10 +
     '        else if (s.style === "unit" && p[i][0] === "percentSign") p[i][0] = "unit";'#10 +
-    '      }'#10 +
-    '      if (usesAccounting(s)) {'#10 +
-    '        for (i = 0; i < p.length; i++) if (p[i][0] === "minusSign") break;'#10 +
-    '        if (i < p.length) {'#10 +
-    '          var q = [["literal", "("]];'#10 +
-    '          for (var j = 0; j < p.length; j++) if (j !== i) append(q, p[j]);'#10 +
-    '          append(q, ["literal", ")"]);'#10 +
-    '          p = q;'#10 +
-    '        }'#10 +
     '      }'#10 +
     '      return p;'#10 +
     '    }'#10 +
@@ -2199,7 +2196,7 @@ const
     '      }'#10 +
     '      if (strings.length === 0) return [];'#10 +
     '      var lp = intlOp(13, listedLocale(s), strings, "unit", ls), out = [], k = 0;'#10 +
-    '      if (lp === undefined) { lp = []; for (i = 0; i < strings.length; i++) { if (i > 0) append(lp, ["literal", ", "]); append(lp, ["element", strings[i]]); } }'#10 +
+    '      if (lp === undefined) lp = plainListParts(strings);'#10 +
     '      for (i = 0; i < lp.length; i++) {'#10 +
     '        if (lp[i][0] === "element") { var parts = result[k++]; for (j = 0; j < parts.length; j++) append(out, parts[j]); }'#10 +
     '        else append(out, ["literal", lp[i][1]]);'#10 +

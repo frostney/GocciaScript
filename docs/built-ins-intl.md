@@ -38,6 +38,10 @@ Latin letters for `sr-ME`, which ICU has in two scripts.
 The default digits are CLDR 49's for every locale and with every ICU version, so `ar` gives `latn` with
 ICU 74 too, whose own data has `arab`.
 
+Every numbering system in `Intl.supportedValuesOf("numberingSystem")` works with each ICU. For one that the ICU lacks,
+such as `gara` with ICU 74, ICU formats the number or date in another system's digits, which are then replaced by the
+requested ones (`BorrowDigits` in `source/engine/Goccia.Intl.pas`).
+
 ### Platform ICU details
 
 | Platform | Library | Notes |

@@ -15877,8 +15877,9 @@ const REGEXP_DEADLINE_CASES: {
   { name: "A search", build: (scale) => `("a".repeat(5000) + "c").repeat(${2 * scale})`, call: "/(?:a|x)*b/.test(text)" },
   // a lookbehind that walks back from every start position: each of its runs stays below one look's steps
   { name: "A lookbehind", build: (scale) => `"a".repeat(${2_000 * scale})`, call: "/(?<=b[a]{0,15000})a/.test(text)" },
-  // a lookbehind that matches at every start position, and the rest of the pattern fails after it
-  { name: "A lookbehind that matches", build: (scale) => `"a".repeat(${1_500 * scale})`, call: "/(?<=[a]{0,15000})ab/.test(text)" },
+  // a lookbehind that matches at every start position, and the rest of the pattern fails after it: only one character
+  // of that rest is the same in every match, so the search cannot skip the positions
+  { name: "A lookbehind that matches", build: (scale) => `"a".repeat(${1_500 * scale})`, call: "/(?<=[a]{0,15000})a[bc]/.test(text)" },
   // a lookahead inside a lookahead: the inner one's steps count toward the outer search's looks too
   { name: "A nested lookahead", build: (scale) => `"a".repeat(${1_500 * scale})`, call: "/(?=a(?=[a]{0,10000}Z))/.test(text)" },
   // a back reference compares its whole group in one step of the matcher: few steps, each as long as the input
@@ -15896,7 +15897,7 @@ const REGEXP_DEADLINE_CASES: {
   {
     name: "A search that clears the slots of a pattern of many groups at each start position",
     build: () => '"a".repeat(20000)',
-    setup: (scale) => `const re = new RegExp("a" + "(b)".repeat(${32_000 * scale}));`,
+    setup: (scale) => `const re = new RegExp("a[bc]" + "(b)".repeat(${32_000 * scale}));`,
     call: "re.test(text)",
   },
   // one attempt below one look of the matcher's steps, whose every choice point saves all the capture slots: its work
@@ -15907,6 +15908,8 @@ const REGEXP_DEADLINE_CASES: {
     setup: (scale) => `const re = new RegExp("^b" + "(a?)".repeat(${1_000 * scale}) + "c");`,
     call: "re.test(text)",
   },
+  // grows with the square of the text: each attempt's lazy loop runs to the end
+  { name: "A search through a lazy loop", build: (scale) => `"a".repeat(${100_000 * scale})`, call: "/a[^;]*?b/.test(text)" },
   { name: "A global match", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.match(/a/g).length" },
   { name: "A global replace", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: 'text.replace(/a/g, "b").length' },
   // each match's search stays below one look of the matcher, and the result is short: the loop that collects the
