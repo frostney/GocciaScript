@@ -878,11 +878,10 @@ end;
 { sbShell(commandLine, hasCwd, cwd, hasEnv, envPairs): [exitCode, stdout, stderr] }
 function SB_Shell(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var R: TExecResult; Opt: TSandboxShellExecOptions; Base, Rested: Integer; OutBytes: Int64;
-  Ok, Started: Boolean; Command: UnicodeString;
+  Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Opt := DefaultSandboxShellExecOptions;
-  Started := False;
   try
     if Argc >= 2 then
     begin
@@ -894,8 +893,6 @@ begin
       Opt.HasEnv := BoolArg(Args, Argc, 4);
       if Opt.HasEnv and (Argc >= 5) then Opt.Environment := StrsArg(Args, Argc, 5);
     end;
-    Command := StrArg(Args, Argc, 1);
-    Started := True;
     { as in SB_RunScript }
     Rested := HeapRestsAt;
     HeapRestsAt := TempTop + 1;
@@ -904,9 +901,9 @@ begin
       InjectFaultAt('shell');
       {$ENDIF}
       if Opt.HasCwd or Opt.HasEnv then
-        R := Box.Shell.Exec(Command, Opt)
+        R := Box.Shell.Exec(StrArg(Args, Argc, 1), Opt)
       else
-        R := Box.Shell.Exec(Command);
+        R := Box.Shell.Exec(StrArg(Args, Argc, 1));
     finally
       HeapRestsAt := Rested;
     end;
@@ -916,8 +913,7 @@ begin
     on E: ESandboxShellLimitError do Exit(SandboxCeiling(E.Message));
     on E: Exception do
     begin
-      { refused memory before the nested work began is this run's }
-      if IsEngineFault(E) or (not Started and (E is EOutOfMemory)) then raise;
+      if IsEngineFault(E) then raise;
       Exit(NestedFailure(E));
     end;
   end;
@@ -950,10 +946,9 @@ end;
 function SB_RunScript(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Opt: TGocciaSandboxRunOptions; R: TGocciaSandboxRunResult; Copies: TStringArray; C: TGocciaSandboxCopySpec;
   I, Base, Rested: Integer; Kind, A, B: UnicodeString; Bytes: TBytes;
-  Ok, Started: Boolean; Value: TValue; Path: UnicodeString;
+  Ok: Boolean; Value: TValue;
 begin
   if Box = nil then Exit(NoSandbox);
-  Started := False;
   if not Assigned(Box.RunScriptCallback) then Exit(ThrowTypeError('runScript is not configured'));
   Opt := DefaultSandboxRunOptions;
   Opt.Isolated := BoolArg(Args, Argc, 2);
@@ -999,22 +994,19 @@ begin
       Opt.Copies[High(Opt.Copies)] := C;
       Opt.Isolated := True;
     end;
-    Path := Box.Fs.Normalize(StrArg(Args, Argc, 1), Box.Shell.WorkingDirectory);
-    Started := True;
     { a built-in that a script called holds no value but its arguments, which are rooted. A host that starts a nested
       run itself, from a callback that another built-in made, gets none of this }
     Rested := HeapRestsAt;
     HeapRestsAt := TempTop + 1;
     try
-      R := Box.RunScriptCallback(Box, Path, Opt);
+      R := Box.RunScriptCallback(Box, Box.Fs.Normalize(StrArg(Args, Argc, 1), Box.Shell.WorkingDirectory), Opt);
     finally
       HeapRestsAt := Rested;
     end;
   except
     on E: Exception do
     begin
-      { refused memory before the nested work began is this run's }
-      if IsEngineFault(E) or (not Started and (E is EOutOfMemory)) then raise;
+      if IsEngineFault(E) then raise;
       Exit(NestedFailure(E));
     end;
   end;

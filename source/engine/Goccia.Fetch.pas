@@ -1033,9 +1033,10 @@ begin
 end;
 
 { StartExchange's hand-over of the waiting request P to the engine's transport ATransport, or without one to its fetch
-  handler, with an exchange for its answer: the time left before the run's deadline or the signal's, whichever is sooner. A request the built-in client would refuse to send
-  fails with its error without reaching the transport; a transport that raises cancels the request, which fails with
-  that error. False when a limit of the run stopped the transport, with the engine's error pending }
+  handler, with an exchange for its answer: the time left before the run's deadline or the signal's, whichever is
+  sooner. A request the built-in client would refuse to send fails with its error without reaching the transport; a
+  transport that raises cancels the request, which fails with that error. False when a limit of the run stopped the
+  transport, with the engine's error pending }
 function HandOver(var P: TPendingFetch; const ATransport: IGocciaFetchTransport): Boolean;
 var X: TFetchExchange; Request: TGocciaFetchTransportRequest; Timeout, SignalMs: Int64; Now_: QWord;
   Refusal, Scope: string;

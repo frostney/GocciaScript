@@ -104,18 +104,23 @@ begin
   raise EOutOfMemory.Create('refused by the test');
 end;
 
+{ the record that each raise makes, with GetMem on 64-bit Windows and with AllocMem elsewhere: a raise that is refused it
+  ends the program (#4103). Another thread meets that, whose requests fail with an exception of their own. A test that
+  sets Elsewhere sets RaiseMaxFrameCount to 0, because a raise takes memory for the stack's addresses too }
+function OfARaise(ASize: PtrUInt): Boolean;
+begin
+  Result := Elsewhere and (ASize = SizeOf(TExceptObject));
+end;
+
 function RefusingGetMem(ASize: PtrUInt): Pointer;
 begin
-  if not OnlyShrinks then MeetAllocation;
+  if not OnlyShrinks and not OfARaise(ASize) then MeetAllocation;
   Result := OldManager.GetMem(ASize);
 end;
 
 function RefusingAllocMem(ASize: PtrUInt): Pointer;
 begin
-  { the record that each raise makes: a raise that is refused it ends the program (#4103). Another thread meets that, whose
-    requests fail with an exception of their own. A test that sets Elsewhere sets RaiseMaxFrameCount to 0, because a raise
-    takes memory for the stack's addresses too }
-  if not OnlyShrinks and not (Elsewhere and (ASize = SizeOf(TExceptObject))) then MeetAllocation;
+  if not OnlyShrinks and not OfARaise(ASize) then MeetAllocation;
   Result := OldManager.AllocMem(ASize);
 end;
 

@@ -223,10 +223,11 @@ begin
       CurrentAgent := Self;
       HeapCeiling := Ceiling;
       try
-        EngineInit;
-        TimeZoneOverride := Zone;
-        LocaleOverride := Locale;
         try
+          { inside: refused memory, an engine that is half made gives back what it has }
+          EngineInit;
+          TimeZoneOverride := Zone;
+          LocaleOverride := Locale;
           AddRoot(@BroadcastCallback); AddRoot(@AgentObj);
           BroadcastCallback := VUndefined;
           AgentObj := MkPtr(NewPlainObject(ObjectProto, 8));

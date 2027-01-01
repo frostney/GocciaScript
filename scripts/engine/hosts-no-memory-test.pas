@@ -349,12 +349,14 @@ begin
   end;
 end;
 
-{ the thread that makes the request is refused memory: the run that waits for it ends so }
+{ the thread that makes the request is refused memory: the run that waits for it ends so. No script is told that the
+  request failed in another way than without a server }
 procedure RequestsOnTheirThreads;
 var
   Engine: TGocciaEngine;
 begin
-  Engine := WorkingEngine('late.length = 0; fetch("' + NO_SERVER + '").catch((e) => late.push(e.name)); return "sent";');
+  Engine := WorkingEngine('late.length = 0; fetch("' + NO_SERVER + '").catch((e) => { globalThis.usual ??= e.message; ' +
+    'late.push(e.name + (e.message === usual ? "" : ": " + e.message)); }); return "sent";');
   try
     { the thread of the time limit would be counted too }
     Engine.TimeoutMs := 0;
