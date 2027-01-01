@@ -1003,20 +1003,22 @@ const
     '    };'#10 +
     '    const onFetchAbort = (id) => () => {'#10 +
     '      const pending = apply(getPending, pendingFetches, [id]);'#10 +
-    '      if (pending === undefined) return;'#10 +
-    '      apply(forgetPending, pendingFetches, [id]);'#10 +
-    '      n.fetchCancel(id);'#10 +
+    '      if (pending === undefined || pending.settling) return;'#10 +
     '      const reason = shared.abortReason(pending.signal);'#10 +
     '      pending.reject(reason);'#10 +
     '      abortHandlerSignal(id, reason);'#10 +
+    '      // last: when memory is refused on the way, the request''s deadline comes again and ends it here (kind 2)'#10 +
+    '      n.fetchCancel(id);'#10 +
+    '      apply(forgetPending, pendingFetches, [id]);'#10 +
     '    };'#10 +
     '    // ---- the fetch handler (Goccia.FetchHandler): a function of the host''s that answers in place of the network ----'#10 +
     '    const handlerSignals = new MapCtor();   // id -> the AbortSignal its request object has, until it answers'#10 +
     '    const abortHandlerSignal = (id, reason) => {'#10 +
     '      const s = apply(getPending, handlerSignals, [id]);'#10 +
     '      if (s === undefined) return;'#10 +
-    '      apply(forgetPending, handlerSignals, [id]);'#10 +
     '      shared.abortSignal(s, reason);'#10 +
+    '      // last: a run that is refused memory for the abort tells it again (Goccia.FetchHandler)'#10 +
+    '      apply(forgetPending, handlerSignals, [id]);'#10 +
     '    };'#10 +
     '    const HANDLER_ANSWER = "read the fetch handler''s answer";'#10 +
     '    const handlerAnswer = dictionary(''FetchHandlerAnswer'', {'#10 +
@@ -1030,10 +1032,12 @@ const
     '    // gives its answer, or the answer of the promise it returns, to the host. No await, which reads the answer''s `then`'#10 +
     '    const askHandler = (id, handler, r) => {'#10 +
     '      const failed = (e) => {'#10 +
+    '        n.fetchAnswering(id);'#10 +
     '        apply(forgetPending, handlerSignals, [id]);'#10 +
     '        n.fetchFail(id, e);'#10 +
     '      };'#10 +
     '      const answered = (value) => {'#10 +
+    '        n.fetchAnswering(id);'#10 +
     '        try {'#10 +
     '          if (!isObject(value)) throw new TypeError(''the fetch handler answered with no object'');'#10 +
     '          const a = handlerAnswer(value, HANDLER_ANSWER);'#10 +
@@ -1194,18 +1198,23 @@ const
     '          // the resolving functions until the request settles; the abort algorithm, which the signal keeps until it'#10 +
     '          // aborts, reaches only this record, so a settled request''s promise and response are not kept with it'#10 +
     '          const pending = { resolve, reject };'#10 +
-    '          const take = () => { const p = { resolve: pending.resolve, reject: pending.reject }; pending.resolve = null; pending.reject = null; return p; };'#10 +
+    '          const settled = () => { pending.resolve = null; pending.reject = null; };'#10 +
     '          // an abort algorithm, as for a network request: an abort before the response comes rejects inside abort()'#10 +
-    '          if (signal !== null) shared.onAbort(signal, () => { if (pending.reject !== null) take().reject(shared.abortReason(signal)); });'#10 +
+    '          if (signal !== null) shared.onAbort(signal, () => {'#10 +
+    '            if (pending.reject === null) return;'#10 +
+    '            pending.reject(shared.abortReason(signal));'#10 +
+    '            settled();'#10 +
+    '          });'#10 +
     '          // the response comes in a fetch task (WHATWG Fetch, fetch response handover), after the microtasks, so the'#10 +
     '          // caller''s code after fetch() and its awaits can still abort it; a network response''s wait is not added,'#10 +
     '          // as nothing is read from the network'#10 +
     '          append(fetchTasks, () => {'#10 +
     '            if (pending.resolve === null) return;'#10 +
-    '            const p = take();'#10 +
     '            let response;'#10 +
-    '            try { response = dataResponse(dataURL, method); } catch (error) { p.reject(error); return; }'#10 +
-    '            p.resolve(response);'#10 +
+    '            // the functions are let go of last: a task that is refused memory before that runs again'#10 +
+    '            try { response = dataResponse(dataURL, method); } catch (error) { pending.reject(error); settled(); return; }'#10 +
+    '            pending.resolve(response);'#10 +
+    '            settled();'#10 +
     '          });'#10 +
     '        });'#10 +
     '      }'#10 +
@@ -1214,7 +1223,7 @@ const
     '        const remaining = signal !== null ? shared.signalRemaining(signal) : -1;'#10 +
     '        // the request starts on a host worker, or waits its turn for one (Goccia.Fetch)'#10 +
     '        const id = n.fetchStart(url, method, headers, redirect, remaining, bodyBytes);'#10 +
-    '        apply(savePending, pendingFetches, [id, { resolve, reject, signal }]);'#10 +
+    '        apply(savePending, pendingFetches, [id, { resolve, reject, signal, settling: false }]);'#10 +
     '        // an abort algorithm: the rejection comes inside abort(), before the abort event'#10 +
     '        if (signal !== null) shared.onAbort(signal, onFetchAbort(id));'#10 +
     '      });'#10 +
@@ -1229,13 +1238,21 @@ const
     '        const signals = [];'#10 +
     '        MapPrototypeForEach(pendingFetches, (p) => { if (p.signal !== null) append(signals, p.signal); });'#10 +
     '        shared.expireTimeouts(signals);'#10 +
+    '        // a request that its signal''s abort did not reach, because that run was refused memory'#10 +
+    '        MapPrototypeForEach(pendingFetches, (p, id) => { if (p.signal !== null && shared.isAborted(p.signal)) onFetchAbort(id)(); });'#10 +
     '        return;'#10 +
     '      }'#10 +
     '      if (kind === 4) { askHandler(id, a, b); return; }'#10 +
     '      if (kind === 5) { abortHandlerSignal(id, undefined); return; }'#10 +
     '      const p = apply(getPending, pendingFetches, [id]);'#10 +
     '      if (p === undefined) return;'#10 +
+    '      // from here on an abort comes too late. A call that is refused memory is made again, as kind 1'#10 +
+    '      p.settling = true;'#10 +
+    '      settleRequest(p, kind, a, b, c, d, e, f);'#10 +
     '      apply(forgetPending, pendingFetches, [id]);'#10 +
+    '    }, pendingFetches, fetchTasks);'#10 +
+    '    // the promise of the request p'#10 +
+    '    const settleRequest = (p, kind, a, b, c, d, e, f) => {'#10 +
     '      if (kind === 1) { p.reject(a); return; }'#10 +
     '      // a response the Headers rules refuse (a field value with a NUL the client let through) is a network error, as'#10 +
     '      // WHATWG Fetch has it: the promise rejects instead of the settle function throwing with the request forgotten'#10 +
@@ -1243,7 +1260,7 @@ const
     '      try { response = makeResponse(a, b, c, d === null ? null : new Uint8Array(d), e, f); }'#10 +
     '      catch (error) { p.reject(error); return; }'#10 +
     '      p.resolve(response);'#10 +
-    '    }, pendingFetches, fetchTasks);'#10 +
+    '    };'#10 +
     '    lazy.resolve(G, ''Headers'', Headers);'#10 +
     '    lazy.resolve(G, ''Response'', Response);'#10 +
     '    if (!isFurtherRealm) lazy.resolve(G, ''fetch'', fetch);'#10 +

@@ -84,13 +84,13 @@ if [ "$RUNNER_OS" = macOS ]; then perl -e 'alarm 600; exec @ARGV or die' build/s
 else timeout 600 build/sandbox-host-nesting-test; fi
 STEP
 
-# engine.sh runs every case on Linux. These wait, take locks or call native code, which each platform does in its own way
+# engine.sh runs these cases on Linux x86-64. They wait, take locks and call native code, which each platform does in its
+# own way
 step "Memory refused to requests, agents, waits and native calls leaves the engine whole" <<'STEP'
-chmod +x build/run-no-memory-test*
+chmod +x build/hosts-no-memory-test*
 if [ "$RUNNER_OS" = macOS ]; then limit=(perl -e 'alarm 600; exec @ARGV or die'); else limit=(timeout 600); fi
-printf '%s\n' 'the first request' 'callbacks of native calls' 'waiting entries' 'waits on shared memory' \
-  'shared buffers' agents requests 'a callback of another engine' |
-  xargs -P 4 -I '{}' "${limit[@]}" build/run-no-memory-test '{}'
+# a case each, side by side
+build/hosts-no-memory-test cases | tr -d '\r' | xargs -P 4 -I '{}' "${limit[@]}" build/hosts-no-memory-test '{}'
 STEP
 
 # An engine with a second realm calls natives through Execute's multi-realm path, and the engine after it has one realm

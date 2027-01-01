@@ -402,7 +402,7 @@ begin
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'readFile', Path, '', False));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowOther(E));
     end;
   end;
@@ -441,7 +441,7 @@ begin
     on E: ESandboxFsError do Exit(ThrowFsError(E, Op, Path, '', False));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowOther(E));
     end;
   end;
@@ -463,7 +463,7 @@ begin
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'mkdir', Path, '', False));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowOther(E));
     end;
   end;
@@ -485,7 +485,7 @@ begin
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'readdir', Path, '', False));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowOther(E));
     end;
   end;
@@ -516,7 +516,7 @@ begin
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'stat', Path, '', False));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowOther(E));
     end;
   end;
@@ -553,7 +553,7 @@ begin
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'exists', Path, '', False));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowOther(E));
     end;
   end;
@@ -586,7 +586,7 @@ begin
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'rm', Path, '', False));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowOther(E));
     end;
   end;
@@ -635,7 +635,7 @@ begin
       else Exit(ThrowFsError(E, 'rename', Path, Dest, True));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowOther(E));
     end;
   end;
@@ -676,7 +676,7 @@ begin
     on E: ESandboxGlobError do Result := ThrowTypeError(Method + ': ' + E.Message);
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Result := ThrowOther(E);
     end;
   end;
@@ -702,7 +702,7 @@ begin
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'glob', Cwd, '', False));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowOther(E));
     end;
   end;
@@ -732,7 +732,7 @@ begin
     on E: ESandboxFsError do Result := ThrowFsError(E, 'search', Cwd, '', False);
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Result := ThrowOther(E);
     end;
   end;
@@ -763,7 +763,7 @@ begin
     on E: ERegExpRuntimeError do Exit(ThrowError('Error', E.Message));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowOther(E));
     end;
   end;
@@ -878,10 +878,11 @@ end;
 { sbShell(commandLine, hasCwd, cwd, hasEnv, envPairs): [exitCode, stdout, stderr] }
 function SB_Shell(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var R: TExecResult; Opt: TSandboxShellExecOptions; Base, Rested: Integer; OutBytes: Int64;
-  Ok: Boolean;
+  Ok, Started: Boolean; Command: UnicodeString;
 begin
   if Box = nil then Exit(NoSandbox);
   Opt := DefaultSandboxShellExecOptions;
+  Started := False;
   try
     if Argc >= 2 then
     begin
@@ -893,6 +894,8 @@ begin
       Opt.HasEnv := BoolArg(Args, Argc, 4);
       if Opt.HasEnv and (Argc >= 5) then Opt.Environment := StrsArg(Args, Argc, 5);
     end;
+    Command := StrArg(Args, Argc, 1);
+    Started := True;
     { as in SB_RunScript }
     Rested := HeapRestsAt;
     HeapRestsAt := TempTop + 1;
@@ -901,9 +904,9 @@ begin
       InjectFaultAt('shell');
       {$ENDIF}
       if Opt.HasCwd or Opt.HasEnv then
-        R := Box.Shell.Exec(StrArg(Args, Argc, 1), Opt)
+        R := Box.Shell.Exec(Command, Opt)
       else
-        R := Box.Shell.Exec(StrArg(Args, Argc, 1));
+        R := Box.Shell.Exec(Command);
     finally
       HeapRestsAt := Rested;
     end;
@@ -913,7 +916,8 @@ begin
     on E: ESandboxShellLimitError do Exit(SandboxCeiling(E.Message));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      { refused memory before the nested work began is this run's }
+      if IsEngineFault(E) or (not Started and (E is EOutOfMemory)) then raise;
       Exit(NestedFailure(E));
     end;
   end;
@@ -946,9 +950,10 @@ end;
 function SB_RunScript(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Opt: TGocciaSandboxRunOptions; R: TGocciaSandboxRunResult; Copies: TStringArray; C: TGocciaSandboxCopySpec;
   I, Base, Rested: Integer; Kind, A, B: UnicodeString; Bytes: TBytes;
-  Ok: Boolean; Value: TValue;
+  Ok, Started: Boolean; Value: TValue; Path: UnicodeString;
 begin
   if Box = nil then Exit(NoSandbox);
+  Started := False;
   if not Assigned(Box.RunScriptCallback) then Exit(ThrowTypeError('runScript is not configured'));
   Opt := DefaultSandboxRunOptions;
   Opt.Isolated := BoolArg(Args, Argc, 2);
@@ -994,19 +999,22 @@ begin
       Opt.Copies[High(Opt.Copies)] := C;
       Opt.Isolated := True;
     end;
+    Path := Box.Fs.Normalize(StrArg(Args, Argc, 1), Box.Shell.WorkingDirectory);
+    Started := True;
     { a built-in that a script called holds no value but its arguments, which are rooted. A host that starts a nested
       run itself, from a callback that another built-in made, gets none of this }
     Rested := HeapRestsAt;
     HeapRestsAt := TempTop + 1;
     try
-      R := Box.RunScriptCallback(Box, Box.Fs.Normalize(StrArg(Args, Argc, 1), Box.Shell.WorkingDirectory), Opt);
+      R := Box.RunScriptCallback(Box, Path, Opt);
     finally
       HeapRestsAt := Rested;
     end;
   except
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      { refused memory before the nested work began is this run's }
+      if IsEngineFault(E) or (not Started and (E is EOutOfMemory)) then raise;
       Exit(NestedFailure(E));
     end;
   end;

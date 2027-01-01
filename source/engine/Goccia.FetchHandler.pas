@@ -16,6 +16,10 @@ interface
 uses
   Goccia.Core, Goccia.FetchTransport;
 
+const
+  { the failure of a request that nobody answers any more, such as without the memory for its answer }
+  REQUEST_WITHOUT_ANSWER = 'fetch failed: the request ended without an answer';
+
 { the function that answers this engine's requests from here on, undefined for none. On the engine's thread, with its
   fetch natives defined }
 procedure SetHostFetchFunction(AFunction: TValue);
@@ -57,13 +61,17 @@ type
     Request: TGocciaFetchTransportRequest;
     Responder: IGocciaFetchResponder;
     Asked: Boolean;
+    { the prelude has the function's answer and is reading it, which ends with fetchAnswer or fetchFail }
+    Answering: Boolean;
   end;
 
 threadvar
   Handler: TValue;
+  { the first QuestionCount and the first UnwantedCount are in use }
   Questions: array of TFetchQuestion;
   { the dropped requests whose signals are to be aborted }
   Unwanted: array of Integer;
+  QuestionCount, UnwantedCount: Integer;
 
 function HostFetchSet: Boolean;
 begin
@@ -78,9 +86,9 @@ end;
 function HostFetchDue: Boolean;
 var I: Integer;
 begin
-  Result := Length(Unwanted) > 0;
-  for I := 0 to High(Questions) do
-    if not Questions[I].Asked then Exit(True);
+  Result := UnwantedCount > 0;
+  for I := 0 to QuestionCount - 1 do
+    if not Questions[I].Asked or Questions[I].Answering then Exit(True);
 end;
 
 procedure AskHostFetch(AId: Integer; const ARequest: TGocciaFetchTransportRequest;
@@ -92,8 +100,11 @@ begin
     AResponder.Fail(Reason, Scope);
     Exit;
   end;
-  N := Length(Questions);
-  SetLength(Questions, N + 1);
+  N := QuestionCount;
+  if N = Length(Questions) then SetLength(Questions, N * 2 + 4);
+  { a place for each question's abort too, which then asks for no memory (DropFetchQuestion) }
+  if UnwantedCount + N >= Length(Unwanted) then SetLength(Unwanted, (UnwantedCount + N) * 2 + 4);
+  QuestionCount := N + 1;
   Questions[N].Id := AId;
   Questions[N].Request := ARequest;
   Questions[N].Responder := AResponder;
@@ -103,16 +114,19 @@ end;
 function QuestionIndex(AId: Integer): Integer;
 var I: Integer;
 begin
-  for I := 0 to High(Questions) do
+  for I := 0 to QuestionCount - 1 do
     if Questions[I].Id = AId then Exit(I);
   Result := -1;
 end;
 
+{ taking one out asks for no memory, as SetLength to a smaller length would: this happens while an ended run is
+  cleared up, possibly one that the system had none for }
 procedure RemoveQuestion(AIndex: Integer);
 var I: Integer;
 begin
-  for I := AIndex to High(Questions) - 1 do Questions[I] := Questions[I + 1];
-  SetLength(Questions, Length(Questions) - 1);
+  for I := AIndex to QuestionCount - 2 do Questions[I] := Questions[I + 1];
+  Dec(QuestionCount);
+  Questions[QuestionCount] := Default(TFetchQuestion);
 end;
 
 procedure DropFetchQuestion(AId: Integer; AAborts: Boolean);
@@ -122,10 +136,25 @@ begin
   if I < 0 then Exit;
   if Questions[I].Asked and AAborts then
   begin
-    SetLength(Unwanted, Length(Unwanted) + 1);
-    Unwanted[High(Unwanted)] := AId;
+    Unwanted[UnwantedCount] := AId;
+    Inc(UnwantedCount);
   end;
   RemoveQuestion(I);
+end;
+
+{ the request AId, unless it is answered, fails: what was to answer it was refused memory, which ends the run, or the step
+  of one. The work of an engine used in steps stays, and would wait for the answer. Its signal aborts, for what the
+  function still does. Asks for no memory (AskHostFetch left the place) }
+procedure FailUnanswered(AId: Integer);
+var I: Integer; Responder: IGocciaFetchResponder;
+begin
+  I := QuestionIndex(AId);
+  if I < 0 then Exit;
+  Responder := Questions[I].Responder;
+  RemoveQuestion(I);
+  Unwanted[UnwantedCount] := AId;
+  Inc(UnwantedCount);
+  Responder.Fail(REQUEST_WITHOUT_ANSWER);
 end;
 
 { what is pending, as the request's failure; False when it ends the run }
@@ -139,6 +168,15 @@ begin
   PopRoots(1);
   AResponder.Fail(FETCH_FAILED + string(Text));
   Result := True;
+end;
+
+{ the question AId fails with what is pending. Writing that runs script, so the question is looked for again }
+function FailQuestion(AId: Integer): Boolean;
+var I: Integer;
+begin
+  Result := FailWithPending(Questions[QuestionIndex(AId)].Responder);
+  I := QuestionIndex(AId);
+  if I >= 0 then RemoveQuestion(I);
 end;
 
 { AText at the end of the array on top of the root stack; False when the memory limit refused it }
@@ -190,11 +228,10 @@ end;
 
 { the function called for the question AIndex }
 function AskQuestion(ASettle, AIndex: Integer): Boolean;
-var Base, Id: Integer; Request: TGocciaFetchTransportRequest; Responder: IGocciaFetchResponder;
+var Base, Id: Integer; Request: TGocciaFetchTransportRequest;
 begin
   Id := Questions[AIndex].Id;
   Request := Questions[AIndex].Request;
-  Responder := Questions[AIndex].Responder;
   Questions[AIndex].Asked := True;
   Questions[AIndex].Request.Headers := nil;
   Questions[AIndex].Request.Body := nil;
@@ -202,14 +239,17 @@ begin
   try
     if not PushRequest(Request) then
     begin
-      RemoveQuestion(AIndex);
-      Exit(FailWithPending(Responder));
+      PopRoots(TempTop - Base);
+      Exit(FailQuestion(Id));
     end;
     Request.Headers := nil;
     Request.Body := nil;
     Result := CallSettle(RootAt(ASettle), [MkInt(Id), MkInt(4), Handler, RootAt(TempTop - 1)]);
-  finally
     PopRoots(TempTop - Base);
+  except
+    PopRoots(TempTop - Base);
+    FailUnanswered(Id);
+    raise;
   end;
 end;
 
@@ -218,19 +258,31 @@ function RunQuestions(ASettle: Integer): Boolean;
 var I, Limit, Id: Integer;
 begin
   Result := True;
+  { a run that read an answer and was refused memory on the way left it at that }
+  I := 0;
+  while I < QuestionCount do
+    if Questions[I].Answering then FailUnanswered(Questions[I].Id) else Inc(I);
   { one at a time: a script that is stopped in a listener of one signal leaves the others for the next time }
-  while Length(Unwanted) > 0 do
+  while UnwantedCount > 0 do
   begin
     Id := Unwanted[0];
-    for I := 1 to High(Unwanted) do Unwanted[I - 1] := Unwanted[I];
-    SetLength(Unwanted, Length(Unwanted) - 1);
-    if not CallSettle(RootAt(ASettle), [MkInt(Id), MkInt(5)]) then Exit(False);
+    for I := 1 to UnwantedCount - 1 do Unwanted[I - 1] := Unwanted[I];
+    Dec(UnwantedCount);
+    try
+      if not CallSettle(RootAt(ASettle), [MkInt(Id), MkInt(5)]) then Exit(False);
+    except
+      { refused memory: the signal is told again. AskHostFetch left the place }
+      for I := UnwantedCount downto 1 do Unwanted[I] := Unwanted[I - 1];
+      Unwanted[0] := Id;
+      Inc(UnwantedCount);
+      raise;
+    end;
   end;
   { those that a call of the function brings wait for the next time }
-  if Length(Questions) = 0 then Exit;
-  Limit := Questions[High(Questions)].Id;
+  if QuestionCount = 0 then Exit;
+  Limit := Questions[QuestionCount - 1].Id;
   I := 0;
-  while I < Length(Questions) do
+  while I < QuestionCount do
     if Questions[I].Asked then Inc(I)
     else if Questions[I].Id > Limit then Exit
     else
@@ -297,14 +349,12 @@ begin
   end;
 end;
 
-function FetchAnswerNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
-var I: Integer; Asked: TFetchQuestion; Response: THTTPResponse; Scope, Reason: string; Moved: Boolean;
+{ the answer to the question AIndex, from fetchAnswer's arguments }
+function AnswerQuestion(AIndex: Integer; AArgs: PValue; AArgc: Integer): Boolean;
+var Asked: TFetchQuestion; Response: THTTPResponse; Scope, Reason: string; Moved: Boolean;
 begin
-  ARes := VUndefined;
   Result := True;
-  I := QuestionIndex(Trunc(NumOf(ArgOf(AArgs, AArgc, 1))));
-  if I < 0 then Exit;
-  Asked := Questions[I];
+  Asked := Questions[AIndex];
   Response := Default(THTTPResponse);
   Response.StatusCode := Trunc(NumOf(ArgOf(AArgs, AArgc, 2)));
   Response.StatusText := TextOf(ArgOf(AArgs, AArgc, 3));
@@ -321,7 +371,6 @@ begin
       { the responder refuses it }
       on EHTTPError do ;
     end;
-  RemoveQuestion(I);
   Moved := (Response.FinalURL <> '') and (Response.FinalURL <> Asked.Request.URL);
   Response.Redirected := Moved;
   { an answer from where it was asked: the check before the call was for it. Elsewhere the function does not say with
@@ -331,18 +380,47 @@ begin
     Asked.Responder.Fail(Reason, Scope)
   else
     Asked.Responder.Respond(Response);
+  RemoveQuestion(AIndex);
+end;
+
+function FetchAnswerNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
+var I, Id: Integer;
+begin
+  ARes := VUndefined;
+  Id := Trunc(NumOf(ArgOf(AArgs, AArgc, 1)));
+  I := QuestionIndex(Id);
+  if I < 0 then Exit(True);
+  try
+    Result := AnswerQuestion(I, AArgs, AArgc);
+  except
+    FailUnanswered(Id);
+    raise;
+  end;
 end;
 
 function FetchFailNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
-var I: Integer; Responder: IGocciaFetchResponder;
+var Id: Integer;
+begin
+  ARes := VUndefined;
+  Id := Trunc(NumOf(ArgOf(AArgs, AArgc, 1)));
+  if QuestionIndex(Id) < 0 then Exit(True);
+  Pending := ArgOf(AArgs, AArgc, 2);
+  try
+    Result := FailQuestion(Id);
+  except
+    FailUnanswered(Id);
+    raise;
+  end;
+end;
+
+{ fetchAnswering(id): the answer to request id is about to be read }
+function FetchAnsweringNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
+var I: Integer;
 begin
   ARes := VUndefined;
   I := QuestionIndex(Trunc(NumOf(ArgOf(AArgs, AArgc, 1))));
-  if I < 0 then Exit(True);
-  Responder := Questions[I].Responder;
-  RemoveQuestion(I);
-  Pending := ArgOf(AArgs, AArgc, 2);
-  Result := FailWithPending(Responder);
+  if I >= 0 then Questions[I].Answering := True;
+  Result := True;
 end;
 
 { fetchFollow(answer, fulfilled, rejected): whether the function's answer is a promise. If so, one of the two gets what
@@ -365,13 +443,16 @@ begin
   DefineNative(RootAt(ANatives), 'fetchAnswer', FetchAnswerNative, 6);
   DefineNative(RootAt(ANatives), 'fetchFail', FetchFailNative, 2);
   DefineNative(RootAt(ANatives), 'fetchFollow', FetchFollowNative, 3);
+  DefineNative(RootAt(ANatives), 'fetchAnswering', FetchAnsweringNative, 1);
 end;
 
 procedure HostFetchDone;
 begin
   Handler := VUndefined;
   Questions := nil;
+  QuestionCount := 0;
   Unwanted := nil;
+  UnwantedCount := 0;
 end;
 
 initialization

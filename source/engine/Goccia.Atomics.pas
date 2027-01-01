@@ -90,8 +90,10 @@ end;
 function WrapSharedBlock(B: PSharedBlock): TValue;
 var O: PObj;
 begin
-  RetainBlock(B);
+  { asks for all its memory before the object holds the block: refused it, the block loses no reference }
+  ReserveSharedBuffer;
   O := NewObject(RootShapeFor(SharedBufferProto), 0, okArrayBuffer);
+  RetainBlock(B);
   O^.OFlags := O^.OFlags or ofShared;
   { a growable one is not fixed length: typed arrays and DataViews over it track its length (bfResizable) }
   if B^.MaxByteLength >= 0 then O^.OFlags := O^.OFlags or bfResizable;
@@ -157,8 +159,11 @@ begin
   end;
   B := NewSharedBlock(Len, MaxLen);
   if B = nil then begin PopRoots(1); Exit(ThrowError('RangeError', 'Array buffer allocation failed')); end;
-  Res := WrapSharedBlock(B);
-  ReleaseBlock(B);   { the object holds the reference }
+  try
+    Res := WrapSharedBlock(B);
+  finally
+    ReleaseBlock(B);   { the object holds the reference }
+  end;
   PushRoot(Res);
   if ObjOf(RootAt(TempTop - 1))^.Shape^.Proto <> RootAt(TempTop - 2) then
     SetProto(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 2));
@@ -573,8 +578,15 @@ begin
     AsyncCount := 0;
   end;
   Token := AsyncCount;
-  { the promise list's growth reserved before the wait is added, which nothing takes back }
+  { every list has its room before the wait is added, which nothing takes back: a wait the lists do not know would take
+    the token of a later one }
   if not EnsureElementsCapChecked(ObjOf(AsyncPromises), Token + 1) then begin PopRoots(1); Exit(False); end;
+  if AsyncCount = Length(AsyncDeadlines) then
+  begin
+    SetLength(AsyncLive, AsyncCount * 2 + 8);
+    { last: it is asked for the room }
+    SetLength(AsyncDeadlines, AsyncCount * 2 + 8);
+  end;
   if SharedWaitAsyncAdd(SharedBlockOf(ObjOf(Args[1])^.Aux1), ByteIdx, @CellStillHolds, @Cell, Token) = wrNotEqual then
   begin
     PopRoots(1);
@@ -582,11 +594,6 @@ begin
     Exit(True);
   end;
   ArrayPush(ObjOf(AsyncPromises), RootAt(TempTop - 1));
-  if AsyncCount = Length(AsyncDeadlines) then
-  begin
-    SetLength(AsyncDeadlines, AsyncCount * 2 + 8);
-    SetLength(AsyncLive, AsyncCount * 2 + 8);
-  end;
   AsyncDeadlines[Token] := WaitDeadline(T);
   AsyncLive[Token] := True;
   Inc(AsyncCount);
@@ -600,12 +607,47 @@ procedure SettleAsync(Token: Integer; const Outcome: UnicodeString);
 var Pr, V: TValue;
 begin
   if not AsyncLive[Token] then Exit;
-  AsyncLive[Token] := False;
-  Dec(AsyncPending);
   V := StrFromUnicode(Outcome);   { allocates: read Pr from the rooted array afterwards }
   Pr := ObjOf(AsyncPromises)^.Elements^.Data[Token];
-  ObjOf(AsyncPromises)^.Elements^.Data[Token] := VUndefined;
+  { refused memory, the promise is pending still, and so is the wait }
   ResolvePendingPromise(Pr, V);
+  AsyncLive[Token] := False;
+  Dec(AsyncPending);
+  ObjOf(AsyncPromises)^.Elements^.Data[Token] := VUndefined;
+end;
+
+{ the promises of the notified waits Done }
+procedure SettleNotified(const Done: TBoundArray);
+var I: Integer;
+begin
+  I := 0;
+  try
+    while I < Length(Done) do
+    begin
+      SettleAsync(Done[I], 'ok');
+      Inc(I);
+    end;
+  finally
+    SharedAsyncTaken(I);
+  end;
+end;
+
+{ the promises of the waits whose time is over. A wait taken off the agents' list has the deadline 0 until its promise
+  is settled: refused memory for that, the next time settles it }
+procedure SettleTimedOut;
+var I: Integer; Now_: QWord;
+begin
+  Now_ := GetTickMilliseconds;
+  for I := 0 to AsyncCount - 1 do
+  begin
+    if not AsyncLive[I] or (AsyncDeadlines[I] > Now_) then Continue;
+    if AsyncDeadlines[I] > 0 then
+    begin
+      if not SharedAsyncCancel(I) then Continue;
+      AsyncDeadlines[I] := 0;
+    end;
+    SettleAsync(I, 'timed-out');
+  end;
 end;
 
 { lets go of the waits without a timeout whose memory nothing can reach any more: their promises stay pending, and what
@@ -625,7 +667,7 @@ begin
 end;
 
 function RunHostLoop(AwaitsNotify: Boolean; ShouldYield: THostLoopYield): Boolean;
-var Done: TBoundArray; I: Integer; Now_, Next: QWord; Wait: Cardinal; Remaining: Int64;
+var Done: TBoundArray; Now_, Next: QWord; Wait: Cardinal; Remaining: Int64;
 begin
   Result := True;
   while AsyncPending > 0 do
@@ -647,10 +689,8 @@ begin
     { a host's cancellation before the poll's charge: a budget spent by the entry is not the limit that ended it }
     if (Interrupt <> 0) and RunAbortRequested then Exit(AbortInterrupted);
     if (Interrupt <> 0) and not PollInterrupt then Exit(False);
-    for I := 0 to High(Done) do SettleAsync(Done[I], 'ok');
-    Now_ := GetTickMilliseconds;
-    for I := 0 to AsyncCount - 1 do
-      if AsyncLive[I] and (AsyncDeadlines[I] <= Now_) and SharedAsyncCancel(I) then SettleAsync(I, 'timed-out');
+    SettleNotified(Done);
+    SettleTimedOut;
     if Assigned(HostCheckpoint) then
     begin
       if not HostCheckpoint() then Exit(False);
@@ -691,15 +731,13 @@ begin
 end;
 
 procedure PumpAsyncWaits;
-var Done: TBoundArray; I: Integer; Now_: QWord;
+var Done: TBoundArray;
 begin
   if AsyncPending <= 0 then Exit;
   DropUnreachableWaits;
   Done := SharedAsyncPoll(0, @WaitForRunEvent);
-  for I := 0 to High(Done) do SettleAsync(Done[I], 'ok');
-  Now_ := GetTickMilliseconds;
-  for I := 0 to AsyncCount - 1 do
-    if AsyncLive[I] and (AsyncDeadlines[I] <= Now_) and SharedAsyncCancel(I) then SettleAsync(I, 'timed-out');
+  SettleNotified(Done);
+  SettleTimedOut;
 end;
 
 { Atomics.pause: a hint; validates its argument }

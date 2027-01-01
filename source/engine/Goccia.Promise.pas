@@ -113,6 +113,9 @@ threadvar
     is not queued yet), and the host the pending timers, fetch tasks and waiting imports too, before the next runs }
   JobErrorsDropWork: Boolean;
   JobErrorDropsTimers, JobErrorDropsHostTasks: Boolean;
+{ memory for more jobs, so that the next ones are queued without asking for any: a promise's resolving function that is
+  refused it has been called, and cannot be called again }
+procedure ReserveJobRoom;
 { a pending promise of this engine, and settling one from native code (Goccia.Atomics' waitAsync) }
 function NewPendingPromise: TValue;
 procedure ResolvePendingPromise(P, V: TValue);
@@ -267,6 +270,20 @@ begin
   { its slots undefined, as NewValueArray makes them }
   Result := NewValueArray(JOB_SEG_SLOTS);
   Result^.Len := JOB_SEG_SLOTS;
+end;
+
+procedure ReserveJobRoom;
+var S: TValue;
+begin
+  if JobSpare <> VUndefined then Exit;
+  S := MkPtr(NewJobSegment);
+  JobSpare := S;
+end;
+
+{ whether the next job needs memory for more }
+function JobRoomSpent: Boolean; inline;
+begin
+  Result := (JobTailN = JOB_SEG_JOBS) and (JobSpare = VUndefined);
 end;
 
 { a quad that holds Count jobs (1 but for jkReactions) }
@@ -836,6 +853,16 @@ var O: PObj; R: TValue;
 begin
   O := ObjOf(P);
   if O^.Pad <> psPending then Exit;
+  { the room for its reactions' jobs before anything changes: refused it, the promise is still pending, and whoever
+    settles it can settle it again }
+  if JobRoomSpent and (O^.Aux2 <> VUndefined) then
+  begin
+    PushRoot(P); PushRoot(V);
+    ReserveJobRoom;
+    V := RootAt(TempTop - 1); P := RootAt(TempTop - 2);
+    PopRoots(2);
+    O := ObjOf(P);
+  end;
   O^.Pad := State;
   O^.Aux1 := V;
   WriteBarrier(@O^.Hdr, V);
@@ -907,15 +934,32 @@ begin
   Result := ObjOf(NativeSelf)^.Aux1;
 end;
 
-{ 27.2.1.3 CreateResolvingFunctions: data [promise, alreadyResolved] shared by both }
+{ 27.2.1.3 CreateResolvingFunctions: data [promise, alreadyResolved] shared by both. Refused memory for it, a resolving
+  function counts as not called, and whoever settles the promise can call it again }
 function Resolve_N(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var D: PValueArray;
+var D: PValueArray; Root: Integer;
 begin
   D := VA(SelfData);
   Res := VUndefined;
   if D^.Data[1] = VTrue then Exit(True);
+  PushRoot(MkPtr(D));
+  Root := TempTop - 1;
+  if JobRoomSpent then ReserveJobRoom;
+  D := VA(RootAt(Root));
   D^.Data[1] := VTrue;
-  ResolvePromise(D^.Data[0], Arg(Args, Argc, 1));
+  if IsObject(Arg(Args, Argc, 1)) then
+    try
+      { it reads the value's then }
+      ResolvePromise(D^.Data[0], Arg(Args, Argc, 1));
+    except
+      on EOutOfMemory do
+      begin
+        VA(RootAt(Root))^.Data[1] := VFalse;
+        raise;
+      end;
+    end
+  else ResolvePromise(D^.Data[0], Arg(Args, Argc, 1));
+  PopRoots(1);
   Result := True;
 end;
 
@@ -925,6 +969,13 @@ begin
   D := VA(SelfData);
   Res := VUndefined;
   if D^.Data[1] = VTrue then Exit(True);
+  if JobRoomSpent then
+  begin
+    PushRoot(MkPtr(D));
+    ReserveJobRoom;
+    D := VA(RootAt(TempTop - 1));
+    PopRoots(1);
+  end;
   D^.Data[1] := VTrue;
   RejectPromise(D^.Data[0], Arg(Args, Argc, 1));
   Result := True;

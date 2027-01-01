@@ -33,6 +33,7 @@ ThreadStateAdd(KOff, SizeOf(KOff), 'Goccia.FFI.KOff');
 ThreadStateAdd(KRoot, SizeOf(KRoot), 'Goccia.FFI.KRoot');
 ThreadStateAdd(Cbs, SizeOf(Cbs), 'Goccia.FFI.Cbs');
 ThreadStateAdd(FreeCbs, SizeOf(FreeCbs), 'Goccia.FFI.FreeCbs');
+ThreadStateAdd(FreeCbCount, SizeOf(FreeCbCount), 'Goccia.FFI.FreeCbCount');
 ThreadStateAddOwned(OpenCbs, SizeOf(OpenCbs), 'Goccia.FFI.OpenCbs');
 ThreadStateAdd(CbFns, SizeOf(CbFns), 'Goccia.FFI.CbFns');
 ThreadStateAdd(CbProto, SizeOf(CbProto), 'Goccia.FFI.CbProto');

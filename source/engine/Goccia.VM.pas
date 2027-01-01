@@ -2875,6 +2875,7 @@ begin
 end;
 
 procedure HoldHostException(AException: TObject; AAddr: CodePointer);
+var Kept: TActivation;
 begin
   if HostException <> nil then
   begin
@@ -2884,7 +2885,14 @@ begin
   HostExceptionAddr := AAddr;
   HostException := AException;
   HostExceptionAborts := AbortKind = 0;
-  HostAbort(SHostCallbackRaised);
+  Kept := ActivationNow;
+  try
+    HostAbort(SHostCallbackRaised);
+  except
+    { without the memory for the abort's error, which no script sees: the abort stands, and this exception ends the run.
+      The caller may be in native code's way, where none may leave }
+    on EOutOfMemory do UnwindActivation(Kept);
+  end;
 end;
 
 function HostExceptionHeld: Boolean;

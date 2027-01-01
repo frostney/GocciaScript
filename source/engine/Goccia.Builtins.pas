@@ -24,6 +24,8 @@ function NewSymbolOfChecked(Desc: PStr; var Res: TValue): Boolean;
 { empties an internal map without allocation or JS dispatch, even after a spent execution limit }
 procedure DiscardMapEntries(Map: TValue);
 function MapCount(M: TValue): Integer; inline;
+{ whether the internal map M has the key K, without allocation or JS dispatch }
+function MapHolds(M, K: TValue): Boolean;
 
 threadvar
   { set by an embedder (Goccia.Engine) to take this thread's console output; nil writes to stdout }
@@ -3615,6 +3617,11 @@ begin
     Inc(I, 2);
   end;
   Result := -1;
+end;
+
+function MapHolds(M, K: TValue): Boolean;
+begin
+  Result := MapFind(M, K) >= 0;
 end;
 
 { entry number N (key at 2N) into an index with room }

@@ -331,7 +331,6 @@ const
     '      #dependents = [];'#10 +
     '      constructor(o) { super(o); }'#10 +
     '      #timeOut() {'#10 +
-    '        this.#deadline = -1;'#10 +
     '        this.#signalAbort(makeDOMException(''The operation timed out.'', ''TimeoutError''));'#10 +
     '      }'#10 +
     '      // DOM '#$00A7' 3.2 "signal abort": the signal and every dependent not yet aborted take the reason first; then the'#10 +
@@ -340,15 +339,16 @@ const
     '      // abort algorithm throws does not stop the other signals'' steps: the first one is thrown after them all.'#10 +
     '      #signalAbort(reason) {'#10 +
     '        if (this.#aborted) return;'#10 +
-    '        this.#aborted = true;'#10 +
+    '        // the reason first: an abort that is refused the memory for it has not happened'#10 +
     '        this.#reason = reason === undefined ? makeDOMException(''This operation was aborted'', ''AbortError'') : reason;'#10 +
+    '        this.#aborted = true;'#10 +
     '        const toAbort = [];'#10 +
     '        const dependents = this.#dependents;'#10 +
     '        for (let i = 0; i < dependents.length; i++) {'#10 +
     '          const d = dependents[i];'#10 +
     '          if (d.#aborted) continue;'#10 +
-    '          d.#aborted = true;'#10 +
     '          d.#reason = this.#reason;'#10 +
+    '          d.#aborted = true;'#10 +
     '          d.#sources = [];'#10 +
     '          append(toAbort, d);'#10 +
     '        }'#10 +
@@ -481,9 +481,14 @@ const
     '              for (let i = 0; i < list.length; i++) {'#10 +
     '                const s = list[i];'#10 +
     '                if (!s.#dependent) consider(s);'#10 +
-    '                else for (let j = 0; j < s.#sources.length; j++) consider(ReflectApply(weakDeref, s.#sources[j], []));'#10 +
+    '                else for (let j = 0; j < s.#sources.length; j++) {'#10 +
+    '                  const source = ReflectApply(weakDeref, s.#sources[j], []);'#10 +
+    '                  // its source''s abort was refused memory before it came to s'#10 +
+    '                  if (source !== undefined && source.#aborted) { s.#signalAbort(source.#reason); break; }'#10 +
+    '                  consider(source);'#10 +
+    '                }'#10 +
     '              }'#10 +
-    '              for (let i = 0; i < due.length; i++) if (!due[i].#aborted && due[i].#deadline >= 0) due[i].#timeOut();'#10 +
+    '              for (let i = 0; i < due.length; i++) if (!due[i].#aborted) due[i].#timeOut();'#10 +
     '            };'#10 +
     '            signals.abortReason = (s) => s.#reason;'#10 +
     '            // the milliseconds left on an AbortSignal.timeout signal, for fetch''s worker: for a dependent signal the least'#10 +

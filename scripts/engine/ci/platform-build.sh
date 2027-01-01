@@ -35,7 +35,7 @@ fi
 # memory refused to agents, requests, waits and native calls must not leave held. A deadline's timer thread waits for the
 # next run (ADR 0327) everywhere but on macOS.
 step "Build the tests that platform-test.sh runs" <<'STEP'
-tests=(pending-steps-test value-handles-test several-engines-test sandbox-host-nesting-test run-no-memory-test)
+tests=(pending-steps-test value-handles-test several-engines-test sandbox-host-nesting-test hosts-no-memory-test)
 exe=
 case "$ENGINE_TARGET" in
   *-darwin) ;;
