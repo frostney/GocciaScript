@@ -700,6 +700,7 @@ end;
 function MaterializeArrayLikeN(Args: TArgs; N: Integer): Boolean;
 var V: TValue; I: Integer; A: PObj;
 begin
+  if not ReserveElements(N) then Exit(False);
   A := NewArray(N, N);
   PushRoot(MkPtr(A));
   for I := 0 to N - 1 do
@@ -771,6 +772,7 @@ begin
     else N := Trunc(D);
     if N > Length(Buf) - 1 then SetLength(Buf, N + 1);
     PushRoot(L);
+    if not ReserveElements(N) then begin PopRoots(1); Exit(False); end;
     PushRoot(MkPtr(NewArray(0, Max(4, N))));
     for I := 0 to N - 1 do
     begin
@@ -832,6 +834,7 @@ begin
   else Proto := ObjOf(Args[0])^.Shape^.Proto;
   N := Max(Argc, 1);
   PushRoot(Proto);
+  if not ReserveElements(N) then begin PopRoots(1); Exit(False); end;
   VA := NewValueArray(N);
   VA^.Len := N;
   VA^.Data[0] := Arg(Args, Argc, 1);
@@ -971,6 +974,7 @@ begin
   end
   else
   begin
+    if not ReserveElements(Argc) then Exit(False);
     A := NewArray(Argc, Argc);
     for I := 1 to Argc do A^.Elements^.Data[I - 1] := Args[I];
   end;
@@ -2524,7 +2528,7 @@ begin
       if ArrayLen(ObjOf(RootAt(TempTop - 2))) >= Lim then Break;
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
       Part := ShortSubString(StrOf(Args[0]), I, 1);
-      ArrayPush(ObjOf(RootAt(TempTop - 2)), Part);
+      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), Part) then begin PopRoots(2); Exit(False); end;
     end;
   end
   else
@@ -2537,7 +2541,7 @@ begin
       if P < 0 then Break;
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
       if not SubStringValue(StrOf(Args[0]), Start, P - Start, Part) then begin PopRoots(2); Exit(False); end;
-      ArrayPush(ObjOf(RootAt(TempTop - 2)), Part);
+      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), Part) then begin PopRoots(2); Exit(False); end;
       if ArrayLen(ObjOf(RootAt(TempTop - 2))) >= Lim then
       begin
         Res := RootAt(TempTop - 2);
@@ -2551,7 +2555,7 @@ begin
       PopRoots(2);
       Exit(False);
     end;
-    ArrayPush(ObjOf(RootAt(TempTop - 2)), Part);
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), Part) then begin PopRoots(2); Exit(False); end;
   end;
   Res := RootAt(TempTop - 2);
   PopRoots(2);

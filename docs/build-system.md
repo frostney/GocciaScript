@@ -253,8 +253,8 @@ printf "name;" | ./build/GocciaRunner --globals=context.toml --output=json
 ./build/GocciaREPL --max-memory=10MiB        # GC heap limit
 ./build/GocciaREPL --timeout=5s              # Applied to each evaluated input
 
-# When --import-map is omitted, the CLI walks up from the entry file's directory
-# and uses the first goccia.json (or .json5 / .toml) it finds.
+# When no import map is named, the CLI walks up from the entry file's directory
+# and uses the imports of the first goccia.json it finds.
 printf 'import { add } from "@/math"; add(1, 2);' | ./build/GocciaRunner
 
 # Abort long-running scripts, their parse and compile included (500ms, 5s, 2m, or plain milliseconds): "Fatal error: file timed out after 100ms"
@@ -409,6 +409,8 @@ Likewise, `tests/built-ins/FFI/goccia.json` grants `ffi` only for the FFI tests,
 ```
 
 **Inputs named in config** — A `modules` manifest, a `globals` file or module, and a `host-environment` module named in a config are read under the capability set of the script the config governs, judged with the directory of the config that names them as the project: relative paths resolve from that config file, and outside its directory they need a read grant. Under `extends`, a file a base config names is judged against the base's own directory. A JavaScript or TypeScript manifest or globals module runs in an engine of its own, so an error it throws is reported as it is for the same module passed with `--globals`. Only data crosses back, so a globals module a config names may export only values JSON carries as they are, at any depth; a function, symbol, BigInt, or other non-JSON value fails the run, naming its export path. A host-environment module is loaded as a guest module, never host-owned. A path with an embedded NUL never reaches the file named before the NUL: a manifest or module fails as a missing file would, and a `globals` data file with `Unable to open file "<path>": the path has an embedded NUL or an unpaired surrogate` ([ADR 0296](adr/0296-a-path-with-an-embedded-nul-opens-nothing.md)). A `globals`, `modules` or `alias` entry with an unpaired surrogate fails the run as the config is read, with `<config>: "<key>" names <path> (the path has an embedded NUL or an unpaired surrogate)`, and a `global` value with one with `"<key>" holds an unpaired surrogate`: those options would hold U+FFFD in its place. A `module` definition keeps it, and its virtual module is registered under the address as written: a scheme address such as `v:a\uD800e` imports it, while a relative specifier from a file on disk does not reach it ([ADR 0360](adr/0360-an-import-with-an-unpaired-surrogate-is-a-missing-module.md)). A `host-environment` module or an import map with one fails as a missing file would, saying why (`Module not found: "<path>" (the path has …)`, `Import map not found: <path> (the path has …)`), and so does a path that holds one in a segment a later `..` would fold away ([ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)). The same options on the command line are unchanged. See [Permissions](permissions.md#config-files) and [Virtual Modules](virtual-modules.md).
+
+**Import map in config** — A relative `import-map` names a file in the directory of the config that declares it, also when another config extends that one. Only the root config's is read, with those of the configs it extends, not a per-file config's. `--import-map` on the command line resolves from the working directory.
 
 **Output paths in config** — A config may set the options that write host files — `log`, `audit-log`, `coverage-output`, `profile-output`, `source-map`, the test runner's, benchmark runner's, and bundler's `output` (when it names a file), and, in `GocciaRunner`'s `sandbox` section, the `copy-rw` inputs and `diff-file` — only to a path inside its own directory. A relative value resolves against the directory of the config file that declares it, existing directories along the path are resolved, and a symbolic link at the name itself is refused; paths with an embedded NUL or an unpaired surrogate are refused in every locale ([ADR 0292](adr/0292-confined-config-outputs-and-sandbox-paths-refuse-malformed-and.md)), and every other path is written as its UTF-8 bytes in every locale ([ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md)); anything else fails with status 1, naming the key and the config. The write itself is opened from the config's directory, checked to be the same directory it was, and walked one component at a time without following links (`openat` with `O_NOFOLLOW` on POSIX hosts), so a directory on the path swapped for a link during the run refuses the write rather than redirecting it; Windows re-checks the path just before writing instead. When `GocciaBundler`'s `output` comes from a config and `source-map` derives its default path beside it (`"source-map": ""` or bare `--source-map`), the derived `.map` path is checked and pinned against that config's directory the same way as the `.gbc` beside it; a source map derived from a command-line `--output` or an input file stays unconfined. Sandbox write-back and the diff file are pinned the same way whether a config or the command line names them ([Permissions — Write-back](permissions.md#write-back)). The same options on the command line write wherever they are told to.
 
@@ -748,7 +750,7 @@ Temporal embeds this generated timezone resource by default through `source/shar
 
 ### Generated Intl Data
 
-`source/generated/Generated.IntlData.pas` and `source/generated/Generated.IntlData.res` are produced by `scripts/generate-intl-data.js`. By default, the generator downloads the CLDR 49.0.0 JSON data (`node scripts/generate-intl-data.js [cldr-version] [output-file]` takes another release), packs it into a single resource payload, and emits a small Pascal unit that links the resource. CLDR stopped publishing its `-modern` JSON packages after 45.0.0, so the generator reads the `-full` packages and keeps, for the sections that list every locale (numbering systems, text directions), the locales `cldr-core`'s `coverageLevels.json` rates at modern coverage: the set the `-modern` packages held (run on 45.0.0, it reproduces their resource byte for byte).
+`source/generated/Generated.IntlData.pas` and `source/generated/Generated.IntlData.res` are produced by `scripts/generate-intl-data.js`. By default, the generator downloads the CLDR 49.0.0 JSON data (`node scripts/generate-intl-data.js [cldr-version] [output-file]` takes another release), packs it into a single resource payload, and emits a small Pascal unit that links the resource. CLDR stopped publishing its `-modern` JSON packages after 45.0.0, so the generator reads the `-full` packages. For text directions it keeps the locales `cldr-core`'s `coverageLevels.json` rates at modern coverage, the set the `-modern` packages held. For numbering systems it reads every locale and writes an entry where a locale's list differs from the one the lookup by tag prefix gives it (`uz-Arab` from `uz`), and for a language and region that imply another script than the language does (`uz-AF`).
 
 The generator requires `fpcres`. `fpcres` writes the FreePascal resource consumed by `{$R Generated.IntlData.res}`.
 
@@ -921,8 +923,9 @@ This table shows common prefixes. See `cliff.toml` for the complete list of patt
 brew install git-cliff           # macOS
 cargo install git-cliff          # Any platform with Rust
 
-# Generate full changelog
-git-cliff -o CHANGELOG.md
+# Add the section of a new version. Do not regenerate the whole file: a patch
+# release tagged outside main, such as 0.24.1, would be missing from it.
+git-cliff --unreleased --tag <version> --prepend CHANGELOG.md
 
 # Preview unreleased changes
 git-cliff --unreleased
@@ -934,6 +937,16 @@ git-cliff --latest --strip header
 ### CI Integration
 
 Releases are cut with the `/create-release` flow, and **publishing is owned by CI**. `/create-release`'s job **ends at pushing the tag**: the changelog and version bump (`version` in `lwpt.toml` and `BAKED_VERSION` in `source/generated/Goccia.Version.Generated.inc`, which `scripts/test-build-hooks.py` compares) land on a `release/<version>` branch through a squash-merged release PR *before* the tag is created, so the tag always contains its own changelog (the release commit is `chore(release): <version>`, which `cliff.toml` skips). Do **not** run `/create-release`'s own publish step (`gh release create`) for this repo — pushing the tag triggers the `ci.yml` `release` job, which is the only place the built platform archives exist. That tag-triggered job *only publishes*: it renders the latest release section with [`orhun/git-cliff-action`](https://github.com/orhun/git-cliff-action) (`--latest`) and creates the GitHub release with the archives via `softprops/action-gh-release`. It does **not** regenerate or commit the changelog — that already happened before the tag, which keeps each release self-contained. The tag's `homebrew` job then opens a pull request in [frostney/homebrew-tap](https://github.com/frostney/homebrew-tap) that moves the formula to the release, waits for that repository's checks and merges it; only then does `brew install` give the new version. When a check fails, or the checks take longer than two hours, nothing is merged and the tag's run is red. Rerun a flaky check in the tap, or fix the cause on the tap's `main`, not on the pull request's branch, which each run writes anew; then rerun the tag's `homebrew` job. A rerun takes the tag's copy of `.github/scripts/update-homebrew-formula.py`, so after a fix to that script on `main` here, run `gh workflow run homebrew.yml` instead. The tag's `npm` job starts `npm-publish.yml`, whose result the tag's own run does not show: **check that it passed** (`gh run list --workflow npm-publish.yml`), and otherwise [start it again](webassembly.md#publishing-the-npm-package). GitHub's auto-generated release notes (`.github/release.yml`) provide an additional PR-label-based view.
+
+#### Patch release without the rest of `main`
+
+To release a fix alone while `main` already holds changes for the next version, as 0.24.1 did:
+
+1. Push a branch `release/<major>.<minor>` that starts at the released tag, and cherry-pick the fix's commit from `main` onto it. Give the version a milestone with the fix's issue only: the other issues closed since the tag ship with the next version.
+2. Open the release PR against that branch instead of `main`, with the changelog section, its highlight in `cliff.toml` (the release notes are rendered from the tag's copy), and the version in `lwpt.toml`, `source/generated/Goccia.Version.Generated.inc` and the example of `docs/embedding.md`.
+3. Squash-merge it and tag the merged commit. The tag's run tests every platform before it publishes; to find a platform's failure before tagging, start that run by hand with `gh workflow run ci.yml --ref release/<major>.<minor>`.
+4. After the release is published, open a PR to `main` with the same section, highlight and version, titled `chore(release): …` so that `cliff.toml` skips it. The tag is not in `main`'s history, so git-cliff would list the fix again in the next version: add its `main` commit to `commit_parsers` in `cliff.toml` as `{ sha = "<full SHA>", skip = true }`, before the entries that match by message, because the first match wins.
+5. Delete the release branches. The tag keeps the commits.
 
 ### PR Labels
 

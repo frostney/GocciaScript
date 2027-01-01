@@ -20,8 +20,7 @@ const DEFAULT_OUTPUT = path.join(
 );
 const DEFAULT_CLDR_VERSION = "49.0.0";
 // CLDR stopped publishing the `-modern` packages after 45.0.0, so the
-// locale-specific data comes from the `-full` packages, restricted to the
-// locales at modern coverage (what the `-modern` packages held).
+// locale-specific data comes from the `-full` packages.
 const CLDR_PACKAGES = [
   "cldr-bcp47",
   "cldr-core",
@@ -372,28 +371,55 @@ function extractHourCyclePreferences(cldrDir) {
   return result;
 }
 
-// The numbering systems in common use in each locale, as a space-separated
-// list: the default first, then the native, traditional and finance systems
-// CLDR names (UTS #35 Numbers, "Numbering Systems"). Intl.Locale's
+// The numbering systems in common use in a locale, as a space-separated list:
+// the default first, then the native, traditional and finance systems CLDR
+// names (UTS #35 Numbers, "Numbering Systems").
+function numberingSystemsInUse(mainDir, locale) {
+  const { numbers } = readJson(path.join(mainDir, locale, "numbers.json")).main[locale];
+  const others = numbers.otherNumberingSystems || {};
+  return uniqueSpaceSeparated([
+    numbers.defaultNumberingSystem,
+    ...OTHER_NUMBERING_SYSTEM_CATEGORIES.map((category) => others[category] || ""),
+  ]);
+}
+
+// What TryGetLocaleNumberingSystems (Goccia.Intl.CLDRData.pas) finds in
+// `entries` for a locale: the entry of the longest prefix, else that of `und`.
+function lookUpByPrefix(entries, locale) {
+  for (let end = locale.length; end > 0; end = locale.lastIndexOf("-", end - 1)) {
+    const prefix = locale.slice(0, end);
+    if (Object.hasOwn(entries, prefix)) {
+      return entries[prefix];
+    }
+  }
+  return entries.und;
+}
+
+// The numbering systems of every locale CLDR has, whatever its coverage: a
+// locale has an entry of its own only where the lookup would otherwise give it
+// another locale's systems, as `uz-Arab` would take those of `uz`. CLDR names a
+// locale with its script (`uz-Arab-AF`), so a language and region that imply
+// another script than the language does have an entry too (`uz-AF`). Intl.Locale's
 // getNumberingSystems keeps the ones Intl.NumberFormat supports; the default
 // is also the locale's default `nu`.
-function extractNumberingSystemPreferences(cldrDir) {
+function extractNumberingSystemPreferences(cldrDir, likelySubtags) {
   const mainDir = path.join(cldrDir, "cldr-numbers-full", "main");
-  const result = {};
+  const cldrLocales = new Set(fs.readdirSync(mainDir));
+  const result = { und: numberingSystemsInUse(mainDir, "und") };
 
-  for (const locale of modernLocales(cldrDir, mainDir)) {
-    const numbersPath = path.join(mainDir, locale, "numbers.json");
-    if (!fs.existsSync(numbersPath)) {
-      continue;
+  // Sorted, a locale comes after every prefix of its tag.
+  for (const locale of [...cldrLocales].sort()) {
+    const systems = numberingSystemsInUse(mainDir, locale);
+    if (lookUpByPrefix(result, locale) !== systems) {
+      result[locale] = systems;
     }
-    const data = readJson(numbersPath);
-    const numbers = data.main[locale].numbers;
-    if (numbers.defaultNumberingSystem) {
-      const others = numbers.otherNumberingSystems || {};
-      result[locale] = uniqueSpaceSeparated([
-        numbers.defaultNumberingSystem,
-        ...OTHER_NUMBERING_SYSTEM_CATEGORIES.map((category) => others[category] || ""),
-      ]);
+  }
+  for (const [locale, maximized] of Object.entries(likelySubtags)) {
+    if (!cldrLocales.has(locale) && /^(?!und-)[a-z]+-([A-Z]{2}|[0-9]{3})$/.test(locale)) {
+      const systems = lookUpByPrefix(result, maximized);
+      if (lookUpByPrefix(result, locale) !== systems) {
+        result[locale] = systems;
+      }
     }
   }
 
@@ -584,7 +610,7 @@ function collectAllSections(cldrDir) {
   sections.push({ name: "locale-hour-cycles", data: extractHourCyclePreferences(cldrDir) });
 
   console.log("  locale numbering systems...");
-  sections.push({ name: "locale-numbering-systems", data: extractNumberingSystemPreferences(cldrDir) });
+  sections.push({ name: "locale-numbering-systems", data: extractNumberingSystemPreferences(cldrDir, likelySubtags) });
 
   console.log("  locale text directions...");
   sections.push({ name: "locale-text-directions", data: extractTextDirections(cldrDir) });

@@ -5,6 +5,7 @@ features: [Intl]
 
 const isSupported = typeof Intl !== "undefined" && typeof Intl.Locale !== "undefined";
 const hasFullICU = isSupported && new Intl.NumberFormat("en-US").format(NaN) === "NaN";
+const hasICU = isSupported && Intl.NumberFormat.supportedLocalesOf("en").length === 1;
 
 describe.runIf(isSupported)("Intl.Locale.prototype.getNumberingSystems", () => {
   test("returns locale preferences and honors an explicit numbering system", () => {
@@ -36,6 +37,25 @@ describe.runIf(isSupported)("Intl.Locale.prototype.getNumberingSystems", () => {
     for (const tag of ["en", "ar", "ar-SA", "ar-MA", "hi", "th", "ja", "zh-Hant-TW"]) {
       const first = new Intl.Locale(tag).getNumberingSystems()[0];
       expect(new Intl.NumberFormat(tag).resolvedOptions().numberingSystem).toBe(first);
+    }
+  });
+
+  test("lists the numbering systems of the tag's own script, not its language's", () => {
+    // without ICU the tag's own list; an ICU can lack a locale, and the list is then that of the tag it resolves to
+    for (const [tag, systems] of [
+      ["uz-Arab", ["arabext"]],
+      ["uz-AF", ["arabext"]],
+      ["pa-PK", ["arabext"]],
+      ["sd-IN", ["latn"]],
+      ["pa-Arab", ["arabext"]],
+      ["sd-Deva", ["latn"]],
+      ["ff-Adlm", ["adlm"]],
+      ["sat", ["olck", "latn"]],
+      ["uz", ["latn"]],
+      ["pa", ["latn", "guru"]],
+      ["sd", ["arab"]],
+    ].filter(([tag]) => !hasICU || new Intl.NumberFormat(tag).resolvedOptions().locale === tag)) {
+      expect([tag, new Intl.Locale(tag).getNumberingSystems()]).toEqual([tag, systems]);
     }
   });
 

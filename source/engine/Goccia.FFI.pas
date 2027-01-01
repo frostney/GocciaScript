@@ -112,7 +112,8 @@ threadvar
   { per tie row, the root aggregate's buffer (every view of it holds that buffer): once a collection finds the
     buffer dead, the row is emptied and its index reused (FFIFinalizeHook) }
   RootBufs: array of Pointer;
-  FreeRoots: array of Integer;
+  FreeRoots: array of Integer;   { as long as RootBufs, so that a collection needs no memory to list an index }
+  FreeRootCount: Integer;
   { FFIType's and FFIAggregate's shared prototypes, ArrayBuffer.prototype, and per descriptor id the array of its
     fields' getters and setters (getter 2i, setter 2i + 1) }
   TypeProto, AggProto, ABProto, AccFns: TValue;
@@ -438,24 +439,56 @@ begin
   Result := -1;
 end;
 
-{ ties the Size bytes at Off of a root aggregate, which were copied from native memory of tie Lib and are now at Data:
-  each word that is a callback's code to that callback, every other to Lib. (Whether a word is a pointer field is not
-  asked: only a pointer read there looks for a tie) }
-procedure TieAll(Root, Off, Size: Integer; Data: PByte; Lib: Integer);
-var I, Start, Count, Tie, Next: Integer;
+{ ties a T at Off of a root aggregate, which was copied from native memory of tie Lib and is now at Data: each word that
+  is a callback's code to that callback, every other to Lib. (Whether a word is a pointer field is not asked: only a
+  pointer read there looks for a tie, and a union can hold the same bytes as a number and as a pointer.) A word with
+  padding in it is not looked at: C leaves that unset }
+procedure TieAll(T: TGocciaFFITypeDescriptor; Root, Off: Integer; Data: PByte; Lib: Integer);
+var I, Start, Count, Tie, Next: Integer; Padded: array of Boolean;
+
+  procedure MarkPadding(Part: TGocciaFFITypeDescriptor; At: Integer);
+  var K, Last: Integer;
+
+    procedure Gap(First, Stop: Integer);
+    var W: Integer;
+    begin
+      if First < Stop then
+        for W := First div SizeOf(Pointer) to Min((Stop - 1) div SizeOf(Pointer), Count - 1) do Padded[W] := True;
+    end;
+
+  begin
+    if not Part.HasPadding then Exit;
+    if Part.Kind = ftkArray then
+    begin
+      for K := 0 to Part.ElementCount - 1 do MarkPadding(Part.ElementType, At + K * Part.ElementType.Size);
+      Exit;
+    end;
+    Last := At;
+    for K := 0 to Part.FieldCount - 1 do
+    begin
+      Gap(Last, At + Part.FieldOffsetAt(K));
+      MarkPadding(Part.FieldTypeAt(K), At + Part.FieldOffsetAt(K));
+      Last := At + Part.FieldOffsetAt(K) + Part.FieldTypeAt(K).Size;
+    end;
+    Gap(Last, At + Part.Size);
+  end;
 
   function WordTie(Word: Integer): Integer;
   var P: Pointer;
   begin
+    { (what CallbackTie answers for a word that is no callback's code) }
+    if Padded[Word] then Exit(Max(Lib, -1));
     Move(Data[Word * SizeOf(Pointer)], P, SizeOf(Pointer));
     Result := CallbackTie(P, Lib);
   end;
 
 begin
   if Root < 0 then Exit;
-  DropTies(Root, Off, Size);
-  Count := Size div SizeOf(Pointer);
+  DropTies(Root, Off, T.Size);
+  Count := T.Size div SizeOf(Pointer);
   if Count = 0 then Exit;
+  SetLength(Padded, Count);
+  MarkPadding(T, 0);
   Start := 0;
   Tie := WordTie(0);
   Next := Tie;
@@ -474,13 +507,13 @@ end;
 
 function NewRoot: Integer;
 begin
-  if Length(FreeRoots) > 0 then
+  if FreeRootCount > 0 then
   begin
-    Result := FreeRoots[High(FreeRoots)];
-    SetLength(FreeRoots, Length(FreeRoots) - 1);
-    Exit;
+    Dec(FreeRootCount);
+    Exit(FreeRoots[FreeRootCount]);
   end;
-  Result := Length(Ties);
+  Result := Length(RootBufs);
+  SetLength(FreeRoots, Result + 1);
   SetLength(Ties, Result + 1);
   SetLength(RootBufs, Result + 1);
 end;
@@ -498,8 +531,8 @@ begin
     begin
       RootBufs[I] := nil;
       Ties[I] := nil;
-      SetLength(FreeRoots, Length(FreeRoots) + 1);
-      FreeRoots[High(FreeRoots)] := I;
+      FreeRoots[FreeRootCount] := I;
+      Inc(FreeRootCount);
     end;
   end;
 end;
@@ -575,7 +608,7 @@ var S: TValue;
 begin
   Result := NewRootAggregate(DescIdOf(T), Data);
   InternalOf(Result, KRoot, S);
-  TieAll(Trunc(NumOf(S)), 0, T.Size, Data, Lib);
+  TieAll(T, Trunc(NumOf(S)), 0, Data, Lib);
 end;
 
 { reads the value of type T at Off of Buf (root aggregate Root, or native memory) }
@@ -628,7 +661,7 @@ begin
       end;
     end;
     Move(Src^, P^, T.Size);
-    if SRoot < 0 then TieAll(Root, Off, T.Size, P, PointerTie(SBuf)) else DropTies(Root, Off, T.Size);
+    if SRoot < 0 then TieAll(T, Root, Off, P, PointerTie(SBuf)) else DropTies(Root, Off, T.Size);
     for I := 0 to N - 1 do AddTie(Root, Off + Copied[I].Off, Copied[I].Size, Copied[I].Lib);
     Exit(True);
   end;
@@ -1275,14 +1308,20 @@ end;
 
 { no Pascal exception unwinds through the native frame below }
 procedure RunCallbackGuarded(Id: Integer; var State: TGocciaFFICallbackMachineState);
+var Kept: TActivation;
 begin
+  Kept := ActivationNow;
   try
     RunCallback(Id, State);
   except
     on E: Exception do
     begin
       if IsEngineFault(E) then AbortOnEngineFault('<FFI callback>', E);
-      ThrowTypeError(E.Message);
+      { the calls of the callback that it cut short }
+      UnwindActivation(Kept);
+      { the system refused memory: the run's end, raised again past the native frame, and nothing a script catches }
+      if E is EOutOfMemory then CarryHostException
+      else ThrowTypeError(E.Message);
       CallbackFailed;
     end;
   end;
@@ -2741,7 +2780,7 @@ begin
     if FromBuffer then Move(Bytes^, P^, Size) else Move(P^, Bytes^, Size);
   { (an aggregate's pointers are this pointer's now, as after a read) }
   if not FromBuffer and AggOf(Args[1], Id, Buf, Off, Root) then
-    TieAll(Root, Off, Size, Bytes, PointerTie(Args[0]));
+    TieAll(Descs[Id], Root, Off, Bytes, PointerTie(Args[0]));
   Res := VUndefined;
   Result := True;
 end;
@@ -2913,6 +2952,7 @@ begin
   Ties := nil;
   RootBufs := nil;
   FreeRoots := nil;
+  FreeRootCount := 0;
   { the libraries themselves stay loaded (TGocciaFFILibraryGuard) }
   for I := 0 to High(Libs) do Libs[I].Free;
   Libs := nil;
@@ -2937,6 +2977,7 @@ begin
   Ties := nil;
   RootBufs := nil;
   FreeRoots := nil;
+  FreeRootCount := 0;
   Cbs := nil;
   FreeCbs := nil;
   CallFailed := nil;

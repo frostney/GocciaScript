@@ -63,6 +63,7 @@ type
     procedure TestTokenSpansUseUTF16CodeUnitOffsets;
     procedure TestGroupRecordAnswersOnlyForTheTokensItPaired;
     procedure TestTruncationLogAnswersHowManyTokensSurvived;
+    procedure TestGoalSensitiveTokensHoldTheEndOfASubstitution;
     procedure TestIdentifierNameTextFollowsSourceIdentifierRules;
     procedure AssertTokenLines(const AToken: TGocciaToken;
       const AStartLine, AColumn, AEndLine: Integer);
@@ -115,6 +116,8 @@ begin
     TestGroupRecordAnswersOnlyForTheTokensItPaired);
   Test('The truncation log answers how many tokens survived since a stamp',
     TestTruncationLogAnswersHowManyTokensSurvived);
+  Test('The end of a substitution counts only after the template that opens it',
+    TestGoalSensitiveTokensHoldTheEndOfASubstitution);
   Test('Identifier name text follows the source identifier rules',
     TestIdentifierNameTextFollowsSourceIdentifierRules);
   Test('A string that spans lines starts at its quote',
@@ -233,6 +236,20 @@ begin
     Expect<Integer>(Tokens.GroupClose(0)).ToBe(7);
     Expect<Integer>(Tokens.GroupClose(5)).ToBe(6);
 
+    // Only a recorded group is noted as one whose brackets all pair, with the
+    // closer it was recorded with, and recording it again keeps the note.
+    Expect<Integer>(Tokens.PairedGroupClose(0)).ToBe(-1);
+    Tokens.NotePairedGroup(0, 6);
+    Tokens.NotePairedGroup(2, 4);
+    Expect<Integer>(Tokens.PairedGroupClose(0)).ToBe(-1);
+    Expect<Integer>(Tokens.PairedGroupClose(2)).ToBe(4);
+    Expect<Integer>(Tokens.GroupClose(2)).ToBe(4);
+    Tokens.NotePairedGroup(0, 7);
+    Tokens.RecordGroup(0, 7);
+    Expect<Integer>(Tokens.PairedGroupClose(0)).ToBe(7);
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(7);
+    Expect<Integer>(Tokens.PairedGroupClose(5)).ToBe(-1);
+
     // Reset keeps the storage and no record: the same tokens in the same
     // slots answer nothing until a scan pairs them again.
     Tokens.Reset;
@@ -242,6 +259,52 @@ begin
     Expect<Integer>(Tokens.GroupClose(5)).ToBe(-1);
   finally
     Tokens.Free;
+  end;
+end;
+
+procedure TLexerTests.TestGoalSensitiveTokensHoldTheEndOfASubstitution;
+const
+  // The index of the outer template's head in `{}` + "`${ {} `${0}` }`".
+  OUTER_HEAD = 2;
+var
+  Lexer: TGocciaLexer;
+begin
+  Lexer := TGocciaLexer.Create('{}`${ {} `${0}` }`', '<test>');
+  try
+    // The braces before the first template end nothing.
+    ScanGoalSequence(Lexer, [glgInputElementRegExp, glgInputElementRegExp,
+      glgInputElementRegExp]);
+    Expect<TGocciaTokenType>(Lexer.Tokens[OUTER_HEAD].TokenType)
+      .ToBe(gttTemplateHead);
+    Expect<Boolean>(Lexer.HasGoalSensitiveTokenSince(0)).ToBe(False);
+    // Any '}' in the substitution can be its end.
+    ScanGoalSequence(Lexer, [glgInputElementRegExp, glgInputElementRegExp]);
+    Expect<Boolean>(Lexer.HasGoalSensitiveTokenSince(0)).ToBe(True);
+    Expect<Boolean>(Lexer.HasGoalSensitiveTokenSince(OUTER_HEAD)).ToBe(True);
+    Expect<Boolean>(Lexer.HasGoalSensitiveTokenSince(OUTER_HEAD + 1))
+      .ToBe(False);
+    Expect<Boolean>(Lexer.HasGoalSensitiveTokenSince(Lexer.Tokens.Count))
+      .ToBe(False);
+    // The inner template opens another one, which its tail ends.
+    ScanGoalSequence(Lexer, [glgInputElementRegExp, glgInputElementRegExp]);
+    Expect<Boolean>(Lexer.HasGoalSensitiveTokenSince(OUTER_HEAD + 1))
+      .ToBe(False);
+    ScanGoalSequence(Lexer, [glgInputElementTemplateTail]);
+    Expect<TGocciaTokenType>(Lexer.Tokens[Lexer.Tokens.Count - 1].TokenType)
+      .ToBe(gttTemplateTail);
+    Expect<Boolean>(Lexer.HasGoalSensitiveTokenSince(OUTER_HEAD + 1))
+      .ToBe(True);
+    Expect<Boolean>(
+      Lexer.HasGoalSensitiveTokenSince(Lexer.Tokens.Count - 1)).ToBe(False);
+    // Dropped, they count no more.
+    Lexer.Tokens.Truncate(Lexer.Tokens.Count - 1);
+    Expect<Boolean>(Lexer.HasGoalSensitiveTokenSince(OUTER_HEAD + 1))
+      .ToBe(False);
+    Expect<Boolean>(Lexer.HasGoalSensitiveTokenSince(0)).ToBe(True);
+    Lexer.Tokens.Truncate(OUTER_HEAD + 1);
+    Expect<Boolean>(Lexer.HasGoalSensitiveTokenSince(0)).ToBe(False);
+  finally
+    Lexer.Free;
   end;
 end;
 

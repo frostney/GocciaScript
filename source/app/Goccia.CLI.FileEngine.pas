@@ -101,8 +101,6 @@ procedure ApplyLimits(const AEngine: TGocciaEngine; const ASettings: TGocciaFile
 procedure ApplyDeterministic(const AEngine: TGocciaEngine; const AEngineOptions: TGocciaEngineOptions;
   const AFileConfig: TConfigEntryArray);
 
-{ a path a config names, against the config's directory (Goccia.CLI.Application's ConfigInputPath) }
-function ConfigInputPath(const AWritten, AConfigPath: string): string;
 { a file's globals (GocciaRunner's ApplyDataGlobalsToEngine): the root config's globals files (AConfigEntries, read
   as the script's), then the command line's, then each --global name=value }
 function InjectGlobals(const AEngine: TGocciaEngine; const AConfigEntries: TConfigEntryArray;
@@ -492,22 +490,6 @@ begin
   Resolver.VerifyProviderContent(HostPath, Bytes);
 end;
 
-function IsAbsoluteFilePath(const APath: string): Boolean;
-begin
-  Result := (APath <> '') and ((APath[1] = PathDelim) or
-    ((Length(APath) >= 2) and (APath[2] = ':')));
-end;
-
-{ a path a config names, against the config's directory (Goccia.CLI.Application's ConfigInputPath) }
-function ConfigInputPath(const AWritten, AConfigPath: string): string;
-begin
-  if IsAbsoluteFilePath(AWritten) then
-    Result := ExpandHostFileName(AWritten)
-  else
-    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
-      ExtractFileDir(AConfigPath)) + AWritten);
-end;
-
 { the file at APath; an error names it as diagnostics show it under ARoot (--hide-paths) }
 function ReadFileUnicode(const APath, ARoot: string): UnicodeString;
 var
@@ -561,7 +543,7 @@ begin
   try
     for I := 0 to High(Entries) do
     begin
-      Path := ConfigInputPath(Entries[I].Value, Entries[I].SourcePath);
+      Path := ResolveConfigPath(Entries[I].Value, Entries[I].SourcePath);
       { judged against the config that names it (an extends base names its own files) }
       AEngine.GuestScope(ExtractFileDir(ExpandFileName(Entries[I].SourcePath)));
       if IsStructuredGlobalsFile(Path) then

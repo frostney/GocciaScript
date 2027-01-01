@@ -81,7 +81,11 @@ begin
     if not IsString(KV) then Continue;
     if not GetOwnPropertyV(RootAt(TempTop - 3), Atomize(StrOf(KV)), D, Found) then begin PopRoots(3); Exit(False); end;
     if Found and D.Enumerable then
-      ArrayPush(ObjOf(RootAt(TempTop - 1)), ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I]);
+      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I]) then
+      begin
+        PopRoots(3);
+        Exit(False);
+      end;
   end;
   Res := RootAt(TempTop - 1);
   PopRoots(3);
@@ -539,15 +543,21 @@ begin
   Result := True;
 end;
 
-function NewRec(var J: TJParser; Start: Integer; var V: TValue): TJRec;
+{ the parse record of the value V read from Start to J.P; False, with its RangeError, when the memory limit refuses
+  the record array's growth }
+function NewRec(var J: TJParser; Start: Integer; var V: TValue; out Rec: TJRec): Boolean;
+var Idx: Integer;
 begin
-  Result := TJRec.Create;
-  Result.SrcStart := Start;
-  Result.SrcLen := J.P - Start;
-  Result.ValIdx := ArrayLen(ObjOf(TempRoots[J.RecVals]));
-  { ArrayPush can grow RecVals and collect, moving a young V; read the moved value back }
-  ArrayPush(ObjOf(TempRoots[J.RecVals]), V);
-  V := ObjOf(TempRoots[J.RecVals])^.Elements^.Data[Result.ValIdx];
+  Rec := nil;
+  Idx := ArrayLen(ObjOf(TempRoots[J.RecVals]));
+  { the push can grow RecVals and collect, moving a young V; read the moved value back }
+  if not ArrayPushChecked(ObjOf(TempRoots[J.RecVals]), V) then Exit(False);
+  V := ObjOf(TempRoots[J.RecVals])^.Elements^.Data[Idx];
+  Rec := TJRec.Create;
+  Rec.SrcStart := Start;
+  Rec.SrcLen := J.P - Start;
+  Rec.ValIdx := Idx;
+  Result := True;
 end;
 
 { a JSON value at J.P (white space before it skipped); Rec its parse record when J.Recs }
@@ -612,7 +622,7 @@ begin
         {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
         if J.Recs then
         begin
-          Rec := NewRec(J, Start, Res);
+          if not NewRec(J, Start, Res, Rec) then begin FreeSubs; Exit(False); end;
           Rec.IsObj := True;
           Rec.Entries := Ents;
           Rec.Keys := Keys;
@@ -634,7 +644,13 @@ begin
           while True do
           begin
             if not JValue(J, V, Sub) then begin FreeSubs; PopRoots(1); Exit(False); end;
-            ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+            if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then
+            begin
+              Sub.Free;
+              FreeSubs;
+              PopRoots(1);
+              Exit(False);
+            end;
             if J.Recs then
             begin
               SetLength(Elems, NE + 1);
@@ -654,7 +670,7 @@ begin
         {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
         if J.Recs then
         begin
-          Rec := NewRec(J, Start, Res);
+          if not NewRec(J, Start, Res, Rec) then begin FreeSubs; Exit(False); end;
           Rec.Elements := Elems;
         end;
         Exit(True);
@@ -671,7 +687,7 @@ begin
   else
     Exit(JErr(J, 'Unexpected token'));
   end;
-  if J.Recs then Rec := NewRec(J, Start, Res);
+  if J.Recs and not NewRec(J, Start, Res, Rec) then Exit(False);
   Result := True;
 end;
 
