@@ -1100,11 +1100,7 @@ begin
   if not UseStdin and (APaths.Count > 1) then
     for I := 0 to APaths.Count - 1 do
       if IsStdinPath(APaths[I]) then
-      begin
-        WriteLn(ErrOutput, 'Error: stdin is supported only as the sole input.');
-        ExitCode := 1;
-        Exit;
-      end;
+        raise TCLIUsageError.Create('stdin is supported only as the sole input.');
   Files := TStringList.Create;
   StdinSource := nil;
   try

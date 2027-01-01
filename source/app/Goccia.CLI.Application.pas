@@ -1568,7 +1568,7 @@ begin
   {$ELSE}
   if LogPath = AuditPath then
   {$ENDIF}
-    raise Exception.Create(
+    raise TCLIUsageError.Create(
       '--log and --audit-log must write to different files');
 end;
 

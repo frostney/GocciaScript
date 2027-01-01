@@ -442,7 +442,7 @@ begin
   begin
     Parent := ExtractFileDir(ExpandFileName(APath));
     if not ForceHostDirectories(Parent) then
-      raise EHostOutputRefused.CreateFmt('Cannot create output directory %s',
+      raise EHostOutputRefused.CreateFmt('Cannot create output directory "%s"',
         [Parent]);
   end;
 end;

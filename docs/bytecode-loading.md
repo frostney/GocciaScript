@@ -80,10 +80,11 @@ Not supported yet: `.gbc` test files in GocciaTestRunner and `.gbc` benchmark fi
 
 ## Output layout and collision checks
 
-The `--output` root directory must already exist. Directory inputs preserve their
-relative tree below that root: `src/nested/index.js` becomes
-`dist/nested/index.gbc` for `src/ --output=dist/`. The bundler creates missing
-subdirectories there and puts generated source maps beside their bytecode files.
+`--output` names a directory when one is there or the path ends with `/`, and
+otherwise a file. The bundler creates missing directories for a file that
+compiled. Directory inputs preserve their relative tree below the output root:
+`src/nested/index.js` becomes `dist/nested/index.gbc` for `src/ --output=dist/`.
+Generated source maps go beside their bytecode files.
 Each positional directory supplies its own relative root; explicit file inputs use
 their basenames. Without `--output`, companions go beside their sources. With
 `--multifile` on stdin, each section is written to the output directory under its

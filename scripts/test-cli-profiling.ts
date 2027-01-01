@@ -2,7 +2,7 @@
 /** Allocation profiling through the real loader and host-run benchmarks.
  * Also called by test-cli-apps.ts, so the CLI CI gate runs these regressions.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { BENCHRUNNER, BUNDLER, RUNNER } from "./test-cli/binaries";
 import { expectGrowsLinearly, GROWTH_FACTOR, GROWTH_ROUNDS } from "./test-cli/growth";
@@ -1389,6 +1389,22 @@ export function verifyDirectoryProfiles(): void {
       { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (flameRun.exitCode !== 0 || !readFileSync(flame, "utf8").includes("<module>"))
       throw new Error("Directory flame export must include executed stacks");
+    // Opcode and compile profiles record no call stacks, so there is no flame graph to write.
+    for (const mode of ["opcodes", "compile"]) {
+      const refusedPath = join(tmp, `${mode}-flame.txt`);
+      for (const binary of [RUNNER, BENCHRUNNER]) {
+        const refused = spawnSync([resolve(binary), dir, `--profile=${mode}`, "--profile-format=flamegraph",
+          `--profile-output=${refusedPath}`], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+        if (refused.exitCode !== 2 || refused.stdout.toString() !== "" || existsSync(refusedPath) ||
+            !refused.stderr.toString().startsWith("Error: --profile-format=flamegraph requires --profile=functions or --profile=all"))
+          throw new Error(`--profile=${mode} with a flame graph should exit 2 and write no file, got exit ${refused.exitCode}: ${refused.stdout}${refused.stderr}`);
+      }
+    }
+    const allFlame = spawnSync([resolve(RUNNER), dir, "--profile=all",
+      "--profile-format=flamegraph", `--profile-output=${flame}`],
+      { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    if (allFlame.exitCode !== 0 || !readFileSync(flame, "utf8").includes("<module>"))
+      throw new Error("--profile=all must export the executed stacks");
     const deterministicFlame = spawnSync([resolve(RUNNER), dir,
       "--profile-deterministic", "--profile-format=flamegraph", `--profile-output=${flame}`],
       { stdout: "pipe", stderr: "pipe", timeout: 120_000 });

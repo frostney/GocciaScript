@@ -769,15 +769,7 @@ begin
     config, in sandbox mode }
   if FSandboxActive then
     Exit;
-  { --profile-format implies --profile=functions, --profile-deterministic --profile=all }
-  if ProfilerOptions.Format.Present and not ProfilerOptions.Mode.Present then
-    ProfilerOptions.Mode.Apply('functions');
-  if FProfileDeterministic.Present and not ProfilerOptions.Mode.Present then
-    ProfilerOptions.Mode.Apply('all');
-  if ProfilerOptions.OutputPath.Present and not ProfilerOptions.Mode.Present then
-    raise TParseError.Create('--profile-output requires --profile=opcodes|functions|all|compile.');
-  if ProfilerOptions.Format.Matches(pfFlamegraph) and not ProfilerOptions.OutputPath.Present then
-    raise TParseError.Create('--profile-format=flamegraph requires --profile-output=<path>.');
+  ProfilerOptions.ResolveMode(FProfileDeterministic.Present);
 end;
 
 { one reporting thread accumulates every profiled file, as in GocciaRunner }
@@ -1071,9 +1063,9 @@ begin
   if Result = '' then
     Exit;
   if FProfileDeterministic.Present then
-    raise TParseError.Create('--host-environment cannot be combined with --profile-deterministic.');
+    raise TCLIUsageError.Create('--host-environment cannot be combined with --profile-deterministic.');
   if ADeterministic then
-    raise TParseError.Create('--host-environment cannot be combined with --deterministic.');
+    raise TCLIUsageError.Create('--host-environment cannot be combined with --deterministic.');
   if not HostFileExists(Result) then
   begin
     { an absolute path as the file's diagnostics show it (--hide-paths); a relative one as written }
@@ -1669,12 +1661,12 @@ begin
     --multifile input may be several }
   if FSourceMap.Present and (FSourceMap.ValueOr('') = '') and
      ((APaths.Count = 0) or ((APaths.Count = 1) and IsStdinPath(APaths[0]))) then
-    raise TParseError.Create('--source-map=<file> is required when reading source from stdin.');
+    raise TCLIUsageError.Create('--source-map=<file> is required when reading source from stdin.');
   if (FSourceMap.ValueOr('') <> '') and
      ((APaths.Count > 1) or ((APaths.Count = 1) and HostDirectoryExists(APaths[0]))) then
-    raise TParseError.Create('--source-map=<file> supports a single input file or stdin.');
+    raise TCLIUsageError.Create('--source-map=<file> supports a single input file or stdin.');
   if FSourceMap.Present and MultifileEnabled then
-    raise TParseError.Create('--source-map cannot be combined with --multifile (an input '
+    raise TCLIUsageError.Create('--source-map cannot be combined with --multifile (an input '
       + 'may expand to multiple sections).');
   { no path, or "-": the source from stdin (the base class applied the no-argument rule); with --multifile its
     sections, one after another }
@@ -1714,7 +1706,7 @@ begin
   { "-" with paths: stdin cannot be interleaved with files }
   for I := 0 to APaths.Count - 1 do
     if IsStdinPath(APaths[I]) then
-      raise TParseError.Create('stdin is supported only as the sole input.');
+      raise TCLIUsageError.Create('stdin is supported only as the sole input.');
   { a directory is its script files; every config governing the inputs is checked before any of them runs }
   Files := TStringList.Create;
   try

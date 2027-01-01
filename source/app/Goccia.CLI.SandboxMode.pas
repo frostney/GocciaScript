@@ -575,7 +575,7 @@ begin
   if AOptions.DiffFile.FromCommandLine then
   begin
     if AOptions.DiffFile.Value = '' then
-      raise TParseError.Create('--diff-file needs a file path');
+      raise TCLIUsageError.Create('--diff-file needs a file path');
     ARequest.DiffFile := HostAbsolutePath(AOptions.DiffFile.Value,
       AWorkingDirectory);
   end

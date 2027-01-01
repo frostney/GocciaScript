@@ -289,7 +289,7 @@ or call-frame improvements.
 
 ## Flame Graph Export
 
-`--profile-format=flamegraph --profile-output=flamegraph.txt` (with `--profile=functions` or `all`) writes collapsed stack traces. Opcode-only and compile profiling have no stacks: with `--profile=opcodes` or `--profile=compile` the file is written empty and the run still exits 0 ([#1279](https://github.com/frostney/GocciaScript/issues/1279)). The output is viewable in [speedscope](https://speedscope.app) (drag and drop) or renderable to SVG via [FlameGraph](https://github.com/brendangregg/FlameGraph):
+`--profile-format=flamegraph --profile-output=flamegraph.txt` (with `--profile=functions` or `all`) writes collapsed stack traces. Opcode-only and compile profiling record no stacks, so `--profile=opcodes` or `--profile=compile` with it is a usage error (exit 2). The output is viewable in [speedscope](https://speedscope.app) (drag and drop) or renderable to SVG via [FlameGraph](https://github.com/brendangregg/FlameGraph):
 
 ```bash
 ./build/GocciaRunner script.js --profile=functions --profile-format=flamegraph --profile-output=flamegraph.txt

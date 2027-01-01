@@ -183,6 +183,13 @@ type
 
     function Options: TOptionArray;
 
+    { Selects the mode that the other options imply when --profile is not
+      given: functions for --profile-format, all for --profile-deterministic
+      (ADeterministic). Raises TCLIUsageError for an output without a mode,
+      and for a flamegraph without a file or from a mode that records no call
+      stacks. }
+    procedure ResolveMode(const ADeterministic: Boolean);
+
     property Mode: TEnumOption<TGocciaProfileMode> read FMode;
     property OutputPath: TStringOption read FOutputPath;
     property Format: TEnumOption<TGocciaProfileFormat> read FFormat;
@@ -254,9 +261,9 @@ function ResolveCapabilities(const AOptions: TGocciaCapabilityOptions;
 
 { For binaries with their own argument parser: True when AArgument is an
   --allow-<cap> or --deny-<cap> flag, validated exactly as the shared parser
-  validates it (scope syntax and scope values raise TParseError). An
-  --allow-* for a capability outside AHonored raises TCLIUsageError; a
-  well-formed --deny-* is accepted. }
+  validates it (scope syntax and scope values raise TParseError, a missing
+  scope TCLIUsageError). An --allow-* for a capability outside AHonored raises
+  TCLIUsageError; a well-formed --deny-* is accepted. }
 function TryHandleCapabilityArgument(const AArgument, AProgramName: string;
   const AHonored: TGocciaHonoredCapabilities): Boolean;
 
@@ -634,8 +641,8 @@ begin
   if (not TryParseCapabilityName(Name, Capability)) or
      (Name <> CapabilityName(Capability)) then
     Exit(False);
-  { The shared parser's order: grammar (exit 1), then support (exit 2),
-    then scope values (exit 1). }
+  { The shared parser's order: grammar (exit 1, or 2 without a scope that is
+    needed), then support (exit 2), then scope values (exit 1). }
   Options := TGocciaCapabilityOptions.Create;
   try
     ParseArguments([AArgument], Options.Options).Free;
@@ -1101,6 +1108,28 @@ begin
   Result[2] := FFormat;
 end;
 
+procedure TGocciaProfilerOptions.ResolveMode(const ADeterministic: Boolean);
+begin
+  if not FMode.Present then
+  begin
+    if FFormat.Present then
+      FMode.Apply('functions')
+    else if ADeterministic then
+      FMode.Apply('all');
+  end;
+  if FOutputPath.Present and not FMode.Present then
+    raise TCLIUsageError.Create(
+      '--profile-output requires --profile=opcodes|functions|all|compile.');
+  if not FFormat.Matches(pfFlamegraph) then
+    Exit;
+  if not (FMode.Matches(pmFunctions) or FMode.Matches(pmAll)) then
+    raise TCLIUsageError.Create('--profile-format=flamegraph requires ' +
+      '--profile=functions or --profile=all: the other modes record no call ' +
+      'stacks.');
+  if not FOutputPath.Present then
+    raise TCLIUsageError.Create(
+      '--profile-format=flamegraph requires --profile-output=<path>.');
+end;
 
 { TGocciaSandboxOptions }
 
@@ -1149,7 +1178,7 @@ procedure TSandboxDiffOption.ApplyExplicit(const AValue: string;
   const AHasEquals: Boolean);
 begin
   if AHasEquals and (AValue = '') then
-    raise TParseError.Create(
+    raise TCLIUsageError.Create(
       '--diff= needs a format: use --diff=json, --diff=json-contents or ' +
       '--diff=unified, or --diff alone for json');
   Apply(AValue);

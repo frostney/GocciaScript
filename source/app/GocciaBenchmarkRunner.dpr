@@ -237,7 +237,6 @@ begin
       Exit(I);
 end;
 
-{ --profile-format implies --profile=functions, --profile-deterministic --profile=all }
 { the inputs each file's engine reads: the engine options' }
 procedure TGocciaBenchmarkRunnerApp.AddPerFileInputs(const AInputs: TStrings);
 begin
@@ -247,14 +246,7 @@ end;
 procedure TGocciaBenchmarkRunnerApp.Validate;
 begin
   inherited Validate;
-  if ProfilerOptions.Format.Present and not ProfilerOptions.Mode.Present then
-    ProfilerOptions.Mode.Apply('functions');
-  if FProfileDeterministic.Present and not ProfilerOptions.Mode.Present then
-    ProfilerOptions.Mode.Apply('all');
-  if ProfilerOptions.OutputPath.Present and not ProfilerOptions.Mode.Present then
-    raise TParseError.Create('--profile-output requires --profile=opcodes|functions|all|compile.');
-  if ProfilerOptions.Format.Matches(pfFlamegraph) and not ProfilerOptions.OutputPath.Present then
-    raise TParseError.Create('--profile-format=flamegraph requires --profile-output=<path>.');
+  ProfilerOptions.ResolveMode(FProfileDeterministic.Present);
 end;
 
 function TGocciaBenchmarkRunnerApp.UsageLine: string;
@@ -732,11 +724,7 @@ begin
   if not UseStdin then
     for I := 0 to APaths.Count - 1 do
       if IsStdinPath(APaths[I]) then
-      begin
-        WriteLn(ErrOutput, 'Error: stdin is supported only as the sole input.');
-        ExitCode := 1;
-        Exit;
-      end;
+        raise TCLIUsageError.Create('stdin is supported only as the sole input.');
   Files := TStringList.Create;
   StdinSource := nil;
   try
