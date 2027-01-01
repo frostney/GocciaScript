@@ -755,7 +755,7 @@ The guest reaches files only through the virtual filesystem, so `net` is the
 one capability sandbox mode grants. `--allow-net` and `--deny-net` apply as in
 host mode. `--allow-read`, `--allow-import`, and `--allow-ffi` are usage errors
 (exit 2); `--deny-read`, `--deny-import`, and `--deny-ffi` are accepted and
-change nothing. Sandbox mode does not apply the root config's import map, and
+change nothing. Sandbox mode does not apply the root config's `imports`, and
 warns once when it has [provider entries](provider-imports.md#authorization).
 A config that requests `read`, `import`, or `ffi` gets a warning instead:
 

@@ -14,6 +14,10 @@ program GcVerifyStaleTest;
     barrier  an old object's slot, stored through the write barrier right after the collection, while the nursery
              is empty
     copied   a young object's slot, which the next collection copies
+    dead     a temporary root with the address of an object that died in a collection which the system refused memory
+             (ADR 0439): the nursery keeps what lived there, and the address is in its used part, where a cell was
+    unlisted an old object's slot with such an address, before the collection that looks at every old cell because
+             the one before was refused memory
     script   a store a script makes right after the collection, with no collection after it. The second argument
              names the store (SCRIPT_STORES). The same store runs 5,000 times before, so where the target has the JIT
              the machine code of the baseline compiler makes it, and of the optimizing tier for the hot- stores;
@@ -196,6 +200,50 @@ begin
   raise Exception.Create('unknown script store ' + Which);
 end;
 
+const
+  LARGE_ARRAY = 5000;      { values of an array whose cell is in no page, so moving it asks for its memory }
+  LARGE_BYTES = 32768;     { fewer bytes than that array or a page takes }
+
+var
+  Refusing: Boolean;       { what asks for LARGE_BYTES or more gets no memory }
+  OldManager: TMemoryManager;
+
+function RefusingGetMem(ASize: PtrUInt): Pointer;
+begin
+  if Refusing and (ASize >= LARGE_BYTES) then raise EOutOfMemory.Create('refused by the test');
+  Result := OldManager.GetMem(ASize);
+end;
+
+{ a minor collection that gets no memory to move a large array, so that the array stays in the nursery. Returns an
+  object's value after it: of one that a root holds, or of one that nothing holds, whose cell is gone }
+function AfterRefusal(Live: Boolean): TValue;
+var Manager: TMemoryManager; Ended: Boolean;
+begin
+  CollectMinor;
+  Result := MkPtr(NewPlainObject(VNull, 0));
+  if Live then PushRoot(Result) else PushRoot(VUndefined);
+  PushRoot(MkPtr(NewValueArray(LARGE_ARRAY)));
+  GetMemoryManager(OldManager);
+  Manager := OldManager;
+  Manager.GetMem := @RefusingGetMem;
+  SetMemoryManager(Manager);
+  Ended := False;
+  Refusing := True;
+  try
+    CollectMinor;
+  except
+    on EOutOfMemory do Ended := True;
+  end;
+  Refusing := False;
+  SetMemoryManager(OldManager);
+  if not Ended or (PByte(PtrOf(RootAt(TempTop - 1))) < NurseryStart) or
+     (PByte(PtrOf(RootAt(TempTop - 1))) >= NurseryTop) then
+    raise Exception.Create('the large array did not stay in the nursery');
+  if Live then Result := RootAt(TempTop - 2)
+  else if PByte(PtrOf(Result)) >= NurseryTop then raise Exception.Create('the address is not in the used part');
+  PopRoots(2);
+end;
+
 procedure Plant(const Which: string; Stale: Boolean);
 var O, A, Z: PObj; V: TValue;
 begin
@@ -241,6 +289,13 @@ begin
     if (Z^.Hdr.Flags and cfOld) <> 0 then raise Exception.Create('the object holding the value is not young');
     SetSlot(Z, 0, V);
   end
+  else if Which = 'dead' then PushRoot(AfterRefusal(not Stale))
+  else if Which = 'unlisted' then
+  begin
+    V := AfterRefusal(not Stale);
+    O := PObj(PtrOf(RootAt(TempTop - 1)));
+    O^.Slots[0] := V;   { (no barrier: the cell is not remembered, as when the system had no memory to remember it) }
+  end
   else
     raise Exception.Create('unknown case ' + Which);
   { the collection that follows the stored or rooted value }
@@ -256,7 +311,7 @@ begin
   Cut := (ParamCount > 1) and (ParamStr(ParamCount) = 'cut');
   if (ParamCount < 1) or (ParamCount - Ord(Cut) <> 1 + Ord(ParamStr(1) = 'script')) then
   begin
-    WriteLn(ErrOutput, 'usage: gc-verify-stale-test slot|element|temp|barrier|copied|script <store>|control [cut]');
+    WriteLn(ErrOutput, 'usage: gc-verify-stale-test slot|element|temp|barrier|copied|dead|unlisted|script <store>|control [cut]');
     Halt(2);
   end;
   Which := ParamStr(1);
@@ -275,6 +330,8 @@ begin
       Plant('temp', False);
       Plant('barrier', False);
       Plant('copied', False);
+      Plant('dead', False);
+      Plant('unlisted', False);
       for I := Low(SCRIPT_STORES) to High(SCRIPT_STORES) do RunScript(Engine, SCRIPT_STORES[I].Name, False);
       CollectMinor;   { a major collection starts with an empty nursery }
       CollectMajor;

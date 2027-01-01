@@ -3285,11 +3285,11 @@ console.log("Code inside or beside a type...");
       { desc: "a ';' in an object literal joined to an asserted type by '^'", source: "let a: (x = n as Foo ^ { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 30 },
       { desc: "a ';' in an object literal searched for an asserted type", source: "let a: (x = n as Foo in { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
       { desc: "a ';' in an object literal after an asserted type and instanceof", source: "let a: (x = n as Foo instanceof { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 39 },
-      { desc: "a ';' in an object literal subtracted inside an asserted type's parentheses", source: "let a: (x = n as (Foo - { a: 1; b: n++ })) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
-      { desc: "a ';' in an object literal added inside an asserted tuple", source: "let a: (x = n as [Foo + { a: 1; b: n++ }]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
+      { desc: "an object literal subtracted inside an asserted type's parentheses", source: "let a: (x = n as (Foo - { a: 1; b: n++ })) => void = null;", message: 'Unexpected "-" after the type "Foo"', column: 23 },
+      { desc: "an object literal added inside an asserted tuple", source: "let a: (x = n as [Foo + { a: 1; b: n++ }]) => void = null;", message: 'Unexpected "+" after the type "Foo"', column: 23 },
       { desc: "a ';' in an object literal at the end of a chain of comparisons", source: "let a: (x = n < 1 > { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 27 },
-      { desc: "a ';' in braces after an asserted type's type arguments", source: "let a: (x = n as Foo<Bar> { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 33 },
-      { desc: "a ';' in braces after an asserted type's name", source: "let a: (x = n as Foo { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 28 },
+      { desc: "braces after an asserted type's type arguments", source: "let a: (x = n as Foo<Bar> { a: 1; b: n++ }) => void = null;", message: 'Unexpected "{" in expression', column: 27 },
+      { desc: "braces after an asserted type's name", source: "let a: (x = n as Foo { a: 1; b: n++ }) => void = null;", message: 'Unexpected "{" in expression', column: 22 },
       { desc: "a ';' in an object literal between two shifts", source: "let a: (x = n << { a: 1; b: n++ } >> 2) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 24 },
       { desc: "a ';' in an object literal compared in a class's property", source: "let a: (x = [{ class: n < 1 > { a: 1; b: n++ } }]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 37 },
       { desc: "a ';' in an object literal in a default inside an asserted function type", source: "let a: (x = n as (y = { a: 1; b: n++ }) => void) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 29 },
@@ -3637,9 +3637,8 @@ console.log("Code inside or after a skipped declaration...");
     }, 6250, { bound: 2.8, timeout: 180_000 });
 
     // A type nested 20,000 levels deep still parses in each place: past the
-    // reader's depth limit the run is left to the token-level check, as
-    // ADR 0344 has it for an annotation, so code after a type that deep is
-    // still erased (ADR 0356's consequences).
+    // reader's depth limit only its brackets and a ';' are checked (ADR 0412),
+    // so code after a type that deep is still erased (ADR 0356's consequences).
     const deep = 20_000;
     const nestedArray = "Array<".repeat(deep) + "number" + ">".repeat(deep);
     const nestedObject = "{ a: ".repeat(deep) + "number" + " }".repeat(deep);
@@ -3658,6 +3657,30 @@ console.log("Code inside or after a skipped declaration...");
       const res = runLoaderJson("", [path], { timeout: 60_000 });
       if (res.exitCode !== 0 || JSON.stringify(res.json.output) !== JSON.stringify(["ok"]))
         throw new Error(`${source.slice(0, 30)}... nested ${deep} levels deep should parse, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+
+    // A scan that settles what a conditional's ':' starts goes back before its
+    // cursor and reads a type there, which splits the '>' off a '>='. It puts
+    // the tokens back (ADR 0417), so each source is refused where the
+    // conditional lacks its first branch, not at a token that is gone. The '>='
+    // before a '>' becomes a '>' and a '=>', as many tokens as before.
+    for (const [desc, source] of [
+      ["a '>=' and a '>' that a return type's read joins to a '=>'", "(a=?():[()<>=>u<abstract new(a="],
+      ["a '>=' before a bracket that may be in a call's type arguments", "(p=?():<<>=[a<b>/"],
+    ]) {
+      const path = join(tmp, "taken.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], { message: "Expected expression", line: 1, column: 4 });
+    }
+    // So does a look at a parameter list that a scan has passed, which reads the
+    // list by its tokens' places.
+    for (const [desc, fileName, column, source] of [
+      ["a '<>=' in a default of a list looked at again", "taken.js", 4, "([[):(a=b<(a=<A<>=[[]]])=>"],
+      ["a '<>=' in a nest of such defaults", "taken.tsx", 5, "(a=():(a=b<(a=b<(a=<>={[((({[(({[(())]}))]})))]})))=>"],
+    ] as const) {
+      const path = join(tmp, fileName);
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], { message: "Expected expression", line: 1, column });
     }
   } finally {
     clean(tmp);
@@ -4217,6 +4240,34 @@ console.log("Malformed type annotations...");
 
   for (const { desc, source, messageIncludes, line, column, args } of malformed)
     assertSyntaxError(source, desc, [...(args ?? [])], { messageIncludes, line, column });
+
+  // A scan that meets a lexer error in a group hands it to the reading after
+  // it, which starts at the end of the last token (#3763). A number that a name
+  // or a digit follows was added as a token before it was refused, so its error
+  // was lost, and `1in x` ran as `1 in x`. The rows after those are the other
+  // errors of the lexer.
+  const NUMBER = "Identifier starts immediately after a numeric literal";
+  for (const [text, message, column] of [
+    ["1in x", NUMBER, 17], ["1as T", NUMBER, 17], ["1instanceof x", NUMBER, 17], ["3of", NUMBER, 17],
+    ["1nx", NUMBER, 18], ["0x1g", NUMBER, 19], ["0b12", NUMBER, 19], ["0o8", "Invalid octal number", 18],
+    ["1.5x", NUMBER, 19], [".5in x", NUMBER, 18], ["08.x", NUMBER, 19], ["1e3x", NUMBER, 19],
+    ["1_0$", NUMBER, 19], ["1\\u0061", NUMBER, 17],
+    ["07n", "Invalid BigInt literal", 18], ["1_", "Numeric separator must be between digits", 18],
+    ["1e", "Invalid scientific notation", 18],
+    ["/x/zz", "Invalid regular expression flag: z", 21], ["/x/gg", "Duplicate regular expression flag: g", 21],
+    ["`x${1in y}`", NUMBER, 21], ["\\u0031a", "Invalid identifier escape", 22],
+    ["a\\u{110000}", "Invalid unicode code point", 27], ['"x\\u{110000}"', "Invalid unicode code point", 28],
+  ] as const)
+    assertSyntaxError(`f=(a=[b as {[ [${text}] ]:1}])=>a`, `the error of ${text} in a group behind a scan`, [],
+      { messageIncludes: message, line: 1, column });
+  // The look at the token after `using of`, for the '=' of a declaration named
+  // `of`, gives a token that does not scan back whole: `1x` would run as `x`.
+  for (const [text, message, column] of [
+    ["1x", NUMBER, 15], ["1nx", NUMBER, 16], ["0x1g", NUMBER, 17],
+    ["1__0", "Numeric separator must be between digits", 16], ["1e 1", "Invalid scientific notation", 16],
+  ] as const)
+    assertSyntaxError(`for(using of ${text});`, `the error of ${text} after 'using of' in a for head`,
+      ["--compat-traditional-for-loop"], { messageIncludes: message, line: 1, column });
 
   // A line break is found in the characters between two tokens (ADR 0344), so
   // every line terminator, and a comment that holds one, ends a type under ASI
@@ -5078,6 +5129,8 @@ console.log("A type alias with no '=' or no type...");
     { desc: "type parameters closed three times by a >>>=", source: "type T<U>>>= U;\n", message: noListAssign, line: 1, column: 10 },
     { desc: "a ) that closes nothing in the type parameters", source: "type T<U)> = U;\n", message: 'Unexpected ")" in type syntax', line: 1, column: 9 },
     { desc: "a ] that closes nothing in the type parameters", source: "type T<U]> = U;\n", message: 'Unexpected "]" in type syntax', line: 1, column: 9 },
+    // A scan has stepped over the function's body, and so over its brackets.
+    { desc: "a ) that closes nothing in a template in a key", source: "type T = { [() => { return `${)}` }]: 1 };\n", message: 'Unexpected ")" in type syntax', line: 1, column: 31 },
   ];
   // Without ASI a line break ends nothing, so the alias's name may be on the
   // line after `type`, and a variable named `type` alone on its line names an
@@ -5217,9 +5270,9 @@ console.log("A type alias's type parameter list across line breaks...");
       {
         desc: "a '>' left out after a default's type arguments",
         source: `export type M<K = Map<string, number> = Record<string, K>;\nexport ${slip}`,
-        message: 'Unexpected ";" in type syntax',
+        message: 'Unexpected "=" after a type',
         line: 1,
-        column: 58,
+        column: 39,
       },
       {
         desc: "statements without ';' after a list that never closes",
@@ -5231,7 +5284,7 @@ console.log("A type alias's type parameter list across line breaks...");
       { desc: "a call in a default", source: "type T<A = f()> = A;\n", message: 'Unexpected "(" after the type "f"', line: 1, column: 13 },
       { desc: "a '}' that closes nothing", source: "{ type T<U }\n", message: 'Unexpected "}" in type syntax', line: 1, column: 12 },
       // `const` is a modifier only before a name on its line, in TypeScript too.
-      { desc: "a const modifier before a line break", source: "type T<const\nA> = A;\n", message: 'Unexpected "A" after the type "const"', line: 2, column: 1 },
+      { desc: "a const modifier before a line break", source: "type T<const\nA> = A;\n", message: 'Expected a type parameter\'s name here, found "const"', line: 1, column: 8 },
       { desc: "a comparison in parentheses in a default", source: "type F<X = (a > b)> = X;\n", message: 'Unexpected ">" in type syntax', line: 1, column: 15 },
       { desc: "a comparison in brackets in a default", source: "type F<X = [a<b]> = X;\n", message: 'Unexpected "]" in type syntax', line: 1, column: 16 },
       { desc: "a '<<' that opens no head", source: "type F<X extends Array<<T>>> = X;\n", message: '"<<" is not valid type syntax', line: 1, column: 23 },
@@ -9129,7 +9182,7 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "assignment operator after unparenthesized assertion in parameter default is rejected",
       source: 'let v: (x = a as number /= b) => number = () => 1;\n',
-      message: 'Unexpected "/=" after asserted type',
+      message: 'Unexpected "/=" in expression',
       line: 1,
       column: 25,
     },
@@ -9152,9 +9205,9 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized void return-typed arrow after '+' in parameter default is rejected",
       source: 'let v: (x = a + (): void => 1) => number = () => 1;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Expected expression',
       line: 1,
-      column: 26,
+      column: 18,
     },
     {
       desc: "top-level colon after asserted type without '?' in computed key is rejected",
@@ -9187,7 +9240,7 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "assignment operator after unparenthesized satisfies assertion in parameter default is rejected",
       source: 'let v: (x = a satisfies number = b) => number = () => 1;\n',
-      message: 'Unexpected "=" after asserted type',
+      message: 'Unexpected "=" in expression',
       line: 1,
       column: 32,
     },
@@ -9201,14 +9254,14 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized return-typed arrow after binary operator inside as assertion is rejected",
       source: 'const x = 1 as (y = a + (z: number): number => z) => number;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Unexpected ":" in expression',
       line: 1,
-      column: 45,
+      column: 27,
     },
     {
       desc: "assignment after unparenthesized assertion inside as assertion default is rejected",
       source: 'const x = 1 as (y = a as number /= b) => number;\n',
-      message: 'Unexpected "/=" after asserted type',
+      message: 'Unexpected "/=" in expression',
       line: 1,
       column: 33,
     },
@@ -9229,14 +9282,14 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized return-typed arrow after '<' inside satisfies assertion is rejected",
       source: 'const x = 1 satisfies (y = a < (z: number): number => z) => number;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Unexpected ":" in expression',
       line: 1,
-      column: 52,
+      column: 34,
     },
     {
       desc: "assignment after unparenthesized satisfies assertion inside satisfies default is rejected",
       source: 'const x = 1 satisfies (y = a satisfies number = b) => number;\n',
-      message: 'Unexpected "=" after asserted type',
+      message: 'Unexpected "=" in expression',
       line: 1,
       column: 47,
     },
@@ -9257,14 +9310,14 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized return-typed arrow after '+' inside generic arrow type parameter is rejected",
       source: 'const f = <T = (y = a + (z: number): number => z) => number>(x: T) => x;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Unexpected ":" in expression',
       line: 1,
-      column: 45,
+      column: 27,
     },
     {
       desc: "assignment after unparenthesized assertion inside generic arrow type parameter is rejected",
       source: 'const f = <T = (y = a as number /= b) => number>(x: T) => x;\n',
-      message: 'Unexpected "/=" after asserted type',
+      message: 'Unexpected "/=" in expression',
       line: 1,
       column: 33,
     },
@@ -9292,9 +9345,9 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     {
       desc: "unparenthesized arrow with function return type after '+' in parameter default is rejected",
       source: 'let v: (x = a + (): () => void => 1) => number = () => 1;\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Expected expression',
       line: 1,
-      column: 32,
+      column: 18,
     },
   ] as const;
 
@@ -9388,7 +9441,7 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     const keyofPath = join(tmp, "keyof-without-body.ts");
     writeFileSync(keyofPath, "let f: (x = function (): keyof {}) => void;\n");
     assertSyntaxError("", "a return type keyof {} with no function body after it", ["--compat-function", keyofPath], {
-      message: 'Expected "{" before function body',
+      message: 'Expected "{" before a function\'s body, found ")"',
       line: 1,
       column: 34,
     });
@@ -13315,15 +13368,16 @@ const work = (text) => {
       // The group before a conditional's `:` still open at the inner stop, with
       // whether it can be an arrow function's parameters. Only then does the `)`
       // before that `:` end them, so that the `/]/` in the arrow function's body
-      // is a regular expression and the outer head has a `;` of its own.
+      // is a regular expression and the outer head has a `;` of its own. The
+      // `: 1` after that body is what makes its `x` a return type (ADR 0417).
       const openGroups: [string, boolean, string][] = [
-        ["a name", true, "async y => c ? async (x, ( } ) : x => await /]/ ) ] )"],
-        ["a pattern", true, "async y => c ? async ([] = { ) ) : x => await /]/ ] } }"],
-        ["an array pattern still open", true, "async y => c ? async ([ 1, } ) : x => await /]/ ] ) ]"],
-        ["an object pattern still open", true, "async y => c ? async ({ a: [ ) ] ) : x => await /]/ } ] }"],
-        ["a group", false, "async y => c ? async ((x), ( } ) : x => await /]/ ) ] )"],
-        ["an array with a member", false, "async y => c ? async ([ 1 ].x, ( } ) : x => await /]/ ) ] )"],
-        ["an open array with a member", false, "async y => c ? async ([ 1, } .x ) : x => await /]/ ] ) ]"],
+        ["a name", true, "async y => c ? async (x, ( } ) : x => await /]/ : 1 ) ] )"],
+        ["a pattern", true, "async y => c ? async ([] = { ) ) : x => await /]/ : 1 ] } }"],
+        ["an array pattern still open", true, "async y => c ? async ([ 1, } ) : x => await /]/ : 1 ] ) ]"],
+        ["an object pattern still open", true, "async y => c ? async ({ a: [ ) ] ) : x => await /]/ : 1 } ] }"],
+        ["a group", false, "async y => c ? async ((x), ( } ) : x => await /]/ : 1 ) ] )"],
+        ["an array with a member", false, "async y => c ? async ([ 1 ].x, ( } ) : x => await /]/ : 1 ) ] )"],
+        ["an open array with a member", false, "async y => c ? async ([ 1, } .x ) : x => await /]/ : 1 ] ) ]"],
       ];
       for (const [desc, parameters, inner] of openGroups) {
         const source = `for (let a = () => { for (let b ! x [ ${inner} ; ; ) {}\n`;
@@ -19053,6 +19107,22 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       ["a second '/' after a list with no operand", "let v: { [a<void>/x/]: 1 };", "Expected expression", 21],
       ["a member after a second '/'", "let v: { [a<b>/x/.test(c)]: 1 };", "Expected expression", 18],
       ["a default after a class with type parameters", "let v: (p = class<T> {}, q = a.) => void;", 'Expected property name after "."', 32],
+      ["a character that starts no token in a group in an asserted key", "let v: { [a as { [(a#)]: 1 }]: 1 };", "Unexpected character: #", 21],
+      // A decorator's expression takes no '[' (TS1109): one starts a member's
+      // computed name.
+      ["an element access in a decorator", "let v: { [@a['b'] class {}]: 1 };", "Expected expression", 13],
+      ["an element access after 'new' in a decorator", "let v: { [@new a['b'] class {}]: 1 };", "Expected expression", 17],
+      ["an element access in an object literal in a decorator", "let v: { [@{ a: b['c'] } class {}]: 1 };", 'Unexpected "[" in expression', 18],
+      // `await` names no parameter in an async function (TS1005).
+      ["'await' as an async arrow function's parameter in an async function", "let v: { [async () => async await => a]: 1 };", 'Unexpected "await" in expression', 29],
+      // The error that stands first, as in TypeScript (TS1005).
+      ["two operands before a ';' in a key", "type V = { [a b; c]: 1 };", 'Unexpected "b" in expression', 15],
+      ["an assignment to a shift", "let v: (p = a <<b>>= a, q = 1) => void;", 'Unexpected ">>=" in expression', 18],
+      ["a member after a type argument list", "let v: (p = a<b, c>.d) => void;", 'Unexpected "." in expression', 20],
+      // A body in the expression is stepped over, but its brackets have to
+      // match (TS1128), in a declaration erased whole too.
+      ["a bracket in an arrow function's body closed by another kind", "type V = { [() => { )]: 1 };", 'Unexpected ")" in type syntax', 21],
+      ["a bracket in a class's body closed by another kind", "interface I { [class { ]]: 1 }", 'Unclosed "{" in type syntax', 13],
       ["'>>=' after two lists", "let v: { [a<b<c>>=c]: 1 };", 'Unexpected ">>=" in expression', 16],
       // The types inside an expression keep the grammar's rules, as
       // TypeScript's parser does: an escaped keyword (TS1260) and `in` as a
@@ -19074,6 +19144,19 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
         throw new Error(`${JSON.stringify(source)} should run, got exit ${ran.exitCode} ${JSON.stringify(ran.json.error ?? ran.json.output)}`);
     }
 
+    // In a Script `await` can be a name. `c ? async(x) : y => await / 2` then calls
+    // `async`: read as an async arrow function's operator, `await` would take a
+    // regular expression up to the '/' in the string or template after it, and
+    // an operand right after that, before a ':', is none of an expression.
+    writeFileSync(path, `const c = 1, y = 9, async = (x) => x, await = 4;
+console.log((c ? async(3) : y => await / 2) + "/ 2:", [(0 ? async(c) : y => await / 2)][0](1) + \`/ y:\`);
+const f = (p = c ? async(y) : y => await / 2 + "/ 2:") => p;
+console.log((c ? async(y) : (y) => [await / 2]) + "/ [)] 2:", c ? async(c) : y => await / 2 + "/ 2:", f());
+`);
+    const named = runLoaderJson("", [path]);
+    if (named.exitCode !== 0 || normalizeLineEndings(named.json.output) !== "3/ 2: 2/ y:\n9/ [)] 2: 1 9\n")
+      throw new Error(`a call of 'async' before a division of the name 'await' should run, got exit ${named.exitCode} ${JSON.stringify(named.json.error ?? named.json.output)}`);
+
     // A key that is broken deep inside a nest is refused at every depth. One
     // nested past the depth limit cannot be read, so a list that holds it is
     // refused too; under the limit the list was taken and the key ran.
@@ -19085,6 +19168,28 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       // time grew exponentially with the depth.
       ["asserted keys 100 levels deep that nothing closes", "let v: " + "{ [a as ".repeat(100) + "a;", 'Unclosed "[" in type syntax'],
       ["asserted keys 100 levels deep around a stray ')'", "let v: " + "{ [(a as ".repeat(100) + "a)" + ")]: 1 }".repeat(100) + ";", 'Unexpected ")" in type syntax'],
+      // A '/' after a '}' could start a regular expression, so each level looks
+      // for the bracket that closes its own (#3773).
+      ["120 levels of arrow functions, templates and asserted keys after a '}' and a '/' that nothing closes", "let v: { [" + "{} / a ? (x): { [`${a as { [".repeat(40) + "a;", 'Unclosed "[" in type syntax'],
+      // Past the type grammar's own depth limit the brackets and a ';' are still
+      // checked: code after either would be erased.
+      ["a ')' left out 9,000 levels deep in a type alias", `type T = { [${"(".repeat(9_000)}a${")".repeat(8_999)}]: 1 };`, 'Unexpected "]" in type syntax'],
+      ["a '(' that nothing closes 9,000 levels deep in a type alias", `type T = [(p = ${"(".repeat(9_000)}a${")".repeat(8_999)}`, "Unclosed \"(\" in type syntax"],
+      ["a ']' that closes none of 9,000 '('", `let v: { [${"(".repeat(9_000)}a]: 1 };`, 'Unexpected "]" in type syntax'],
+      // The nesting levels that a string's error left open counted toward the
+      // nesting limit, and past it crashed the parser.
+      ["64 levels of templates around a string that is not closed", "let v: { [" + "`${".repeat(64) + "'", "String literals cannot contain unescaped line terminators"],
+      ["80 levels of templates and asserted keys around a string that is not closed", "let v: { [" + "`${{} / a as { [".repeat(80) + "'", "String literals cannot contain unescaped line terminators"],
+      // Each level read the rest again, down to the error, for itself and for
+      // each level around it.
+      ["200 levels of templates in parameter defaults around a regular expression that is not closed", "(a = `${".repeat(200) + "/abc", "Unterminated regular expression literal"],
+      ["200 levels of templates in parameter defaults around a string that is not closed", "(a = `${".repeat(200) + "'abc", "String literals cannot contain unescaped line terminators"],
+      // The error a scan met in a template is the refusal only where the type
+      // around the template holds no error before it.
+      ["a second operand before a number that does not scan, in a template in a template", "let v: { [`${`${x y 1a}`}`]: 1 };", 'Unexpected "y" in expression'],
+      ["a second operand before a regular expression that is not closed, in a template", "let v: { [`${a b /[/}`]: 1 };", 'Unexpected "b" in expression'],
+      ["an 'as' before a string that is not closed, in a template literal type in a default", "(q = (1 as `${T as '}`)) => q;", 'Unexpected "as" after the type "T"'],
+      ["a ';' after a default 9,000 levels deep", `let v: (p = ${"(".repeat(9_000)}a${")".repeat(9_000)}; f(1)) => void;`, 'Expected "," after a default, found ";"'],
       ["a key past the depth limit in a call's list", `f<{ [${parentheses(12_000)} +]: 1 }>(1);`, "Nesting exceeds the supported limit of 1024 levels"],
     ] as const) {
       writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
@@ -19122,6 +19227,7 @@ const work = (text) => {
     });
     const names = "const f: any = 1, a: any = 1, c: any = 1;\n";
     const inKey = { before: `${names}let v: { [`, after: "]: 1 };\n" };
+    const inDefault = { before: `${names}const g = (p = `, after: ") => p;\n" };
     for (const [label, size, refused, shape] of [
       ["keys in a call's type arguments", 200, false, { before: names, open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: ";\n" }],
       ["keys in a destructured parameter", 200, false, { before: `${names}const g = ({ [`, open: "f<{ [", inner: "1", close: "]: 1 }>(1)", after: "]: y }) => 1;\n" }],
@@ -19138,8 +19244,302 @@ const work = (text) => {
       ["type arguments around a private name in a key", 100, true, { before: `${names}let v: { [a<`, open: "T<", inner: "typeof b.#c", close: "> ", after: "> c]: 1 };\n" }],
       ["keys in the lists of templates that nothing closes", 30, true, { ...inKey, open: "`${f<{ [", inner: "a", close: "" }],
       ["defaults in a call's type arguments that end in an error", 100, true, { before: names, open: "f<(p: ", inner: "{ [a.]: 1 }", close: ") => 1>(1)", after: ";\n" }],
+      // #3773: a nest that a bracket, a string or nothing ends is given up at
+      // the innermost level for all of them, and what a look ahead read of a
+      // group stays, and an 'implements' list is read once. One read of the
+      // larger size takes 0.4 to 1.2 times as long as eight of the smaller on
+      // x86_64 Linux; before #3773 the rows took 3.6 to 8.9 times as long, but
+      // for these: the three with templates in conditional arrow functions and
+      // the two with '<<' did not finish, and the unbroken 'implements' lists
+      // were refused.
+      ["templates and asserted keys in conditional arrow functions", 8, false, { ...inKey, open: "a ? (x): { [`${a as { [", inner: "a", close: "]: 1 }}`]: 1 } => 1 : 2" }],
+      ["templates and asserted keys in conditional arrow functions, around a stray ')'", 8, true, { ...inKey, open: "a ? (x): { [`${a as A<B<{ [", inner: "a)", close: "]: 1 }>>}`]: 1 } => 1 : 2" }],
+      ["asserted keys that nothing closes", 60, true, { ...inKey, open: "a as { [", inner: "a", close: "" }],
+      ["asserted keys around a stray ')'", 60, true, { ...inKey, open: "a as { [", inner: "a)", close: "]: 1 }" }],
+      ["asserted keys around a string that is not closed", 60, true, { ...inKey, open: "a as { [", inner: "a'", close: "]: 1 }" }],
+      ["templates and asserted keys in conditional arrow functions after divisions by a group, that nothing closes", 8, true, { ...inKey, open: "(c) / a ? (x): { [`${a as { [", inner: "a", close: "" }],
+      ["asserted keys after divisions that nothing closes", 60, true, { ...inKey, open: "a / b as { [", inner: "a", close: "" }],
+      ["asserted keys in type arguments that nothing closes", 60, true, { before: `${names}let v: `, open: "{ [a as b<", inner: "a", close: "", after: ";\n" }],
+      ["keys in the bounds of generic arrow functions around a stray ')'", 60, true, { ...inKey, open: "(<T extends { [", inner: "a)", close: "]: 1 }>(x: T) => 1)" }],
+      ["keys in destructured parameters around a stray ')'", 60, true, { ...inKey, open: "({ [", inner: "a)", close: "]: x }) => 1" }],
+      ["keys in the superclass's type arguments of classes around a stray ')'", 60, true, { ...inKey, open: "class extends f<{ [", inner: "a)", close: "]: 1 }> {}" }],
+      ["keys in an optional call's type arguments that nothing closes", 60, true, { ...inKey, open: "f?.<{ [", inner: "a", close: "" }],
+      ["classes with type arguments in their superclass in templates", 30, false, { ...inKey, open: "`${class extends f<{ [", inner: "1", close: "]: 1 }> {}}`" }],
+      // 480 levels go past the nesting limit of a scan, where each level was
+      // read down to the limit again: this row took over 400 times as long.
+      ["classes with type arguments in their superclass in templates, past the nesting limit", 60, false, { ...inKey, open: "`${class extends f<{ [", inner: "1", close: "]: 1 }> {}}`" }],
+      ["asserted keys and keys in 'implements' lists", 30, false, { ...inKey, open: "class implements D<{ [a as { [", inner: "1", close: "]: 1 }]: 1 }> {}" }],
+      ["asserted keys and keys in 'implements' lists that end in an error", 5, true, { ...inKey, open: "class implements D<{ [a as { [", inner: "a +", close: "]: 1 }]: 1 }> {}" }],
+      ["keys in lists that open with '<<' that end in an error", 60, true, { ...inKey, open: "f<<T extends { [", inner: "a +", close: "]: 1 }>(x: T) => T>(1)" }],
+      ["asserted keys after divisions of an object in lists that open with '<<', that nothing closes", 30, true, { ...inKey, open: "f<<T extends { [{} / a as { [", inner: "a", close: "" }],
+      // #3823: what a conditional's ':' after a ')' starts is settled at a '/'
+      // that depends on it, once for each ':' (0.8 to 1.1 each).
+      ["divisions in the return types of arrow functions in each other's bodies", 30, false, { ...inDefault, open: "a ? (b): { [a<c> / 2]: 1 } => ", inner: "1", close: " : 2" }],
+      ["divisions in templates in the return types of arrow functions in each other's bodies", 30, false, { ...inDefault, open: "a ? (b): { [`${a<c> / 2}`]: 1 } => ", inner: "1", close: " : 2" }],
+      ["divisions in the return types of arrow functions in each other's return types", 30, false, { ...inDefault, open: "a ? (b): { [f(a<c> / 2, ", inner: "1", close: ")]: 1 } => 1 : 2" }],
+      ["divisions in the return types of arrow functions after others in the other branch", 30, false, { ...inDefault, open: "a ? (b) : (x) => a ? (b): { [a<c> / 2]: 1 } => ", inner: "1", close: " : 2" }],
+      ["divisions after await in the return types of async arrow functions in each other's bodies", 30, false, { before: `${names}const h = async () => { const g = (p = `, open: "a ? async (b): { [await / 2]: 1 } => ", inner: "1", close: " : 2", after: ") => p; };\n" }],
+      // A lexer error in a nest of templates is met once: every scan that comes
+      // to one of the templates takes it from there. One read of the larger
+      // size takes 0.9 to 1.3 times as long as eight of the smaller on x86_64
+      // Linux; before, the rows took 6 to 70 times as long.
+      ["templates in parameter defaults around a regular expression that is not closed", 25, true, { before: names, open: "(a = `${", inner: "/abc", close: "" }],
+      ["templates in parameter defaults around a string that is not closed", 25, true, { before: names, open: "(a = `${", inner: "'abc", close: "" }],
+      ["templates in the defaults of destructured parameters around a string that is not closed", 25, true, { before: names, open: "([a = `${", inner: "'abc", close: "" }],
+      ["templates in parameter defaults in a conditional's other branch around a string that is not closed", 25, true, { before: names, open: "c ? (a) : (a = `${", inner: "'abc", close: "" }],
+      ["templates in parameter defaults in a conditional's other branch around a regular expression that is not closed", 25, true, { before: names, open: "c ? (a) : (a = `${", inner: "/abc", close: "" }],
+      ["templates in async arrow functions in a parameter default around a division of an 'await'", 25, true, { before: `${names}const g = (q = `, open: "`${async y => ", inner: "await / 2", close: "}`", after: ") => q;\n" }],
     ] as [string, number, boolean, NestedText][])
       expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });
+    // Each ':' of this chain is asked about for every number of conditionals
+    // that the ones before it leave open. One answer covers all the numbers it
+    // holds for, so the time grows with the square of the length (measured 4,
+    // at most 8), as it does without the division, not with its cube (48).
+    expectGrowsLinearly("a chain of arrow functions in the other branch before a division in a return type", tmp,
+      growth({ ...inDefault, open: "a ? (b) : x => ", inner: "a ? (b): { [a<c> / 2]: 1 } => 1 : 2", close: "" }, false), 50,
+      { bound: 16, timeout: 180_000 });
+    // How the arrow functions around such a ':' read is settled with it, also
+    // where many of them follow each other. One name read by a guess that could
+    // not come out otherwise is not asked about. `await` is a name in script
+    // code alone, which Function reads. The rows give 1.0 to 1.9 on x86_64
+    // Linux; while a `?` did not keep which of them had ended, the last gave 5.
+    const scriptGrowth = (shape: NestedText) => ({
+      source: `const shape = ${JSON.stringify(shape)};
+const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
+const work = (text) => Function(text);`,
+      unit: "levels",
+      run: "read",
+      runs: "reads",
+      args: ["--unsafe-function-constructor"],
+    });
+    for (const [label, shape] of [
+      ["divisions after await behind many ':' in a row", { ...inDefault, open: "a ? async (b) : x => await / 2 + ", inner: "1", close: "" }],
+      ["divisions after await behind many ':' in a row in an async function", { before: `${names}const h = async () => { const g = (p = `, open: "a ? async (b) : x => await / 2 + ", inner: "1", close: "", after: ") => p; };\n" }],
+      ["divisions after a name 'await' in the branches after arrow functions in brackets", { ...inDefault, open: "a ? (b): {} => [", inner: "1", close: "] : [await / 2]" }],
+      ["a division after await in the conditionals after async arrow functions", { ...inDefault, open: "a ? a ? (b): {} => async (p) => 1 : a ? await / 2 : 1 : ", inner: "1", close: "" }],
+    ] as [string, NestedText][])
+      expectGrowsLinearly(`nested ${label}`, tmp, scriptGrowth(shape), 30, { bound: 3, timeout: 180_000 });
+    // Each ':' of this chain is asked about for the numbers of conditionals that
+    // the ones before it leave open, as in the chain above (measured 1.1 to 1.7).
+    expectGrowsLinearly("divisions after await in return types in a chain of other branches after calls of 'async'", tmp,
+      scriptGrowth({ ...inDefault, open: "a ? async (b) : x => a ? async (b): { [await / 2]: 1 } => 1 : ", inner: "1", close: "" }), 30,
+      { bound: 4, timeout: 180_000 });
+    // A ':' of this nest reads otherwise for every way the branches after it
+    // can read, and each reading goes to the end of the nest. The limit on them
+    // (OTHER_READINGS_BASE in Goccia.Parser.pas) leaves the square of the depth
+    // (measured 7 to 9), not its cube (31 without it).
+    expectGrowsLinearly("a nest of 'async' calls or arrow functions before divisions after await", tmp,
+      scriptGrowth({ ...inDefault, open: "a ? b ? async (x) : y => ", inner: "1", close: " : await / 2" }), 30,
+      { bound: 16, timeout: 180_000 });
+    // Each '<' before a bracket is tried once as the start of the type
+    // arguments that the bracket would be in. A try copies no token unless it
+    // changed one, and a list that failed is not read again.
+    for (const [label, fileName, open] of [
+      ["comparisons", "t.js", "<x"], ["comparisons", "t.ts", "<x"], ["comparisons with '>='", "t.ts", "<x>=x"],
+      ["comparisons with divisions in brackets", "t.js", "<[x / 2]"], ["comparisons with divisions in brackets", "t.ts", "<[x / 2]"],
+    ] as const)
+      expectGrowsLinearly(`${label} before a regular expression in a conditional's other branch (${fileName})`, tmp, {
+        ...parseWork({ before: "const f = (p = async () => 0 ? (b) : x", open, inner: "", close: "", after: " < [await /x/]) => p;\n" },
+          { fileName }),
+        unit: "comparisons",
+      }, 250, { bound: 1.8, timeout: 180_000 });
+    // A list in a nest is read once, not by the scan of each group around it,
+    // and a parameter list that is looked at again is not copied for that.
+    const longList = "a,".repeat(40);
+    for (const [label, refused, shape] of [
+      ["comparisons in a nest of function types in a conditional's other branch", false,
+        { ...inDefault, open: "{ k: (a = b < ", inner: "1", close: ") => u }", before: `${inDefault.before}a ? (b) : ` }],
+      ["long defaults in a nest of parameter lists that are looked at again", true,
+        { before: "", open: `(a=():(b=[${longList}`, inner: "1", close: "])=>)=>", after: "" }],
+    ] as const)
+      expectGrowsLinearly(label, tmp, growth(shape, refused), 25, { bound: 1.8, timeout: 180_000 });
+    // Read as the body of an async arrow function, the '/' starts a regular
+    // expression that does not end. Each template meets that once.
+    expectGrowsLinearly("templates around a division after await in the body of an arrow function after a call of 'async'", tmp,
+      parseWork({ ...inDefault, open: "`${", inner: "await / 2", close: "}`", before: `${inDefault.before}a ? async(b) : c => ` },
+        { fileName: "t.ts", module: false }), 50, { bound: 1.8, timeout: 180_000 });
+    // What the scans keep behind a ':' that they guess about serves every scan
+    // that goes back over it (#3956): what the brackets around a place say, the
+    // lists that read, those that fail, and the error that ends a template.
+    // Without it these grew too fast in one of the two file types or in both: most
+    // with the square of the depth, the defaults that hold `=> T`, the lists in
+    // arrow functions and the templates in defaults with its cube, and the two
+    // comparisons with a default and the defaults in a type doubled at each level.
+    // In the last one each guess was settled from the innermost template, so that
+    // the scans were as deep as the square of the nest and met the nesting limit
+    // again and again.
+    // Where the bound is 16, a '/' keeps each level's tokens from staying, in some
+    // of them on the tree before the guesses too: those grow with the square
+    // (measured 6 to 8).
+    // Past the nesting limit a nest is refused, and the scans before that have
+    // read all of it.
+    const behindGuesses = (fileName: string, shape: NestedText) => ({
+      ...growth(shape, false),
+      source: `import { parse } from "goccia:ast";
+const shape = ${JSON.stringify(shape)};
+const options = ${JSON.stringify({ typescript: fileName.endsWith(".ts"), fileName, expressions: true })};
+const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
+const work = (text) => {
+  try { parse(text, options); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+};`,
+    });
+    const inAsync = { before: "const h = async () => { r = ", after: "; };\n" };
+    const alone = { before: "r = ", after: ";\n" };
+    for (const fileName of ["t.js", "t.ts"])
+      for (const [label, size, bound, shape] of [
+        ["mapped keys in a conditional's other branch, past the nesting limit", 1500, 1.8, { ...alone, open: "c ? (a) : ([{ [k in b]: ", inner: "1", close: " }])" }],
+        ["comparisons before a conditional's other branch", 40, 1.8, { ...alone, open: "a < b ? (c) : ([", inner: "1", close: "])" }],
+        ["comparisons before a division in a conditional's other branch", 40, 1.8, { ...inAsync, open: "c ? async (a) : x => [f<a / 2, ", inner: "1", close: "]" }],
+        ["type arguments in a conditional's other branch", 25, 1.8, { ...alone, open: "([c ? (a) : [f<b>(1), ", inner: "1", close: "]])" }],
+        ["defaults in a call's type arguments in a conditional's other branch", 25, 1.8, { ...alone, open: "f<(p = c ? (a) : ", inner: "1", close: ") => T>(1)" }],
+        ["defaults in the type arguments of 'new' in a conditional's other branch", 25, 1.8, { ...alone, open: "new C<(p = c ? (a) : ", inner: "1", close: ") => T>()" }],
+        ["templates in a conditional's other branch, past the nesting limit", 140, 1.8, { ...alone, open: "c ? async (a) : x => `${", inner: "1", close: "}`" }],
+        // The look at each ':' reads the template in the body, and the scan
+        // that asked and the looks around it step over it (3.7 to 4.9 where
+        // each read it again).
+        ["templates in the bodies of arrow functions with an object type as return type", 25, 1.8, { ...alone, open: "c ? (x): { a: 1 } => `${", inner: "1", close: "}` : 0" }],
+        ["templates in the bodies of arrow functions without parameters", 25, 1.8, { ...alone, open: "c ? (): T => `${", inner: "1", close: "}` : 0" }],
+        ["templates in the bodies of async arrow functions", 25, 1.8, { ...alone, open: "c ? async (x): { a: 1 } => `${", inner: "1", close: "}` : 0" }],
+        ["templates in templates in the bodies of arrow functions", 25, 1.8, { ...alone, open: "c ? (x): { a: 1 } => `${`d${2}${", inner: "1", close: "}`}` : 0" }],
+        ["tagged templates in the bodies of arrow functions", 25, 1.8, { ...alone, open: "c ? (x): { a: 1 } => t`${", inner: "1", close: "}` : 0" }],
+        ["templates in the bodies of arrow functions, past the nesting limit", 60, 1.8, { ...alone, open: "c ? (x): { a: 1 } => `${", inner: "1", close: "}` : 0" }],
+        // Each look settles the arrow function around a bracket before it goes
+        // into it, and reads no key again (1.0 by instructions; 5.7 and 3.8
+        // where the looks went to the innermost bracket first).
+        ["keys in the return types of arrow functions in the bodies of others", 20, 2.5, { ...alone, open: "c ? (a): T => c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1 : 1" }],
+        // Past the nesting limit no look goes into a key, so the looks around it
+        // meet a type deeper than the type grammar reads at once. The keys in it
+        // are read one by one then, and one that is too deep on its own is kept
+        // as that (25 and 2.4 where each look read down to the grammar's limit).
+        ["keys in the return types of arrow functions in the bodies of others, past the nesting limit", 400, 2.5, { ...alone, open: "c ? (a): T => c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1 : 1" }],
+        ["keys in return types around a type too deep to be read", 400, 1.5, { ...alone, open: "c ? (a): T => c ? (a): { [", inner: `(a as ${"{ a: ".repeat(9000)}1${" }".repeat(9000)})`, close: "]: 1 } => 1 : 1 : 1" }],
+        ["keys in return types in parentheses after '=>'", 20, 2.5, { ...alone, open: "c ? (a) : x => (c ? (a): { [", inner: "1", close: "]: 1 } => 1 : 1)" }],
+        // A look keeps the tokens of the type it read before the cursor, and
+        // those of a template without a '/' (6.5 and 7.0 where it gave them
+        // back).
+        ["keys in return types after a comparison, in a conditional's other branch", 20, 2.5, { before: "r = c ? (a) : ", after: ";\n", open: "[f<b>(1), c ? (a): T => c ? (a): { [", inner: "a / 2", close: "]: 1 } => 1 : 1 : 1]" }],
+        ["async arrow functions in the keys of comparisons around a template", 25, 2.5, { ...alone, open: "f<{ [c ? async (a) : x => ", inner: "`${1}`", close: "]: 1 }>(1)" }],
+        ["comparisons with a default around a division", 25, 16, { ...alone, open: "f<(p = c ? (a) : ", inner: "f<T> / 2", close: ")>(1)" }],
+        ["comparisons of 'new' with a default around a division", 25, 16, { ...alone, open: "c ? (a) : (new C<(p = ", inner: "f<T> / 2", close: ")>)" }],
+        ["defaults with an async arrow function in a type", 25, 1.8, { before: "type X = { [", after: "]: 1 };\n", open: "f<(p = c ? async (a) : x => ", inner: "a / 2", close: ") => T>(1)" }],
+        ["lists in the bodies of async arrow functions", 25, 16, { ...alone, open: "c ? async (a) : x => f<{ [", inner: "1", close: "]: 1 }> / 2" }],
+        // At each '<' the scan asks whether a substitution ended since then. The
+        // lists in the keys, which it steps over, make the walk over the tokens
+        // between show (3.1 to 3.3; 17 to 21 with that walk).
+        ["lists in the bodies of async arrow functions in templates, with a long list in each key", 12, 7, { ...alone, open: `c ? (a) : ({ [\`\${c ? async (a) : x => f<{ [[${"1,".repeat(300)}1], `, inner: "1", close: "]: 1 }> /x/}`]: 1 })" }],
+        ["templates in defaults in a conditional's other branch, before a division", 25, 16, { before: "const h = async () => ", after: ";\n", open: "c ? (a) : (f<(p = `${", inner: "await / 2", close: "}`) => T>())" }],
+        ["async arrow functions in templates, past the nesting limit", 80, 16, { ...alone, open: "`${c ? async (a) : x => ", inner: "await / 2", close: "}`" }],
+      ] as [string, number, number, NestedText][])
+        expectGrowsLinearly(`nested ${label} (${fileName})`, tmp, behindGuesses(fileName, shape), size, { bound, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Type arguments in a return type, after a list that failed -----------------
+
+console.log("Type arguments in a return type, whatever list was read before them...");
+{
+  // In a type a list after a name is one in a JavaScript file too, so the '/'
+  // after it divides. The scan of the default takes the '<' for a comparison
+  // until the '=>' shows that the key is in a return type. That a list after
+  // `new` compared, in the line before, says nothing about it (#3956).
+  const program = "const c = true;\nconst r = (z = c ? (a): { [f<T> / 2]: 1 } => 2 : 3) => z;\nconsole.log(r()(1));\n";
+  const tmp = mkdtemp("goccia-return-type-lists-");
+  try {
+    for (const name of ["case.js", "case.jsx", "case.mjs", "case.ts"])
+      for (const before of ["", "const q = () => new C < T > /2/g;\n"]) {
+        const file = join(tmp, name);
+        writeFileSync(file, before + program);
+        const { exitCode, json } = runLoaderJson("", [file]);
+        if (exitCode !== 0 || normalizeLineEndings(json.output) !== "2\n")
+          throw new Error(`A list in a return type, ${name}${before && ", after one that compares"}: expected 2, got ${JSON.stringify(json.output)}, ${JSON.stringify(json.error)}`);
+      }
+
+    // The look that reads the key as a type's reads `f < 1 >` as a list there,
+    // and the body of the inner arrow function to the ']'. In the key of an
+    // object that runs, the '/' starts a regular expression, and the body ends
+    // at the ':'.
+    for (const name of ["case.js", "case.ts"]) {
+      const file = join(tmp, name);
+      writeFileSync(file, 'const c = false, a = 1, f = 5;\nconst r = c ? (a) : ({ [[c ? (): T => (f < 1 > /]/) : 2]]: "body" });\nconsole.log(r[2]);\n');
+      const { exitCode, json } = runLoaderJson("", [file]);
+      if (exitCode !== 0 || normalizeLineEndings(json.output) !== "body\n")
+        throw new Error(`An arrow function's body in a key that a look read as a type's, ${name}: expected body, got ${JSON.stringify(json.output)}, ${JSON.stringify(json.error)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- await and yield behind a guessed return type ------------------------------
+
+console.log("A '/' after await where a conditional's ':' could start a return type...");
+{
+  // Inside a conditional the ':' after `(x)` starts a return type or the other
+  // branch. Whether `await` is the operator behind it can depend on several
+  // such ':' at once, and what one scan found out holds only where another
+  // reads `await` as it did (#3956). Each value depends on where the arrow
+  // functions end.
+  const header = 'const await = 8;\nconst a = 4, b = 2, c = 1, d = 0, x = "x", z = 3, f = (v) => v;\nconst async = (v) => "called " + v;\n';
+  const rows: ReadonlyArray<readonly [label: string, expression: string, print: string, expected: string, names?: readonly string[]]> = [
+    ["a regular expression in an async function's other branch", "async function () { return c ? c ? (): {} => c ? (): T => 1 : 2 : (await /[)]/) : c; }", "r().then((v) => console.log(v()()))", "1"],
+    // TypeScript takes `async(x)` for a call here, as `/ 2) : z /` would be a
+    // regular expression in an async arrow function's body.
+    ["a call of 'async' before a division", "c ? c ? async(x) : y => d ? (e): T => 1 : (await / 2) : z / 3", "console.log(r)", "called x"],
+    ["a division in the branch after a call of 'async'", "c ? d ? async(x) : y => d ? (e): T => 1 : (await / 2) : z / 3", "console.log(r())", "4"],
+    ["divisions in a return type and after it", "c ? d ? async(x) : y => d ? (e): { [await / 2]: 1 } => 1 : await / 2 : z / 3", "console.log(r())", "4"],
+    ["divisions in two other branches", "c ? d ? async(x) : y => c ? (): {} => a / 2 : (await / b) : x => [await / a]", "console.log(r()())", "2"],
+    ["a division in brackets in a return type", "d ? async(x) : y => d ? async(x) : y => d ? (x): { [[await / a]]: 1 } => a / 2 : d ? async(x) : y => b", "console.log(r()()())", "2"],
+    ["divisions in the body of a return-typed arrow function and after it", "d ? async(x) : y => c ? (x): { [(await / b)]: 1 } => c ? (x): T => f(await / 2) : await / a : (f(await / 2))", "console.log(r()()())", "4"],
+    ["a division in brackets behind '()'", "d ? (x) : y => d ? async(x) : y => c ? (): { [[await / a]]: 1 } => a : y", "console.log(r()()())", "4"],
+    ["divisions in a template and in brackets", "((x) => c ? d ? async(x) : y => c ? (): {} => [await / a] : `${await / 2}` : c ? (await / b) : (await / b))", "console.log(r()()()[0])", "2"],
+    ["a comparison with a key", "c ? (): {} => async () => f<{ [(await /]/)]: 1 } : f", "r()().then((v) => console.log(v))", "true"],
+    // The ':' after a call's arguments or an operand starts no return type.
+    ["a call before the ':'", "(p = c ? f(x) : y => c ? async(b) : x => a ? (b) : x => a : (await /]/) : (/]/)) => p", "console.log(r())", "x"],
+    ["a call of a group before the ':'", "(p = c ? (f)(x) : y => c ? async(b) : x => a ? (b) : x => a : (await /]/) : (/]/)) => p", "console.log(r())", "x"],
+    // A ':' that ends no arrow function's body after all goes on with it.
+    ["a nest of async arrow functions that more than one ':' ends", "(p = a ? (b) : async(x) => a ? async(b) : x => a ? async(b) : x => a ? async(b) : x => a ? (b) : async(x) => a ? async(b) : x => a ? async(b) : x => a ? async(b) : x => 1 : (await /]/) : (await /]/) : (await /]/)) => p", "console.log(r())", "2"],
+    // The body of the async arrow function ended at the first ':', and the
+    // conditional after it does not open it again.
+    ["a conditional after an async arrow function's body", "(p = d ? (): {} => async (q) => 1 : c ? await / 2 : 2) => p", "console.log(r())", "4"],
+    // TypeScript reads comparisons here too.
+    ["a key in a call's type arguments", "c ? (): {} => async () => f<{ [(await /]/)]: 1 }>(b) : f", "r()().then((v) => console.log(v))", "false"],
+    // Read as a type, the '/' divides, and the '}' after it ends no
+    // substitution: the read fails, and the program does not. In a TypeScript
+    // file `a < b > /` divides in code that runs too.
+    ["a '}' in a regular expression in brackets in a template in a key", "async () => d ? (a) : ({ [`${(await /}/)}`]: 1 })", "r().then((v) => console.log(Object.keys(v)[0]))", "/}/"],
+    ["a backtick in a regular expression in a template in a key", "async () => d ? (a) : ({ [`${(await /[`]/)}`]: 1 })", "r().then((v) => console.log(Object.keys(v)[0]))", "/[`]/"],
+    ["a '}' in a regular expression after yield in a template in a key", "function* () { return d ? (a) : ({ [`${[yield /}/]}`]: 1 }); }", "console.log(String(r().next().value))", "/}/"],
+    ["a '}' in a regular expression in a template in a second other branch", "async () => d ? (a) : ({ [d ? (a) : `${(await /}/)}`]: 1 })", "r().then((v) => console.log(Object.keys(v)[0]))", "/}/"],
+    ["a '}' in a regular expression after comparisons in a template in a default", "(d ? (a) : (p = `${(a < b > /}/)}`) => p)()", "console.log(r)", "false", ["case.js"]],
+    ["a '}' in a regular expression after comparisons in a template in a key", "d ? (a) : { [`${(a < b > /}/)}`]: 1 }", "console.log(Object.keys(r)[0])", "false", ["case.js"]],
+    // A look that finds no arrow function stops where the '/' would divide, and
+    // the scan after it reads that '/' anew.
+    ["a regular expression after await in the second branch after a return type", "c ? async (x): { a: 1 } => d ? (a) : c ? await /[)]/ : 1 : 0", "r().then((v) => console.log(String(v)))", "/[)]/"],
+    ["a regular expression after await in the other branch after a return type in a key", "({ [c ? async (a): T => a < b ? (c) : await /[)]/ : 1]: 1 })", "console.log(Object.keys(r)[0])", "async (a): T => a < b ? (c) : await /[)]/"],
+    // A look reads each template in one state and another scan comes to it in
+    // another: in code and in a type, and where `await` is a word that takes an
+    // operand and where it is a name. TypeScript refuses the last two, whose
+    // `async (x)` is a call: its arrow function's body would hold an
+    // unterminated regular expression.
+    ["a template read as code and in a type", "c ? (): T => [d ? (a) : ({ [c ? (x): { a: 1 } => `${await / 2}` : 0]: 1 })] : 1", "console.log(Object.keys(r()[0])[0])", "(x): { a: 1 } => `${await / 2}`"],
+    ["a template with await and a regular expression read in a type", "c ? async (): T => c ? (x): { [c ? async (x): { a: 1 } => `${[await /2/g]}` : 0]: 1 } => 1 : 2 : 3", "r().then((v) => console.log(v()))", "1"],
+    ["a template with await and a regular expression read as code and in a type", "c ? (): T => d ? (a) : ({ [c ? async (x): { a: 1 } => `${[await /2/g]}` : 0]: 1 }) : 3", "console.log(Object.keys(r())[0])", "async (x): { a: 1 } => `${[await /2/g]}`"],
+    ["a template read in an async arrow function and after a call", "(p = c ? (): T => d ? async (x) : y => [`${await}`, await / 2] : 0) => p", "console.log(r()()(0).join())", "8,4"],
+    ["a template read in an async arrow function and after a call in a key", "d ? (a) : ({ [c ? (): T => d ? async (x) : y => [`${await}`, await / 2] : 0]: 1 })", "console.log(Object.keys(r)[0])", "(): T => d ? async (x) : y => [`${await}`, await / 2]"],
+  ];
+  const tmp = mkdtemp("goccia-guessed-returns-");
+  try {
+    for (const [label, expression, print, expected, names = ["case.js", "case.ts"]] of rows)
+      for (const name of names)
+        for (const before of ["", "const q = () => new C < T > /2/g;\n"]) {
+          const file = join(tmp, name);
+          writeFileSync(file, `${header}${before}const r = ${expression};\n${print};\n`);
+          const { exitCode, json } = runLoaderJson("", ["--compat-function", file]);
+          if (exitCode !== 0 || normalizeLineEndings(json.output) !== `${expected}\n`)
+            throw new Error(`${label}, ${name}${before && ", after a list that compares"}: expected ${expected}, got ${JSON.stringify(json.output)}, ${JSON.stringify(json.error)}`);
+        }
   } finally {
     clean(tmp);
   }
@@ -19150,7 +19550,9 @@ const work = (text) => {
   console.log("A bracket that does not match is refused in an expression among types, whatever type syntax is around it...");
   // The scan that reads type syntax inside brackets (#3643) counts them without
   // their kinds, and nothing parses the superclass of an ambient class after it.
-  const cases: ReadonlyArray<readonly [string, string, string, number]> = [
+  // The type grammar reports the last three, in the key of a declaration that is
+  // erased whole.
+  const cases: ReadonlyArray<readonly [string, string, string, number, string?]> = [
     ["an asserted type ended by a parenthesis in a bracket", "declare class A extends f((x as Q[)) {}", ")", 35],
     ["an asserted type ended in a brace, then a division", "declare class A extends f((x as Q[{) / k) {}", ")", 36],
     ["a parenthesis closed by a bracket after a division", "declare class A extends f((new Box<number> / 2]) {}", "]", 47],
@@ -19159,16 +19561,16 @@ const work = (text) => {
     ["a return type that closes the wrong bracket", "declare class A extends f((function (): (a] [b) 1)) {}", "]", 43],
     ["a computed key in an annotation", "let v: { [(new Box<number> / 2]]: T };", "]", 31],
     ["a parameter's default in a function type", "let v: (p: number = [new Box<number> / 2)) => void;", ")", 41],
-    ["a computed key in a type alias", "type A = { [(new Box<number> / 2]: T };", "]", 33],
-    ["a computed key in an interface", "interface A { m(p: { [(x as Array<number> / 2]: T }): void }", "]", 46],
-    ["a computed key that a parenthesis ends in an interface", "interface A { [new Box<number> / 2): T }", ")", 35],
+    ["a computed key in a type alias", "type A = { [(new Box<number> / 2]: T };", "]", 33, "expression"],
+    ["a computed key in an interface", "interface A { m(p: { [(x as Array<number> / 2]: T }): void }", "]", 46, "expression"],
+    ["a computed key that a parenthesis ends in an interface", "interface A { [new Box<number> / 2): T }", ")", 35, "expression"],
   ];
   const tmp = mkdtemp("goccia-erased-brackets-");
   try {
     const path = join(tmp, "case.ts");
-    for (const [desc, source, token, column] of cases) {
+    for (const [desc, source, token, column, place = "type syntax"] of cases) {
       writeFileSync(path, `${source}\n`);
-      assertSyntaxError("", desc, [path], { message: `Unexpected "${token}" in type syntax`, line: 1, column });
+      assertSyntaxError("", desc, [path], { message: `Unexpected "${token}" in ${place}`, line: 1, column });
     }
   } finally {
     clean(tmp);

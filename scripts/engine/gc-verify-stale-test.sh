@@ -32,6 +32,9 @@ expect_report element 'field data[0]'
 expect_report temp ' at temp '
 expect_report barrier 'write barrier (minor'
 expect_report copied 'scan (copied cell'
+# after a collection that the system refused memory
+expect_report dead ' at temp '
+expect_report unlisted 'scan (old or kept cell'
 # the same with the nursery's bound lowered below the address, by a heap near its memory limit
 expect_report 'temp cut' ' at temp '
 expect_report 'barrier cut' 'write barrier (minor'

@@ -57,6 +57,7 @@ import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE } from "./test-cli/host-paths"
 import { checkModuleReload, DATA_MODULES } from "./lib/check-module-reload";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
+import { type AbortRound, judgeAbortRound, PauseWatch } from "./test-cli/pauses";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
 import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCollidingModuleNamesStayLinear, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyModuleRecordLookupBound, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
@@ -14411,29 +14412,41 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   // 4-processor Windows runners with 12 busy processes the answer took up to
   // 3.3 s and the connections closed after at most 0.6 s; slots held for less
   // than the 1.5 s do not make the answer late on their own.
+  //
+  // This process has the servers and sees the closes, so it sees them late when
+  // it stands still itself (#4056): such a round is repeated too (PauseWatch).
   const ANSWER_LIMIT_MS = 2000;
   const HELD_LIMIT_MS = 1500;
   const ROUNDS = 3;
   const seen = new Map<object, { closed?: number }>();
   let awaitsHandshake = false;
   let signalled = false;
-  /** When the last of the round's connections closed, in ms after `since`. */
-  const closedAfter = async (since: number): Promise<number> => {
+  const watch = new PauseWatch();
+  type Closes = { first: number; closed: number; paused: number; pausedInAll: number };
+  /** When the first and the last of the round's connections closed, in ms after `since`, and how long this process stood still until then and until now. */
+  const closesAfter = async (since: number): Promise<Closes> => {
     // The program has ended, so what is still open here has only its close event outstanding.
     for (let i = 0; i < 100 && [...seen.values()].some((c) => c.closed === undefined); i++) await Bun.sleep(10);
-    return Math.max(...[...seen.values()].map((c) => (c.closed ?? Infinity) - since));
+    const times = [...seen.values()].map((c) => (c.closed ?? Infinity) - since);
+    const closed = Math.max(...times);
+    return { first: Math.min(...times), closed, paused: watch.between(since, since + closed), pausedInAll: watch.between(since, Date.now()) };
   };
-  /** Runs rounds of `attempt`, which gives both times of one in ms from the aborts, until the limits have decided. */
-  const decide = async (label: string, attempt: () => Promise<{ closed: number; answered: number }>) => {
+  /** Runs rounds of `attempt`, which gives the times of one in ms from the aborts, until the limits have decided. */
+  const decide = async (label: string, attempt: () => Promise<AbortRound & Closes>) => {
     for (let round = 1; ; round++) {
       seen.clear();
       signalled = false;
-      const { closed, answered } = await attempt();
-      const times = `answered after ${answered} ms, the last connection closed ${closed} ms after the aborts (round ${round})`;
-      if (closed > HELD_LIMIT_MS) throw new Error(`${label}: the aborted requests should end at once: ${times}`);
-      if (answered < ANSWER_LIMIT_MS) return;
-      if (round === ROUNDS) throw new Error(`${label}: the request after the aborted ones should be answered at once: ${times}`);
-      console.log(`  ${label}: ${times}: only the answer was late, so once more`);
+      const result = await attempt();
+      const { first, closed, answered, paused, pausedInAll } = result;
+      // Closes that come late together point to something all the requests share, a late one among them to that request.
+      const times = `answered after ${answered} ms, the connections closed ${first} to ${closed} ms after the aborts, and this check's process stood still for ${paused} ms until then and ${pausedInAll} ms in all (round ${round})`;
+      const verdict = judgeAbortRound(result, HELD_LIMIT_MS, ANSWER_LIMIT_MS);
+      if (verdict === "passed") return;
+      const missed = closed > HELD_LIMIT_MS ? "the aborted requests should end at once" : "the request after the aborted ones should be answered at once";
+      if (verdict === "held") throw new Error(`${label}: ${missed}: ${times}`);
+      const late = closed > HELD_LIMIT_MS ? "this process may have seen the closes late" : "only the answer was late";
+      if (round === ROUNDS) throw new Error(`${label}: ${missed}: ${times}: ${late}, in the last of ${ROUNDS} rounds`);
+      console.log(`  ${label}: ${times}: ${late}, so once more`);
     }
   };
   const tmp = makeNativeTmp();
@@ -14525,15 +14538,15 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
         if (lines[0] === "not connected")
           throw new Error(`${label}: ${shared ? "a handshake should have begun" : "16 connections should have been open"} within 15 s before the aborts: ${seen.size} connections ${err}`);
         const waited = Date.now() - Number(lines[0]);
-        const closed = await closedAfter(Number(lines[0]));
+        const closes = await closesAfter(Number(lines[0]));
         const answer = lines[2]?.match(/^200 (\d+)$/);
         if (lines[1] !== "true" || !answer)
-          throw new Error(`${label}: the aborted requests should reject and the one after them be answered: got ${JSON.stringify(lines)} in ${waited} ms after the aborts, the last connection closed ${closed} ms after them ${err}`);
+          throw new Error(`${label}: the aborted requests should reject and the one after them be answered: got ${JSON.stringify(lines)} in ${waited} ms after the aborts, the last connection closed ${closes.closed} ms after them ${err}`);
         // Requests that waited for the first one's handshake may connect once it
         // is aborted, so only the other cases have a fixed number.
         if (!shared && seen.size !== 16)
           throw new Error(`${label}: sixteen requests should have run and the waiting four never connected: ${seen.size} connections`);
-        return { closed, answered: Number(answer[1]) };
+        return { ...closes, answered: Number(answer[1]) };
       });
     }
 
@@ -14573,20 +14586,21 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
         recordSpawned(command, tests, suiteStdout, suiteStderr);
         const timedOut = Number(suiteStdout.match(/times out at (\d+)/)?.[1]);
         const waited = Date.now() - timedOut;
-        const closed = await closedAfter(timedOut);
+        const closes = await closesAfter(timedOut);
         const answer = suiteStdout.match(/then 200 (\d+)/);
         if (!answer)
-          throw new Error(`a test timed out on a silent server should leave the request after it a slot: no answer in ${waited} ms after the timeout, the last connection closed ${closed} ms after it\n${suiteStdout}${suiteStderr}`);
+          throw new Error(`a test timed out on a silent server should leave the request after it a slot: no answer in ${waited} ms after the timeout, the last connection closed ${closes.closed} ms after it\n${suiteStdout}${suiteStderr}`);
         const report = JSON.parse(readFileSync(reportPath, "utf-8"));
         if (report.failed !== 1 || report.passed !== 0)
           throw new Error(`the test on a silent server should time out, got ${report.passed}/${report.failed}:\n${suiteStdout}`);
-        if (seen.size === 16) return { closed, answered: Number(answer[1]) };
+        if (seen.size === 16) return { ...closes, answered: Number(answer[1]) };
         if (testTimeoutMs >= 15_000)
           throw new Error(`a timed-out test: 16 connections should have been open within ${testTimeoutMs} ms: ${seen.size} connections`);
         seen.clear();
       }
     });
   } finally {
+    watch.stop();
     for (const silent of silents) silent.stop(true);
     answering?.stop(true);
     clean(tmp);
@@ -16641,6 +16655,39 @@ await section("Loader: --deterministic makes en-US the default locale...", async
       const output = report("de_ZW.UTF-8", [...args]);
       if (process.platform !== "win32" && output !== locale)
         throw new Error(`${args.join(" ")} on a machine set to de-ZW should resolve de-ZW to ${locale}, got ${output}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+// #4050: a machine's locale names no script, so its default digits are those of the script its region implies. Windows
+// takes the locale from a setting of the user's.
+await section("Loader: a machine set to pa-PK, uz-AF or sd-IN formats with the digits of that region's script...", async () => {
+  if (process.platform === "win32") return;
+  const tmp = makeNativeTmp();
+  try {
+    const file = join(tmp, "digits.js");
+    writeFileSync(
+      file,
+      "const { locale, numberingSystem } = new Intl.NumberFormat().resolvedOptions();\n" +
+        '[locale, numberingSystem, new Intl.NumberFormat().format(1)].join(" ")',
+    );
+    for (const [machine, expected] of [
+      ["pa_PK.UTF-8", "pa-PK arabext \u06f1"],
+      ["uz_AF.UTF-8", "uz-AF arabext \u06f1"],
+      ["sd_IN.UTF-8", "sd-IN latn 1"],
+      ["uz_UZ.UTF-8", "uz-UZ latn 1"],
+    ]) {
+      const proc = spawnSync([RUNNER, "--print", file], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, LC_ALL: machine },
+      });
+      // after the lines about the run that --print writes
+      const output = proc.stdout.toString().trim().split(/\r?\n/).at(-1);
+      if (proc.exitCode !== 0 || output !== expected)
+        throw new Error(`LC_ALL=${machine} should print ${expected}, got ${output}: ${proc.stderr.toString()}`);
     }
   } finally {
     clean(tmp);
@@ -21242,6 +21289,16 @@ await section("Runner: an invalid config max-fs-* is ignored in host mode and re
     if (sandbox.exitCode !== 1 || sandbox.stdout !== "" ||
         !sandbox.stderr.includes(`Error: Invalid value for "max-fs-bytes" in ${join(tmp, "goccia.json")}: lots`))
       throw new Error(`Sandbox mode should reject an invalid config max-fs-bytes, got (exit ${sandbox.exitCode}):\n${sandbox.stdout}${sandbox.stderr}`);
+    // Neither is one without a value of its own passed over, which would leave the default limit in force.
+    for (const key of ["max-fs-bytes", "max-fs-nodes"]) {
+      for (const value of [null, {}, { "": 1 }, { a: 1 }, []]) {
+        const config = JSON.stringify({ [key]: value });
+        writeFileSync(join(tmp, "goccia.json"), config);
+        const refused = runSandboxCli(["main.js", "--sandbox"], { cwd: tmp });
+        if (refused.exitCode !== 1 || refused.stdout !== "" || !refused.stderr.includes(`"${key}" must be a single value`))
+          throw new Error(`Sandbox mode should reject ${config}, got (exit ${refused.exitCode}):\n${refused.stdout}${refused.stderr}`);
+      }
+    }
   } finally {
     clean(tmp);
   }
@@ -29567,7 +29624,12 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       writeFileSync(join(project, "b.js"), "console.log(2);\n");
       writeFileSync(join(many, "heap.test.js"), 'test("kept", () => { expect({ a: 1 }).toEqual({ a: 1 }); });\n');
       writeFileSync(join(many, "nested.js"), 'import { runScript } from "goccia"; console.log(typeof runScript);\n');
+      const mapped = join(project, "mapped");
+      mkdirSync(mapped);
+      writeFileSync(join(mapped, "goccia.json"), '{"import-map": "../in-pipe.json"}\n');
       const refusals: [string, string, string, string[]][] = [
+        ["a root config's import map", "--import-map", many,
+          [resolve(RUNNER), "--config=project/mapped/goccia.json", "project/b.js", "nested.js"]],
         // the root config's manifest beside the command line's: each file's engine reads both
         ["a root config's manifest beside --modules", "--modules", project,
           [resolve(RUNNER), "--modules=../regular.json", "a.js", "b.js"]],

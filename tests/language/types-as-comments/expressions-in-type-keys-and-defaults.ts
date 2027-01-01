@@ -104,6 +104,67 @@ describe("whole expressions in a type's keys and defaults", () => {
     expect(f?.<{ [a?: string]: 1; [...a: string[]]: 2; []: 3 }>(4)).toBe(4);
   });
 
+  test("a class with an implements clause, a function as its superclass or a decorator", () => {
+    let v1: { [class A implements D {}]: 1; [class extends function () {} {}]: 2; [@a class {}]: 3 } = null as any;
+    let v2: (p = class implements D {}, q = class extends Object implements D, E<{ x: 1 }> {}, r?: number) => void = () => {};
+    let v4: (p = class extends function () {} implements D<A, B> {}, q?: number) => void = () => {};
+    let v3 = null as { [class implements D {}]: 1; [@a.b(1) @a class B extends (class {}) {}]: 2 };
+    type T1 = { [class A implements D {}]: 1; m(p = @a class {}, q: any): void };
+    interface I1 { [class extends function () {} {}]: 1; m(p = class implements D {}): void }
+    expect([v1, typeof v2, v3, typeof v4]).toEqual([null, "function", null, "function"]);
+    expect(f<{ [class A implements D {}]: 1 }>(1)).toBe(1);
+    expect(f<{ [class extends function () {} {}]: 1; [@a class {}]: 2 }>(2)).toBe(2);
+  });
+
+  test("an arrow function's parameter named await, and one that returns a function type", () => {
+    let v1: { [await => a]: 1; [a ? (): (x: string) => A<B>=>a : b]: 2 } = null as any;
+    let v2: (p = await => a, q = a ? (): (x: string) => A<B>=>a : b) => void = () => {};
+    let v3 = null as { [a ? (): (x: string) => A<B>=>a : b]: 1; [await => a]: 2 };
+    type T1 = { [await => a]: 1; [a ? (): (x: string) => A<B>=>a : b]: 2 };
+    interface I1 { [await => a]: 1; [a ? (): (x: string) => A<B>=>a : b]: 2 }
+    expect([v1, typeof v2, v3]).toEqual([null, "function", null]);
+    expect(f<{ [a ? (): (x: string) => A<B>=>a : b]: 1 }>(1)).toBe(1);
+    expect(f<{ [await => a]: 1 }>(2)).toBe(2);
+  });
+
+  test("a type argument list that opens with '<<' or holds a default", () => {
+    let v1: { [f<<T>(x: T) => T>(1)]: 1; [f<(p = a) => void>(1)]: 2 } = null as any;
+    let v2: (p = f<<T>(x: T) => T, 1>(1), q = f<(p = a) => void>(1)) => void = () => {};
+    let v3 = null as { [f<<T>(x: T) => T>(1)]: 1; [f<(p = a) => void>(1)]: 2 };
+    interface I1 { [f<<T>(x: T) => T>(1)]: 1; [f<(p = a) => void>(1)]: 2 }
+    type T1 = { [f<<T>(x: T) => T>(1)]: 1; [f<(p = a) => void>(1)]: 2 };
+    expect([v1, typeof v2, v3]).toEqual([null, "function", null]);
+    expect(f<{ [f<<T>(x: T) => T>(1)]: 1 }>(1)).toBe(1);
+    expect(f<{ [f<(p = a) => void>(1)]: 1 }>(2)).toBe(2);
+  });
+
+  test("two divisions after any type argument list, and one", () => {
+    let v1: { [f<b> / b / c]: 1; [a<(x: b) => c>/d/e]: 2; [a<b, 1>/c]: 3 } = null as any;
+    let v2: (q = a<(x: b) => void>/b/g, r = a<A<b.c, 1>>/x/g, s = new a<b, c>/x/g, t = a<b, 1> / c, u?: 1) => 1 = () => 1;
+    type T1 = (q = a<(x: b) => void>/b/g, r = a<A<b.c, 1>>/x/g) => 1;
+    expect([v1, typeof v2]).toEqual([null, "function"]);
+    expect(f<{ [f<b> / b / c]: 1 }>(1)).toBe(1);
+  });
+
+  test("a division after a list that opens with '<<' and one after the next list, in brackets", () => {
+    let v1: { [(a<<T>(x: T) => c> / c<d> / 1)]: 1; [f(a<<T>() => T> / b, c<d> / 1)]: 2 } = null as any;
+    type T1 = { [(a<<T>(x: T) => c> / c<d> / 1)]: 1 };
+    expect(v1).toBeNull();
+    expect(f<{ [(a<<T>() => T> / c<d> / 1)]: 1 }>(1)).toBe(1);
+  });
+
+  test("an index signature with modifiers or a typed rest parameter", () => {
+    let v1: { [readonly a]: 1; [public a: string]: 2; [...a: string[]]: 3; [a, b: string]: 4 } = null as any;
+    let v2 = null as { [readonly a: string]: 1; [a?: string]: 2 };
+    expect([v1, v2]).toEqual([null, null]);
+  });
+
+  test("shifts in a default stay shifts", () => {
+    let v1: { m(p = a << b >> b): 1; [a << b >>> b]: 2 } = null as any;
+    let v2: (p = a << (b >>= 1), q: Array<Array<number>>= a) => void = () => {};
+    expect([v1, typeof v2]).toEqual([null, "function"]);
+  });
+
   test("a declaration erased whole takes the same expressions", () => {
     type T1 = { [a.b + "x"]: 1; [class extends {} {}.name]: 2 };
     type T2 = (p = async (x) => await x, q = ++ /r/g) => void;
