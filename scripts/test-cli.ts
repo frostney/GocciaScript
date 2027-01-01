@@ -2424,7 +2424,7 @@ console.log("Closures over many variables (time that follows the count)...");
   // in n squared: one closure that names two groups of them in turn, as the
   // initializer of a class of private methods does, all inside one instruction
   // (#4098), or one closure for each, from the last to the first (#4100). On
-  // x86-64 Linux the fixed engine gave 1.2 to 1.7 and 0.9 to 1.3, and the moves
+  // x86-64 Linux the fixed engine gave 1.2 to 1.8 and 0.9 to 1.8, and the moves
   // gave 7.4 to 11.1 and 6.7 to 9.4. The largest size has 64,000 variables,
   // and a function can have about 65,000.
   const tmp = mkdtemp("goccia-closure-captures-");
