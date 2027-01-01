@@ -129,7 +129,7 @@ refused regexp-limit-then-error '/a{99999999}(/;' "$QUANT_THEN"
 # #3724: the value of an assignment to a call, at the top level and in a function that is never called
 CTOR='compile error: A class may only have one constructor'
 JUMP='compile error: Illegal break or continue statement: no such target'
-NEW_IMPORT='compile error: Cannot use new with import'
+NEW_IMPORT='parse error: Cannot use new with import'
 ARGS="compile error: 'arguments' is not allowed in class field initializer or static initialization block"
 YIELD="compile error: Unexpected reserved word 'yield'"
 SUPER="compile error: 'super' keyword unexpected here"
