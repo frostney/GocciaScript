@@ -49,6 +49,8 @@ function ChainTake(Chain: TValue; out V, Next: TValue): Boolean;
 function ChainFirst(Chain: TValue; out At: TChainPos): Boolean;
 function ChainNext(var At: TChainPos): Boolean;
 function ChainLast(Chain: TValue; out At: TChainPos): Boolean;
+{ the place after the first Count values; False when there is none }
+function ChainSeek(Chain: TValue; Count: Integer; out At: TChainPos): Boolean;
 { the last place that holds V, the same value bit for bit; False when none does }
 function ChainFindLast(Chain, V: TValue; out At: TChainPos): Boolean;
 function ChainAt(const At: TChainPos): TValue; inline;
@@ -264,6 +266,16 @@ begin
     Result := SegOf(Result^.Data[csNext]);
   end;
   if Count > N then Count := N;
+end;
+
+function ChainSeek(Chain: TValue; Count: Integer; out At: TChainPos): Boolean;
+begin
+  At.Seg := nil;
+  At.I := 0;
+  if ChainIsEmpty(Chain) then Exit(False);
+  At.Seg := FindSegment(Chain, Count);
+  At.I := csFirst + At.Seg^.Hdr.Extra + Count;
+  Result := At.I < Integer(At.Seg^.Len);
 end;
 
 { Chain ended after S's first Count values, which are more than none unless S is its oldest segment }

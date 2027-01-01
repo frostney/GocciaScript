@@ -161,6 +161,8 @@ int main(void) {
   }
 
   check(goccia_scope_close(engine, scope, none, &error), &error);
+  /* tells `rejected` of a promise that this program let go of, which goccia_engine_free doesn't */
+  check(goccia_run_pending(engine, 0, &error), &error);
   check(goccia_engine_free(engine, &error), &error);
   /* ends the threads that the library made. A program calls it once, when it has no engine left */
   return goccia_shutdown() == GOCCIA_OK ? 0 : 1;
