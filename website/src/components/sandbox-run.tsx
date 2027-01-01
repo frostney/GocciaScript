@@ -34,7 +34,7 @@ const commandHost = (
         engine,
         sandboxRequest(sample, option, textOf),
         signal,
-        onStarted,
+        { onStarted },
       );
     },
     download: engine.bytes ? formatBytes(engine.bytes) : undefined,

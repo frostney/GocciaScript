@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChoiceSwitch } from "@/components/choice-rows";
 import { PanelCode, PanelFrame, PanelOutput } from "@/components/code-panel";
 import { codeLoaded } from "@/lib/code-loaded";
+import { ranInPage } from "@/lib/format-duration";
 import type { OutputLine } from "@/lib/home";
 import {
   outputLines,
@@ -142,11 +143,7 @@ export function RunPanel<Option extends RunOption>({
       case "running":
         return "Running…";
       case "ended":
-        return `Ran in this page in ${
-          run.ms < 1000
-            ? `${Math.max(1, Math.round(run.ms))} ms`
-            : `${(run.ms / 1000).toFixed(1)} s`
-        }`;
+        return ranInPage(run.ms);
       case "failed":
         return "";
       default:

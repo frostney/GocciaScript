@@ -15,15 +15,16 @@ import {
   docsPageTitle,
   docsSource,
 } from "@/lib/docs-source";
-import { outputText, type Run } from "@/lib/example-folders";
+import type { Run } from "@/lib/example-folders";
+import { outputText, SECOND_TERMINAL } from "@/lib/example-text";
 import { EXAMPLES, type Example } from "@/lib/examples";
 import {
   EXAMPLE_PROGRAMS,
   EXAMPLES_DESCRIPTION,
-  EXAMPLES_INTRO,
+  EXAMPLES_INTRO_TO_READ,
   EXAMPLES_TITLE,
   exampleText,
-  SECOND_TERMINAL,
+  onWindows,
 } from "@/lib/examples-page";
 import type { ReleaseInfo } from "@/lib/github";
 import {
@@ -763,7 +764,7 @@ function examplesMarkdown(): string {
     "",
     `# ${EXAMPLES_TITLE}`,
     "",
-    EXAMPLES_INTRO,
+    EXAMPLES_INTRO_TO_READ,
     "",
     ...EXAMPLE_PROGRAMS.flatMap((example) => [
       `## ${example.title}`,
@@ -771,6 +772,10 @@ function examplesMarkdown(): string {
       exampleText(example),
       "",
       fence(example.get, "sh"),
+      "",
+      onWindows(example),
+      "",
+      fence(example.getOnWindows, "powershell"),
       "",
       ...example.runs.flatMap(runLines),
       ...example.files.flatMap(({ name, text }) => [

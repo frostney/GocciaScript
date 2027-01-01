@@ -434,6 +434,20 @@ begin
   Result := L;
 end;
 
+{ template T's liveness block, made when it is first asked for; nil when there is no memory for it, so that a collection
+  goes on }
+function GCLiveOf(T: PFuncTemplate): Pointer; noinline;
+begin
+  Result := T^.GCLive;
+  if Result <> nil then Exit;
+  try
+    Result := GCLiveCompute(T);
+  except
+    on EOutOfMemory do Exit(nil);
+  end;
+  T^.GCLive := Result;
+end;
+
 var
   GCLiveOn: Integer = -1;   { GOCCIA_GC_LIVENESS=0 turns the clearing off (a measurement aid) }
 
@@ -441,8 +455,9 @@ var
   optimizing tier's inlined callee (Inl), or with no row for its PC, keeps them all. Only below its PC's Stop (A,
   while an instruction calls): the registers from there are the call's, and so are the caller's past the callee's
   last register, where a native puts the arguments of a call it makes once the callee lowered the stack top to its
-  own end (Construct's, for the callee's super()). VS: the stack; Top: the next frame's base, or the stack top }
-function GCClearFrame(Fr: PFrame; VS: PValue; Top: Integer): Boolean;
+  own end (Construct's, for the callee's super()). VS: the stack; Top: the next frame's base, or the stack top;
+  Refused, set: there was no memory to work the rows out, so it keeps them all this time }
+function GCClearFrame(Fr: PFrame; VS: PValue; Top: Integer; var Refused: Boolean): Boolean;
 var R, P, N: Integer; T: PFuncTemplate; L: Pointer; Row: PQWord;
 begin
   Result := False;
@@ -451,10 +466,11 @@ begin
   P := Fr^.PC;
   if (P < 0) or (P > T^.CodeLen) then Exit;
   L := T^.GCLive;
+  if L = nil then L := GCLiveOf(T);
   if L = nil then
   begin
-    L := GCLiveCompute(T);
-    T^.GCLive := L;
+    Refused := True;
+    Exit;
   end;
   if L = GCLIVE_NONE then Exit;
   N := GCLiveStops(L)[P];
@@ -474,9 +490,10 @@ end;
   down to the first frame an earlier collection marked (FRAME_CLEARED), that one included: it has not been popped
   since, as the push of another frame in its place would have written Argc without the mark, so the frames below it
   have not run and hold what that collection left them. A stack 100,000 deep is then walked once, not at every
-  collection. Heap verification walks them all, and stops when a frame below the mark has a register to clear }
+  collection. Heap verification walks them all, and stops when a frame below the mark has a register to clear. A frame
+  that kept its registers for lack of memory has no mark, nor has one above it: the next collection comes down to it }
 procedure GCClearDead;
-var F, Top: Integer; Fr: PFrame; VS: PValue; Marked, Below: Boolean;
+var F, Top, Unmarked: Integer; Fr: PFrame; VS: PValue; Marked, Below, Refused: Boolean;
 begin
   if GCLiveOn < 0 then
   begin
@@ -486,12 +503,14 @@ begin
   VS := @VStack[0];
   Top := StackTop;
   Below := False;
+  Unmarked := FrameTop;
   for F := FrameTop - 1 downto 0 do
   begin
     Fr := FrameAt(F);
     Marked := Fr^.Argc and FRAME_CLEARED <> 0;
     Fr^.Argc := Fr^.Argc or FRAME_CLEARED;
-    if GCClearFrame(Fr, VS, Top) and Below then
+    Refused := False;
+    if GCClearFrame(Fr, VS, Top, Refused) and Below then
     begin
       {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
       BeginEngineCheckReport;
@@ -500,12 +519,18 @@ begin
       StopOnEngineCheck('cleared frame');
       {$POP}
     end;
+    if Refused then Unmarked := F;
     if Marked then
     begin
-      if not GCVerify then Exit;
+      if not GCVerify then Break;
       Below := True;
     end;
     Top := Min(StackTop, Fr^.Base);
+  end;
+  for F := Unmarked to FrameTop - 1 do
+  begin
+    Fr := FrameAt(F);
+    Fr^.Argc := Fr^.Argc and not FRAME_CLEARED;
   end;
 end;
 
@@ -520,11 +545,9 @@ begin
   end;
   if (GCLiveOn = 0) or (T^.Lazy <> nil) or (P < 0) or (P > T^.CodeLen) or (R < 0) then Exit(True);
   L := T^.GCLive;
-  if L = nil then
-  begin
-    L := GCLiveCompute(T);
-    T^.GCLive := L;
-  end;
+  if L = nil then L := GCLiveOf(T);
+  { not known: a later collection may have the memory to see that it does not }
+  if L = nil then Exit(False);
   if (L = GCLIVE_NONE) or (R >= GCLiveStops(L)[P]) then Exit(True);
   Row := GCLiveRows(L, PInteger(L)[1]) + P * GCLiveW(L);
   Result := ((Row[R shr 6] shr (R and 63)) and 1) <> 0;

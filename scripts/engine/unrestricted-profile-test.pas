@@ -240,27 +240,27 @@ end;
 begin
   Failures := 0;
   Runs := 0;
-  AddForm('asi', 'const a = 1' + #10 + 'const b = 2' + #10 + 'a + b', swAsi, '3', '!Expected ";" after variable declaration');
-  AddForm('var', 'var x = 1; x', swVarDecl, '1', '!''var'' declarations are not supported');
+  AddForm('asi', 'const a = 1' + #10 + 'const b = 2' + #10 + 'a + b', swAsi, '3', '!Expected ";" after variable declaration (automatic semicolon insertion is off by default)');
+  AddForm('var', 'var x = 1; x', swVarDecl, '1', '!''var'' declarations are not supported by default');
   AddForm('function declaration', 'function f() { return 2; } f()', swFuncDecl, '2',
-    '!''function'' declarations are not supported');
+    '!''function'' declarations are not supported by default');
   AddForm('for(;;)', 'let s = 0; for (let i = 0; i < 3; i++) s += i; s', swForLoop, '3',
-    '!Traditional ''for(;;)'' loops are not supported');
-  AddForm('while', 'let n = 0; while (n < 3) n++; n', swWhileLoop, '3', '!''while'' loops are not supported');
+    '!Traditional ''for(;;)'' loops are not supported by default');
+  AddForm('while', 'let n = 0; while (n < 3) n++; n', swWhileLoop, '3', '!''while'' loops are not supported by default');
   AddForm('do...while', 'let n = 0; do n++; while (n < 2); n', swWhileLoop, '2',
-    '!''do...while'' loops are not supported');
-  AddForm('loose equality', '1 == "1"', swLooseEq, 'true', '!''=='' (loose equality) is not supported');
-  AddForm('loose inequality', '1 != "1"', swLooseEq, 'false', '!''!='' (loose inequality) is not supported');
+    '!''do...while'' loops are not supported by default');
+  AddForm('loose equality', '1 == "1"', swLooseEq, 'true', '!''=='' (loose equality) is not supported by default');
+  AddForm('loose inequality', '1 != "1"', swLooseEq, 'false', '!''!='' (loose inequality) is not supported by default');
   AddForm('labels', 'let r = 0; outer: for (const a of [1, 2]) { for (const b of [1, 2]) { if (b === 2) continue ' +
-    'outer; r += a; } } r', swLabels, '3', '!Labeled statements are not supported');
+    'outer; r += a; } } r', swLabels, '3', '!Labeled statements are not supported by default');
   AddForm('for...in', 'const ks = []; for (const k in { a: 1, b: 2 }) ks.push(k); ks.join()', swForIn, 'a,b',
-    '!''for...in'' loops are not supported');
+    '!''for...in'' loops are not supported by default');
   { a Module is strict whatever the profile }
   Add('sloppy this', 'case.js', 'const o = { m() { return this; } }; const m = o.m; m() === globalThis', swNonStrict,
     'true', 'false', 'true', 'false', 'false', 'false', 'true', 'false');
   Add('with', 'case.js', 'with ({ w: 6 }) w', swNonStrict,
     '6', '!''with'' statements are not allowed in strict mode', '6',
-    '!''with'' statements are not allowed in strict mode', '!''with'' statements require --compat-non-strict-mode',
+    '!''with'' statements are not allowed in strict mode', '!''with'' statements are not supported by default',
     '!''with'' statements are not allowed in strict mode', '6', '!''with'' statements are not allowed in strict mode');
   Add('arguments', 'case.js', '({ m() { return arguments.length; } }).m(1, 2)', swArgumentsObject,
     '2', '2', '2', '2', '!arguments is not defined', '!arguments is not defined', '2', '2');
@@ -281,8 +281,8 @@ begin
   { warning recovery is a restricted profile's: it skips a form that is off, and an unrestricted profile has every
     form on }
   Add('warning recovery', 'case.js', 'var x = 1; typeof x', swWarningUnsupported,
-    'number', 'number', 'number', 'number', '!''var'' declarations are not supported',
-    '!''var'' declarations are not supported', 'undefined', 'undefined');
+    'number', 'number', 'number', 'number', '!''var'' declarations are not supported by default',
+    '!''var'' declarations are not supported by default', 'undefined', 'undefined');
   { run-time type checks are a restricted profile's }
   Add('strict types', 'case.ts', 'let n: number = 1; n = "s" as any; typeof n', swStrictTypes,
     'string', 'string', 'string', 'string', 'string', 'string', '!is not assignable to type',
@@ -322,7 +322,7 @@ begin
     '!Expected expression @1:33', 'b', 'b', 'b', 'b');
   { a detected entry with module syntax runs as a Module, which is strict code whatever the profile }
   AddDetected('detected Module', 'export const v = 1; var x = 2; x', swVarDecl,
-    '2', '2', '!''var'' declarations are not supported', '2');
+    '2', '2', '!''var'' declarations are not supported by default', '2');
   AddDetected('detected Module with with', 'export {};' + #10 + 'with ({ w: 6 }) w', swNonStrict,
     '!''with'' statements are not allowed in strict mode', '!''with'' statements are not allowed in strict mode',
     '!''with'' statements are not allowed in strict mode', '!''with'' statements are not allowed in strict mode');

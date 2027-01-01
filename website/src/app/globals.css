@@ -124,6 +124,10 @@ html:not([data-theme]) {
 * {
   box-sizing: border-box;
 }
+iframe {
+  display: block;
+  border: 0;
+}
 html,
 body {
   margin: 0;

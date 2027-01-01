@@ -574,6 +574,18 @@ with tempfile.TemporaryDirectory(prefix='goccia-run262-test-') as tmp:
         f'rc={p.returncode} out={p.stdout!r} err={p.stderr!r}',
     )
 
+    # a test that passed in BASE and is not in NEW, as from a checkout that lost files
+    smaller_suite = os.path.join(tmp, 'suite-smaller')
+    make_suite(smaller_suite, {})
+    shutil.copytree(os.path.join(suite2, 'test'), os.path.join(smaller_suite, 'test'))
+    os.remove(os.path.join(smaller_suite, 'test', 'a', 'ok.js'))
+    p = run_cmd(['sh', GATE, 'smaller', 'base'], env=dict(gate_env, GOCCIA_TEST262=smaller_suite))
+    check(
+        'gate-missing-tests-fail',
+        p.returncode != 0 and 'newly failing 2' in p.stdout and 'a/ok.js strict NOT RUN' in p.stdout,
+        f'rc={p.returncode} out={p.stdout!r} err={p.stderr!r}',
+    )
+
     env_drift = dict(gate_env, GOCCIA_BIN=wrong_mark_host)
     p = run_cmd(['sh', GATE, 'drifted', 'base'], env=env_drift)
     check(
@@ -628,7 +640,7 @@ with tempfile.TemporaryDirectory(prefix='goccia-run262-test-') as tmp:
     wt_dir = os.path.join(tmp, 'wt')
     write_file(os.path.join(wt_dir, 'web-tooling-sample.js'), 'console.log("DIGEST 1:abc123");\n')
     digests_ok = os.path.join(tmp, 'digests-ok.txt')
-    write_file(digests_ok, 'web-tooling-sample | DIGEST 1:abc123\n')
+    write_file(digests_ok, 'web-tooling-sample | DIGEST 1:abc123 | DIGEST 1:abc123\n')
     digests_bad = os.path.join(tmp, 'digests-bad.txt')
     write_file(digests_bad, 'web-tooling-sample | DIGEST 1:expected999\n')
 
@@ -668,6 +680,17 @@ with tempfile.TemporaryDirectory(prefix='goccia-run262-test-') as tmp:
             p.returncode != 0 and 'web-tooling-sample DIGEST 1:abc123 | exit 1 DIGEST 1:abc123' in p.stdout,
             f'rc={p.returncode} out={p.stdout!r} err={p.stderr!r}',
         )
+
+    # a bundle the table does not list: one that fails must not pass unseen
+    wt_unlisted = os.path.join(tmp, 'wt-unlisted')
+    write_file(os.path.join(wt_unlisted, 'web-tooling-sample.js'), 'console.log("DIGEST 1:abc123");\n')
+    write_file(os.path.join(wt_unlisted, 'web-tooling-zz.js'), 'throw new Error("unlisted");\n')
+    p = run_cmd(['sh', GATE, 'wt-unlisted', 'base'], env=dict(env_wt_ok, GOCCIA_WT_DIR=wt_unlisted))
+    check(
+        'gate-unlisted-bundle-fails',
+        p.returncode != 0 and "digests 2 mismatch: ['web-tooling-zz']" in p.stdout,
+        f'rc={p.returncode} out={p.stdout!r} err={p.stderr!r}',
+    )
 
 if fails:
     print(f'run262-test: {fails} failed, {passed} passed')

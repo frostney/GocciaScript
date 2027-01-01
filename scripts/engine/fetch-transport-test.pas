@@ -436,6 +436,12 @@ begin
   Refused(Response(200, 'OK', [], '', '/relative'), 'fetch transport answered an invalid URL', 'a relative final URL');
   Refused(Response(200, 'OK', [], '', 'http://exa mple.test/'), 'fetch transport answered an invalid URL',
     'a final URL whose host the URL parser refuses');
+  Refused(Response(200, 'OK', [], '', 'http://a%00.test/'), 'fetch transport answered an invalid URL',
+    'a final URL whose host decodes to a forbidden code point');
+  Refused(Response(200, 'OK', [], '', 'http://'#$0300'x.test/'), 'fetch transport answered an invalid URL',
+    'a final URL whose host ToASCII refuses');
+  Refused(Response(200, 'OK', [], '', 'http://u@example.test/'), 'fetch transport answered an invalid URL',
+    'a final URL with a username');
   Refused(Response(200, 'OK', [], 'hello', ''), 'HTTP response body exceeds 4 byte limit', 'a body over the ceiling', 4);
   { a body the response does not keep is not held to the ceiling }
   T.Answer := Response(204, 'No Content', [], 'hello', '');
@@ -540,11 +546,22 @@ end;
 
 { what fetch() or the built-in client refuses never reaches the transport }
 procedure CheckRefusedFirst;
-var T: TTestTransport; Ref: IGocciaFetchTransport; Out_: string;
+const
+  BAD_HOSTS: array[0..4] of string = ('http://example.com%00.evil.test/', 'http://a%2Fb.evil.test/',
+    'http://a%25.evil.test/', 'http://1.2.3.4.5/', 'http://\u0300x.evil.test/');
+var T: TTestTransport; Ref: IGocciaFetchTransport; Out_, URL: string;
 begin
   T := TTestTransport.Create(mRespond);
   Ref := T;
   Check(Pos('threw TypeError: Invalid fetch URL', RunWith(Ref, 'await fetch("http://");')) = 1, 'an invalid URL');
+  Expect(LastAudit, 'net.fetch deny', 'the audit trail of an invalid URL');
+  { new URL() refuses these hosts too: nothing is allowed or dispatched, with every host granted }
+  for URL in BAD_HOSTS do
+  begin
+    Out_ := RunWith(Ref, 'await fetch("' + URL + '");', 0, 0, True);
+    Check(Pos('threw TypeError: Invalid fetch URL', Out_) = 1, URL + ' is an invalid URL: ' + Out_);
+    Expect(LastAudit, 'net.fetch deny', URL + ' is audited as a refusal');
+  end;
   Out_ := RunWith(Ref, 'await fetch("http://other.test/x");');
   Check(Pos('threw PermissionDenied', Out_) = 1, 'a host the capability does not allow: ' + Out_);
   Expect(LastAudit, 'net.fetch deny', 'a refused host''s audit trail');
@@ -558,8 +575,7 @@ begin
   Check(Pos('threw TypeError', RunWith(Ref, 'await fetch("ftp://example.test/x");')) = 1,
     'an unsupported scheme is the client''s TypeError');
   Out_ := RunWith(Ref, 'await fetch("http://[2606:4700::1%25eth0]:8080/");', 0, 0, True);
-  { the URL Standard refuses a zone identifier in an IPv6 literal, so fetch() rejects the URL once net allows its
-    host (ADR 0374); the client's own refusal of it stays behind that }
+  { the URL Standard refuses a zone identifier in an IPv6 literal }
   Check(Pos('threw TypeError: Invalid fetch URL', Out_) = 1,
     'a scoped IPv6 literal is an invalid URL: ' + Out_);
   Out_ := RunWith(Ref, 'await fetch("http://example.test/x", { headers: { "x-a": "a\u0001b" } });');

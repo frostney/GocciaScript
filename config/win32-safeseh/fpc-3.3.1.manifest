@@ -100,7 +100,11 @@ FPC-SAFESEH 2
 #   compiler-generated frames and remove them again. The frames are for
 #   __FPC_finally_handler, __FPC_except_handler or __FPC_on_handler, as before.
 # - No new handler is defined or installed, so the audits above hold.
-version 3.3.1+23
+#
+# 3.3.1+24 (patches 0325 to 0356, over one build; none is about Win32 exception
+# handling): each of the 142 objects below hashes the same as in 3.3.1+23, so
+# the audits above hold.
+version 3.3.1+24
 target i386-win32
 
 object fcl-base/contnrs.o d428913b0f1e5df6305e272ea1f0761e4b1cc9920caa64d7bb259255c9e7482d

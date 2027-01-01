@@ -58,7 +58,6 @@ uses
   Goccia.FileExtensions,
   Goccia.HostEnvironment,
   Goccia.JSX.Transformer,
-  Goccia.Modules.Configuration,
   Goccia.Modules.Resolver,
   Goccia.ScriptLoader.Globals,
   Goccia.Packages.Address,
@@ -151,7 +150,6 @@ type
     FCompileProfiler: TGocciaCompileProfiler;
     function JobCount(const AFileCount: Integer): Integer;
     procedure SetVirtualTimers(const AEngine: TGocciaEngine; const AFileConfig: TConfigEntryArray);
-    function SandboxDeterministic: Boolean;
     procedure ConfigureSandboxEngine(const ARun: TGocciaSandboxRun);
     function FormatSandboxFailure(const ARun: TGocciaSandboxRun; const AResult: TGocciaRunResult): string;
     function ResolveSandboxEntry(const AHost: TGocciaSandboxHost; const ARequest: TGocciaSandboxModeRequest): string;
@@ -167,7 +165,7 @@ type
     function DefineCommandLineVirtualModules(const AEngine: TGocciaEngine; out AError: string): Boolean;
     function FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
       AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
-      AFrames, ASuggestions, AColor: Boolean): string;
+      AFrames, ASuggestions, AColor: Boolean; const ALineBreak: string = sLineBreak): string;
     procedure RunSource(const AFileName: string; const ASource: TStringList; AReportIndex: Integer = -1);
     procedure RunFilesParallel(const AFiles: TStringList);
     { a parallel file whose source does not load: its report, the class and message of the failure (as
@@ -548,10 +546,11 @@ begin
     EmitApplicationAudit(gckImportProviderInstall, gcdDeny, ASubject, AReason);
 end;
 
-{ The import map is --import-map when given, which install mode never edits, else the goccia.json found walking up
-  from the working directory (created by --add when there is none). A root config in another format keeps the
-  import map from being edited too. The capability set is the command line's plus the trusted requests of the
-  config governing the import map, as for a run. }
+{ The import map is the one that the import-map option names, which install mode never edits, else the goccia.json
+  found walking up from the working directory (created by --add when there is none). A root config in another format
+  keeps the import map from being edited too. The capability set is the command line's plus the trusted requests of
+  the config governing the import map, as for a run. The root config governs a map that a config names: the config
+  nearest to that map can be another one, or none when a base config outside the project declares it. }
 procedure TGocciaRunnerApp.RunInstallMode;
 var
   Capabilities: TGocciaCapabilities;
@@ -563,7 +562,8 @@ var
   Keys: TStringList;
   I: Integer;
 begin
-  if EngineOptions.ImportMap.Present then
+  { an empty value names no map, as for a run (ConfigureModuleResolver) }
+  if EngineOptions.ImportMap.ValueOr('') <> '' then
   begin
     ImportMapPath := ExpandHostFileName(EngineOptions.ImportMap.Value);
     Editable := False;
@@ -571,12 +571,12 @@ begin
   else
   begin
     ImportMapPath := TGocciaModuleResolver.DiscoverProjectConfig(HostCurrentDirectory);
-    { runs read imports only from goccia.json or --import-map, so a root config in another format holds no import
-      map install mode could maintain }
+    { runs read imports only from goccia.json or a named import map, so a root config in another format holds no
+      import map install mode could maintain }
     if (RootConfigPath <> '') and ((ImportMapPath = '') or
        not SameFileName(ExpandFileName(RootConfigPath), ImportMapPath)) then
       raise TCLIUsageError.CreateFmt('%s is the root config, but imports are read only from goccia.json or ' +
-        '--import-map; put them in a goccia.json, or pass --import-map', [RootConfigPath]);
+        'an import map; put them in a goccia.json, or name a map with --import-map or its "import-map"', [RootConfigPath]);
     if ImportMapPath = '' then
       ImportMapPath := IncludeTrailingPathDelimiter(HostCurrentDirectory) + PROJECT_IMPORT_MAP_NAME;
     Editable := True;
@@ -619,8 +619,16 @@ begin
   Request.CheckRefs := FCheckRefs.Present;
   Request.AcceptMovedTags := FAcceptMovedTags.Present;
 
-  ValidateFileConfig(ImportMapPath);
-  Capabilities := ResolveEngineCapabilities(DiscoverFileConfigPath(ImportMapPath), ImportMapPath);
+  if not Editable and not EngineOptions.ImportMap.FromCommandLine then
+  begin
+    VerifyRootConfig;
+    Capabilities := ResolveEngineCapabilities('');
+  end
+  else
+  begin
+    ValidateFileConfig(ImportMapPath);
+    Capabilities := ResolveEngineCapabilities(DiscoverFileConfigPath(ImportMapPath), ImportMapPath);
+  end;
 
   Transport := TGocciaHTTPProviderTransport.Create;
   try
@@ -723,16 +731,12 @@ end;
   engines (the root and each runScript child, ConfigureSandboxEngine) read only the import map and the command line's
   --modules }
 procedure TGocciaRunnerApp.AddPerFileInputs(const AInputs: TStrings);
-var
-  I: Integer;
 begin
   if FSandboxActive then
   begin
-    if EngineOptions.ImportMap.Present then
-      AInputs.Add(EngineOptions.ImportMap.LongName + '=' + EngineOptions.ImportMap.Value);
+    AddOptionInputs(AInputs, EngineOptions.ImportMap);
     if EngineOptions.ModuleManifests.FromCommandLine then
-      for I := 0 to EngineOptions.ModuleManifests.Values.Count - 1 do
-        AInputs.Add(EngineOptions.ModuleManifests.LongName + '=' + EngineOptions.ModuleManifests.Values[I]);
+      AddOptionInputs(AInputs, EngineOptions.ModuleManifests);
     Exit;
   end;
   AddEngineOptionInputs(AInputs);
@@ -940,16 +944,16 @@ end;
 
 function TGocciaRunnerApp.FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
-  AFrames, ASuggestions, AColor: Boolean): string;
+  AFrames, ASuggestions, AColor: Boolean; const ALineBreak: string = sLineBreak): string;
 begin
   { a host-mode file's limits are its engine's, resolved with its own config; a sandbox run's come from the command
     line and the root config, which a child's remaining time does not change in the report }
   if FSandboxActive or not Assigned(AEngine) then
     Result := Goccia.CLI.FileEngine.FailureText(AFileName, AResult, ASource, AEngine, AWithheld, AFrameSource, AFrames,
-      ASuggestions, AColor, EngineOptions.Timeout.ValueOr(0), EngineOptions.MaxInstructions.ValueOr(0))
+      ASuggestions, AColor, EngineOptions.Timeout.ValueOr(0), EngineOptions.MaxInstructions.ValueOr(0), ALineBreak)
   else
     Result := Goccia.CLI.FileEngine.FailureText(AFileName, AResult, ASource, AEngine, AWithheld, AFrameSource, AFrames,
-      ASuggestions, AColor, AEngine.TimeoutMs, AEngine.MaxInstructions);
+      ASuggestions, AColor, AEngine.TimeoutMs, AEngine.MaxInstructions, ALineBreak);
 end;
 
 procedure TGocciaRunnerApp.ReportFailure(const AFileName: string;
@@ -1061,7 +1065,7 @@ begin
     if Entry.Value <> '' then
     begin
       Written := Entry.Value;
-      Result := ConfigInputPath(Entry.Value, Entry.SourcePath);
+      Result := ResolveConfigPath(Entry.Value, Entry.SourcePath);
     end;
   end;
   if Result = '' then
@@ -1096,7 +1100,6 @@ var
   Report: TGocciaFileReport;
   Resolver: TGocciaModuleResolver;
   Grant: TGocciaImportGrant;
-  AliasBaseDirectory: string;
   GlobalsError: string;
   HeapStart: THeapStatus;
   MemoryStart: TGocciaMemoryStats;
@@ -1149,12 +1152,7 @@ begin
     { --prefer-bytecode (or the config key): an import of a source file takes its .gbc companion when there is
       one (docs/bytecode-loading.md) }
     Resolver.PreferBytecodeCompanions := ResolveFlagOption(FPreferBytecode, FileConfig);
-    if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-      AliasBaseDirectory := HostCurrentDirectory
-    else
-      AliasBaseDirectory := ExtractFilePath(RootConfigPath);
-    ConfigureModuleResolver(Resolver, AFileName, EngineOptions.ImportMap.ValueOr(''),
-      EngineOptions.Aliases.Values, AliasBaseDirectory);
+    ConfigureResolver(Resolver, AFileName);
     { --coverage: this thread's tracker, the file registered in the run's }
     if Assigned(FCoverageMain) then
     begin
@@ -1207,8 +1205,9 @@ begin
         Engine.OnConsole := Capture.Emit;
       end;
       Engine.FailOnUnhandledRejection := True;
-      Engine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, FileConfig) or
-        FProfileDeterministic.Present;
+      ApplyDeterministic(Engine, EngineOptions, FileConfig);
+      if FProfileDeterministic.Present then
+        Engine.Deterministic := True;
       { a file's set-up the options refuse fails that file, as GocciaRunner's per-file handler reports it }
       try
         { the audit log opens with the engine's capability set, before anything of the file runs }
@@ -1805,15 +1804,6 @@ end;
   file }
 { ---- sandbox mode ---- }
 
-{ --deterministic in sandbox mode: only the root config, already merged into the options, governs a sandbox run }
-function TGocciaRunnerApp.SandboxDeterministic: Boolean;
-var
-  EmptyConfig: TConfigEntryArray;
-begin
-  EmptyConfig := nil;
-  Result := ResolveFlagOption(EngineOptions.Deterministic, EmptyConfig);
-end;
-
 { the engine of a sandbox run (the root or a nested child), as GocciaRunner's ConfigureSandboxEngine: the root
   config's settings (a per-file config walk from a sandbox path would climb the host filesystem), the audit log
   (the root's effective capabilities, a child's decisions to the same sink), the command line's virtual modules
@@ -1919,7 +1909,7 @@ end;
 function TGocciaRunnerApp.FormatSandboxFailure(const ARun: TGocciaSandboxRun; const AResult: TGocciaRunResult): string;
 begin
   Result := FailureText(ARun.EntryPath, AResult, ARun.Source, ARun.Engine, '', ARun.Context.Fs,
-    ARun.Parent = nil, ARun.Parent = nil, False);
+    ARun.Parent = nil, ARun.Parent = nil, False, ARun.LineBreak);
 end;
 
 { The sandbox path to run. A host entry inside a copied input runs from there; any other host entry is copied,
@@ -2088,7 +2078,7 @@ var
   Entries: TConfigEntryArray;
   Entry: TConfigEntry;
   Limits: array[0..1] of TInt64Option;
-  I: Integer;
+  I, J: Integer;
 begin
   if RootConfigPath = '' then
     Exit;
@@ -2097,8 +2087,15 @@ begin
   Limits[1] := SandboxOptions.MaxFsNodes;
   for I := 0 to High(Limits) do
   begin
-    if Limits[I].FromCommandLine or not TryFindConfigEntry(Entries, Limits[I].LongName, Entry) then
+    if Limits[I].FromCommandLine then
       Continue;
+    { TryFindConfigEntry would pass over a null or an object, and the sandbox would run with the default limit. }
+    J := 0;
+    while (J <= High(Entries)) and (Entries[J].Key <> Limits[I].LongName) do
+      Inc(J);
+    if J > High(Entries) then
+      Continue;
+    Entry := Entries[J];
     if Entry.InArray or (Entry.Kind in [cvkObject, cvkUnsupported, cvkEmptyArray]) then
       raise TParseError.CreateFmt('%s: "%s" must be a single value', [Entry.SourcePath, Entry.Key]);
     try
@@ -2138,8 +2135,8 @@ begin
         Break;
       end;
     end;
-  { sandbox mode resolves only the command line's import map, so the root config's provider entries do nothing
-    there }
+  { sandbox mode resolves only a map that --import-map or the root config's import-map names, so the provider entries
+    of the root config's own imports do nothing there }
   for J := 0 to High(Entries) do
     if (Copy(Entries[J].Key, 1, Length(IMPORTS_CONFIG_PREFIX)) = IMPORTS_CONFIG_PREFIX) and
        IsProviderAddress(Entries[J].Value) then
@@ -2172,8 +2169,9 @@ begin
     WriteLn(ErrOutput, ARequest.Notes[I]);
 
   { under --deterministic the filesystem's timestamps read the clock the engines' deterministic profile reads, set
-    before the inputs are copied in, so they carry it too }
-  if SandboxDeterministic then
+    before the inputs are copied in, so they carry it too. Only the root config, already merged into the options,
+    governs a sandbox run }
+  if EngineOptions.Deterministic.Present then
     HostClock := TGocciaHostEnvironment.DeterministicClock
   else
     HostClock := nil;
@@ -2194,7 +2192,8 @@ begin
     AddSandboxAliases(EngineOptions.Aliases, Host.Aliases);
     { filtered to net by HonoredCapabilities }
     Host.RootCapabilities := ResolveEngineCapabilities('');
-    Host.Deterministic := SandboxDeterministic;
+    Host.Deterministic := EngineOptions.Deterministic.Present;
+    Host.DeterministicSeed := EngineOptions.Deterministic.ValueOr(0);
     Host.OnConfigureEngine := ConfigureSandboxEngine;
     Host.OnFormatFailure := FormatSandboxFailure;
     { only --print reads the root run's value }

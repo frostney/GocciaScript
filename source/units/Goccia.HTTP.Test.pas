@@ -16,17 +16,10 @@ uses
 type
   THTTPTests = class(TTestSuite)
   private
-    procedure TestCanonicalAuthorityParsing;
-    procedure TestNonASCIIHostKeepsItsWholeAuthority;
-    procedure TestAuditAuthorityOmitsUserInfo;
-    procedure TestRejectsAmbiguousAuthority;
-    procedure TestAcceptsValidIPv6Literals;
-    procedure TestRejectsNonIPv6BracketedAuthority;
-    procedure TestAcceptsValidSchemes;
-    procedure TestRejectsMalformedScheme;
-    procedure TestRejectsRequestTargetControls;
+    procedure TestPartsAreTheParsersOwn;
+    procedure TestRefusesWhatTheParserRefuses;
+    procedure TestVerdicts;
     procedure TestNormalizesRequestURL;
-    procedure TestHostRefusals;
     procedure TestResolvesRedirectLocation;
     procedure TestRequestOptions;
     procedure TestHeaderText;
@@ -35,36 +28,26 @@ type
     procedure SetupTests; override;
   end;
 
-{ As fetchCheck reads a host: a scheme that is not http(s) is refused later. }
-function HostOf(const AURL: string): string;
+function Rejects(const AURL: string): Boolean;
 begin
-  Result := ParseHTTPRequestURL(AURL, False).Host;
+  Result := False;
+  try
+    ParseHTTPRequestURL(AURL, False);
+  except
+    on E: EHTTPError do
+      Result := True;
+  end;
 end;
 
 procedure THTTPTests.SetupTests;
 begin
-  Test('Canonical authority parsing',
-    TestCanonicalAuthorityParsing);
-  Test('A non-ASCII host keeps its whole authority',
-    TestNonASCIIHostKeepsItsWholeAuthority);
-  Test('Audit authority omits userinfo',
-    TestAuditAuthorityOmitsUserInfo);
-  Test('Rejects ambiguous authority',
-    TestRejectsAmbiguousAuthority);
-  Test('Accepts valid IPv6 literals',
-    TestAcceptsValidIPv6Literals);
-  Test('Rejects non-IPv6 bracketed authority',
-    TestRejectsNonIPv6BracketedAuthority);
-  Test('Accepts valid URI schemes',
-    TestAcceptsValidSchemes);
-  Test('Rejects malformed URI scheme',
-    TestRejectsMalformedScheme);
-  Test('Rejects request-target controls',
-    TestRejectsRequestTargetControls);
+  Test('The parts of a request URL are the URL parser''s',
+    TestPartsAreTheParsersOwn);
+  Test('Refuses every URL the URL parser refuses',
+    TestRefusesWhatTheParserRefuses);
+  Test('Tells the refusals of a URL apart', TestVerdicts);
   Test('Normalizes a request URL by the URL Standard',
     TestNormalizesRequestURL);
-  Test('Refuses the hosts it cannot resolve before resolving them',
-    TestHostRefusals);
   Test('Resolves a redirect Location against the response URL',
     TestResolvesRedirectLocation);
   Test('A request starts from the limits of GocciaScript',
@@ -74,156 +57,162 @@ begin
   Test('Sends its own User-Agent unless the headers name one', TestUserAgent);
 end;
 
-procedure THTTPTests.TestCanonicalAuthorityParsing;
-begin
-  Expect<string>(HostOf(
-    'http://API.Example.COM:8080/path?q=1')).ToBe('api.example.com');
-  Expect<string>(HostOf(
-    'https://[2001:db8::1]/resource')).ToBe('2001:db8::1');
-end;
+procedure THTTPTests.TestPartsAreTheParsersOwn;
 
-{ under the applications' string manager (Goccia.ProcessEncoding, which this program uses) a character outside the code
-  page converts to '?' in an `in` test, so a non-ASCII host once ended at its first non-ASCII character }
-procedure THTTPTests.TestNonASCIIHostKeepsItsWholeAuthority;
-var
-  Parsed: THTTPParsedURL;
-begin
-  Parsed := ParseHTTPRequestURL('http://ex' + #$00E4 + 'mple.test/a?b#c');
-  Expect<string>(Parsed.Host).ToBe('ex' + #$00E4 + 'mple.test');
-  Expect<string>(Parsed.Path).ToBe('/a?b');
-  Expect<string>(ParseHTTPRequestURL('http://ex' + #$0100 + 'mple.test/').Host).ToBe('ex' + #$0100 + 'mple.test');
-  Expect<string>(ParseHTTPRequestURL('http://' + #$65E5 + #$672C + '.test:8080/').Host).ToBe(#$65E5 + #$672C + '.test');
-  Expect<Integer>(ParseHTTPRequestURL('http://' + #$65E5 + #$672C + '.test:8080/').Port).ToBe(8080);
-  // the userinfo ends at the authority's last '@', counted in the string's own code units
-  Expect<string>(HTTPURLAuditHost('http://us' + #$00E4 + 'er:p' + #$00E4 + 'ss@Blocked.Test/x')).ToBe('blocked.test');
-end;
-
-procedure THTTPTests.TestAuditAuthorityOmitsUserInfo;
-begin
-  Expect<string>(HTTPURLAuditHost(
-    'http://user:password@Blocked.Test/private?token=secret')).ToBe(
-    'blocked.test');
-end;
-
-procedure THTTPTests.TestRejectsAmbiguousAuthority;
-var
-  Raised: Boolean;
-begin
-  Raised := False;
-  try
-    HostOf('http://allowed.example@127.0.0.1/');
-  except
-    on E: EHTTPError do
-      Raised := True;
-  end;
-  Expect<Boolean>(Raised).ToBe(True);
-end;
-
-{ Valid IPv6 literals must survive bracket stripping unchanged — including a
-  compressed loopback and a percent-encoded zone id (RFC 6874). Regression
-  guard for the bracket-content plausibility check. }
-procedure THTTPTests.TestAcceptsValidIPv6Literals;
-begin
-  Expect<string>(HostOf('http://[2001:db8::1]/')).ToBe('2001:db8::1');
-  Expect<string>(HostOf('http://[::1]/')).ToBe('::1');
-  Expect<string>(HostOf(
-    'http://[fe80::1%25eth0]/')).ToBe('fe80::1%25eth0');
-end;
-
-{ A bracketed authority whose content is not a plausible IPv6 literal must
-  raise, so a hostname like [allowed.example] can never masquerade as a valid
-  host and slip past the invalid-URL reject+audit path. }
-procedure THTTPTests.TestRejectsNonIPv6BracketedAuthority;
-
-  function Rejects(const AURL: string): Boolean;
+  procedure Check(const AURL, AHost: string; const APort: Integer;
+    const APath: string);
+  var
+    Parsed: THTTPParsedURL;
   begin
-    Result := False;
-    try
-      HostOf(AURL);
-    except
-      on E: EHTTPError do
-        Result := True;
-    end;
+    Parsed := ParseHTTPRequestURL(AURL, False);
+    Expect<string>(Parsed.Host).ToBe(AHost);
+    Expect<Integer>(Parsed.Port).ToBe(APort);
+    Expect<string>(Parsed.Path).ToBe(APath);
   end;
 
 begin
+  Check('http://API.Example.COM:8080/path?q=1#f', 'api.example.com', 8080,
+    '/path?q=1');
+  Check('https://example.com', 'example.com', 443, '/');
+  Check('http://example.com?', 'example.com', 80, '/?');
+  Check('https://[2001:DB8:0::1]/resource', '2001:db8::1', 443, '/resource');
+  Check('http://0x7f.1/', '127.0.0.1', 80, '/');
+  Check('http://ex%41mple.test/a b', 'example.test', 80, '/a%20b');
+  // The host a script wrote is decoded and converted before it is judged.
+  Check('http://ex' + WideChar($00E4) + 'mple.test/a?b#c',
+    'xn--exmple-cua.test', 80, '/a?b');
+  Check('http://' + WideChar($FF11) + '27.0.0.1/', '127.0.0.1', 80, '/');
+  // The parser removes tabs and line breaks, so none reaches the request.
+  Check(' http://example.com/pa'#13#10'th'#9' ', 'example.com', 80, '/path');
+  Check('http:\\example.com\a', 'example.com', 80, '/a');
+  Check('http:example.com', 'example.com', 80, '/');
+  // Without ARequireSupportedScheme another scheme's host is given too.
+  Check('ftp://0x7f.1/x', '127.0.0.1', 80, '/x');
+  Check('custom+v1.0://Allowed.Example/', 'allowed.example', 80, '/');
+end;
+
+procedure THTTPTests.TestRefusesWhatTheParserRefuses;
+const
+  { The forbidden domain code points (URL Standard, section 3.1) a URL can hold
+    percent-encoded in its host: C0 controls, space, # / : < > ? @ [ \ ] ^ |
+    percent and DEL. }
+  FORBIDDEN: array[0..15] of Byte = ($20, $23, $25, $2F, $3A, $3C, $3E, $3F,
+    $40, $5B, $5C, $5D, $5E, $7C, $7F, $1F);
+var
+  I: Integer;
+  Encoded: string;
+begin
+  for I := 0 to $1F do
+    Expect<Boolean>(Rejects('http://a%' + IntToHex(I, 2) + '.evil.test/'))
+      .ToBe(True);
+  for I := Low(FORBIDDEN) to High(FORBIDDEN) do
+  begin
+    Encoded := '%' + IntToHex(FORBIDDEN[I], 2);
+    Expect<Boolean>(Rejects('http://a' + Encoded + 'b.evil.test/')).ToBe(True);
+    Expect<Boolean>(Rejects('http://a.evil.test' + Encoded + '/')).ToBe(True);
+  end;
+  Expect<Boolean>(Rejects('http://a b.test/')).ToBe(True);
+  Expect<Boolean>(Rejects('http://a%zz.test/')).ToBe(True);
+  // An IPv4 address that is none, and what only looks like an IPv6 literal.
+  Expect<Boolean>(Rejects('http://1.2.3.4.5/')).ToBe(True);
+  Expect<Boolean>(Rejects('http://256.1.1.1/')).ToBe(True);
+  Expect<Boolean>(Rejects('http://a.0x/x')).ToBe(True);
   Expect<Boolean>(Rejects('http://[allowed.example]/')).ToBe(True);
-  Expect<Boolean>(Rejects('http://[example]/')).ToBe(True);
   Expect<Boolean>(Rejects('http://[]/')).ToBe(True);
-  Expect<Boolean>(Rejects('http://[fe80::1%]/')).ToBe(True);
-end;
-
-{ A syntactically valid RFC 3986 scheme must parse even when it is not http(s):
-  HostOf passes ARequireSupportedScheme=False, so a non-HTTP scheme like
-  `file` or `custom+v1.0` canonicalizes to its host rather than being rejected. }
-procedure THTTPTests.TestAcceptsValidSchemes;
-begin
-  Expect<string>(HostOf('http://allowed.example/')).ToBe('allowed.example');
-  Expect<string>(HostOf(
-    'https://allowed.example/')).ToBe('allowed.example');
-  Expect<string>(HostOf('file://allowed.example/')).ToBe('allowed.example');
-  Expect<string>(HostOf(
-    'custom+v1.0://allowed.example/')).ToBe('allowed.example');
-end;
-
-{ A scheme that violates RFC 3986 syntax — empty, a non-letter first character,
-  an illegal character, or absent entirely — must raise before host extraction,
-  so a malformed URL can never leak a bare host past the fetch invalid-URL
-  reject+audit path. }
-procedure THTTPTests.TestRejectsMalformedScheme;
-
-  function Rejects(const AURL: string): Boolean;
-  begin
-    Result := False;
-    try
-      HostOf(AURL);
-    except
-      on E: EHTTPError do
-        Result := True;
-    end;
-  end;
-
-begin
+  Expect<Boolean>(Rejects('http://[::1%25eth0]/')).ToBe(True);
+  Expect<Boolean>(Rejects('http://[::1/')).ToBe(True);
+  // A label ToASCII refuses: it starts with a combining mark.
+  Expect<Boolean>(Rejects('http://' + WideChar($0300) + 'x.test/')).ToBe(True);
+  Expect<Boolean>(Rejects('http://%CC%80x.test/')).ToBe(True);
+  // Empty hosts, ports and schemes that are none.
+  Expect<Boolean>(Rejects('http://')).ToBe(True);
+  Expect<Boolean>(Rejects('http://:80/')).ToBe(True);
+  Expect<Boolean>(Rejects('http://a:65536/')).ToBe(True);
+  Expect<Boolean>(Rejects('http://a:$50/')).ToBe(True);
   Expect<Boolean>(Rejects('://allowed.example')).ToBe(True);
   Expect<Boolean>(Rejects('ht*tp://allowed.example')).ToBe(True);
   Expect<Boolean>(Rejects('1http://x')).ToBe(True);
   Expect<Boolean>(Rejects('allowed.example')).ToBe(True);
 end;
 
-procedure THTTPTests.TestRejectsRequestTargetControls;
-var
-  Raised: Boolean;
-begin
-  Raised := False;
-  try
-    HostOf('http://example.com/path' + #13 + #10 + 'Injected: yes');
-  except
-    on E: EHTTPError do
-      Raised := True;
+procedure THTTPTests.TestVerdicts;
+
+  procedure Check(const AURL: string; const AVerdict: TGocciaRequestURLVerdict;
+    const AHost, ARefusal: string);
+  var
+    Parsed: THTTPParsedURL;
+    Serialized: string;
+    Verdict: TGocciaRequestURLVerdict;
+  begin
+    Verdict := ReadHTTPRequestURL(AURL, Parsed, Serialized);
+    Expect<Boolean>(Verdict = AVerdict).ToBe(True);
+    Expect<string>(Parsed.Host).ToBe(AHost);
+    Expect<string>(RequestURLRefusal(Verdict, AURL, Parsed)).ToBe(ARefusal);
+    Expect<Boolean>(Serialized = '').ToBe(AVerdict = ruvInvalid);
   end;
-  Expect<Boolean>(Raised).ToBe(True);
+
+begin
+  Check('http://a.test/', ruvAccepted, 'a.test', '');
+  // The host an audit names for a URL with user information.
+  Check('http://user:password@Blocked.Test/private?token=secret',
+    ruvCredentials, 'blocked.test', 'userinfo is not allowed');
+  Check('http://allowed.example@127.0.0.1/', ruvCredentials, '127.0.0.1',
+    'userinfo is not allowed');
+  Check('ftp://a.test/', ruvUnsupportedScheme, 'a.test',
+    'Unsupported scheme: ftp');
+  Check('about:blank', ruvUnsupportedScheme, '', 'Unsupported scheme: about');
+  Check('http://a.test:0/', ruvPortZero, 'a.test',
+    'port 0 cannot be requested');
+  Check('http://a%2Fb.test/', ruvInvalid, '',
+    '''http://a%2Fb.test/'' is not a valid URL');
+  // A refusal repeats the URL without its line breaks and controls.
+  Check('http://a'#10'%2F'#9'b.test/'#1, ruvInvalid, '',
+    '''http://a\u000A%2F\u0009b.test/\u0001'' is not a valid URL');
+  Expect<string>(EscapeControlCharacters('/caf' + WideChar($E9) + #$007F +
+    WideChar($0085) + WideChar($2028) + '/' + WideChar($4E2D))).ToBe('/caf' +
+    WideChar($E9) + '\u007F\u0085\u2028/' + WideChar($4E2D));
+  // Of a long URL a refusal repeats the start, never half a surrogate pair.
+  Expect<string>(QuoteRequestURL(StringOfChar('a', 500)))
+    .ToBe('''' + StringOfChar('a', 500) + '''');
+  Expect<string>(QuoteRequestURL(StringOfChar('a', 501)))
+    .ToBe('''' + StringOfChar('a', 500) + WideChar($2026) + '''');
+  Expect<string>(QuoteRequestURL(StringOfChar('a', 499) + WideChar($D83D) +
+    WideChar($DCA9))).ToBe('''' + StringOfChar('a', 499) + WideChar($2026) +
+    '''');
+  // A URL without a host names nothing to connect to, whatever its scheme.
+  Expect<Boolean>(Rejects('about:blank')).ToBe(True);
+  Expect<Boolean>(Rejects('file:///x')).ToBe(True);
 end;
 
 procedure THTTPTests.TestNormalizesRequestURL;
 const
-  TWICE_INPUTS: array[0..9] of string = ('http://a%2541/x',
-    'http://EX%2541MPLE.test/', 'http://a%252e/', 'http://xn--a%2525/',
-    'http://ex%41mple.test/', 'http://0x7f.1/a', 'http://[0:0::1]/',
-    'HTTP://Example.COM/a/./b', 'http://caf%C3%A9/a/./b',
-    'http://%CC%80x.test/');
+  TWICE_INPUTS: array[0..5] of string = ('http://ex%41mple.test/',
+    'http://0x7f.1/a', 'http://[0:0::1]/', 'HTTP://Example.COM/a/./b',
+    'http://caf%C3%A9/a/./b', 'http://h/%2541?%zz');
 var
   I: Integer;
+
+  function Refused(const AURL: string): Boolean;
+  begin
+    Result := False;
+    try
+      NormalizeHTTPRequestURL(AURL);
+    except
+      on E: EHTTPError do
+        Result := True;
+    end;
+  end;
+
 begin
   Expect<string>(NormalizeHTTPRequestURL('HTTP://Example.COM/a/./b/../c?x=1#f'))
     .ToBe('http://example.com/a/c?x=1');
   Expect<string>(NormalizeHTTPRequestURL('http://h/a/%2e/%2E%2e/b'))
     .ToBe('http://h/b');
-  // What the client's own checks decide stays as given.
-  Expect<string>(NormalizeHTTPRequestURL('ftp://h/a/./b'))
-    .ToBe('ftp://h/a/./b');
-  Expect<string>(NormalizeHTTPRequestURL('http://h/a/./b' + #10 + 'x'))
-    .ToBe('http://h/a/./b' + #10 + 'x');
-  Expect<string>(NormalizeHTTPRequestURL('not a url')).ToBe('not a url');
+  // No line break of the URL reaches the request line.
+  Expect<string>(NormalizeHTTPRequestURL('http://h/a' + #13#10 + 'x: y'))
+    .ToBe('http://h/ax:%20y');
+  Expect<string>(NormalizeHTTPRequestURL('http://h/a' + #1 + 'b'))
+    .ToBe('http://h/a%01b');
   // Non-ASCII path and query code points are percent-encoded as UTF-8.
   Expect<string>(NormalizeHTTPRequestURL(
     'http://h/caf' + WideChar($00E9) + '/../x/' + WideChar($0100) +
@@ -236,57 +225,42 @@ begin
   // U+012F has the low byte of '/', and is still part of the host.
   Expect<string>(NormalizeHTTPRequestURL('http://h' + WideChar($012F) +
     'x/a/./b')).ToBe('http://xn--hx-bpa/a/b');
-  // One ToASCII refuses, a label that starts with a combining mark, keeps its
-  // code points for the client to refuse.
-  Expect<string>(NormalizeHTTPRequestURL('http://' + WideChar($0300) +
-    'x.test/a/./b')).ToBe('http://' + WideChar($0300) + 'x.test/a/b');
   // An IPv4 or IPv6 host is serialized as the URL Standard serializes it.
   Expect<string>(NormalizeHTTPRequestURL('http://0x7f.1/a'))
     .ToBe('http://127.0.0.1/a');
   Expect<string>(NormalizeHTTPRequestURL('http://[0:0::1]:8080/a'))
     .ToBe('http://[::1]:8080/a');
-  // A host the parser refuses, such as one that percent-decodes to a
-  // forbidden domain code point, stays as given.
-  Expect<string>(NormalizeHTTPRequestURL('http://a%2541/x'))
-    .ToBe('http://a%2541/x');
-  Expect<string>(NormalizeHTTPRequestURL('http://EX%2541MPLE.test/'))
-    .ToBe('http://EX%2541MPLE.test/');
-  Expect<string>(NormalizeHTTPRequestURL('http://a%252e/'))
-    .ToBe('http://a%252e/');
-  Expect<string>(NormalizeHTTPRequestURL('http://xn--a%2525/'))
-    .ToBe('http://xn--a%2525/');
-  // So normalizing a second time changes nothing.
-  for I := Low(TWICE_INPUTS) to High(TWICE_INPUTS) do
-    Expect<string>(NormalizeHTTPRequestURL(NormalizeHTTPRequestURL(
-      TWICE_INPUTS[I]))).ToBe(NormalizeHTTPRequestURL(TWICE_INPUTS[I]));
   Expect<string>(NormalizeHTTPRequestURL('http://ex%41mple.test/'))
     .ToBe('http://example.test/');
   // A percent-encoded non-ASCII host is decoded, then given its ASCII form.
   Expect<string>(NormalizeHTTPRequestURL('http://caf%C3%A9/a/./b'))
     .ToBe('http://xn--caf-dma/a/b');
-  Expect<string>(NormalizeHTTPRequestURL('http://%CC%80x.test/'))
-    .ToBe('http://' + WideChar($0300) + 'x.test/');
-end;
-
-procedure THTTPTests.TestHostRefusals;
-begin
-  Expect<string>(HTTPHostRefusal('')).ToBe('Failed to resolve host: (empty)');
-  Expect<string>(HTTPHostRefusal('fe80::1%eth0'))
-    .ToBe('Scoped IPv6 literals are not supported by HTTP');
-  Expect<string>(HTTPHostRefusal('ex' + WideChar($00E4) + 'mple.test'))
-    .ToBe('HTTP host contains a non-ASCII code unit at offset 2');
-  // What it resolves, and an address it needs no lookup for.
-  Expect<string>(HTTPHostRefusal('example.test')).ToBe('');
-  Expect<string>(HTTPHostRefusal('localhost')).ToBe('');
-  Expect<string>(HTTPHostRefusal('127.0.0.1')).ToBe('');
-  Expect<string>(HTTPHostRefusal('::1')).ToBe('');
+  // The client parses what this returns: a second time changes nothing.
+  for I := Low(TWICE_INPUTS) to High(TWICE_INPUTS) do
+    Expect<string>(NormalizeHTTPRequestURL(NormalizeHTTPRequestURL(
+      TWICE_INPUTS[I]))).ToBe(NormalizeHTTPRequestURL(TWICE_INPUTS[I]));
+  Expect<Boolean>(Refused('not a url')).ToBe(True);
+  Expect<Boolean>(Refused('ftp://h/a')).ToBe(True);
+  Expect<Boolean>(Refused('http://u@h/a')).ToBe(True);
+  Expect<Boolean>(Refused('http://a%2541/x')).ToBe(True);
+  Expect<Boolean>(Refused('http://' + WideChar($0300) + 'x.test/')).ToBe(True);
 end;
 
 procedure THTTPTests.TestResolvesRedirectLocation;
 const
   BASE = 'http://h:81/dir/page?q=1';
-var
-  Raised: Boolean;
+
+  function Refused(const ALocation: string): Boolean;
+  begin
+    Result := False;
+    try
+      ResolveHTTPRedirectURL(BASE, ALocation);
+    except
+      on E: EHTTPError do
+        Result := True;
+    end;
+  end;
+
 begin
   Expect<string>(ResolveHTTPRedirectURL(BASE, 'sibling'))
     .ToBe('http://h:81/dir/sibling');
@@ -310,18 +284,18 @@ begin
   Expect<string>(ResolveHTTPRedirectURL(BASE,
     'http://caf' + Chr($C3) + Chr($A9) + '/x'))
     .ToBe('http://xn--caf-dma/x');
-  // One ToASCII refuses keeps its code points for the client to refuse.
-  Expect<string>(ResolveHTTPRedirectURL(BASE,
-    'http://' + Chr($CC) + Chr($80) + 'x.test/x'))
-    .ToBe('http://' + WideChar($0300) + 'x.test/x');
-  Raised := False;
-  try
-    ResolveHTTPRedirectURL(BASE, 'http://');
-  except
-    on E: EHTTPError do
-      Raised := True;
-  end;
-  Expect<Boolean>(Raised).ToBe(True);
+  // A Location's tab, the one control character a header value can hold, is no
+  // part of the URL.
+  Expect<string>(ResolveHTTPRedirectURL(BASE, 'http://lo'#9'cal:8'#9'2/a'#9'b'))
+    .ToBe('http://local:82/ab');
+  Expect<Boolean>(Refused('http://')).ToBe(True);
+  // The hosts new URL() refuses: a label ToASCII refuses, and one that
+  // decodes to a forbidden code point.
+  Expect<Boolean>(Refused('http://' + Chr($CC) + Chr($80) + 'x.test/x'))
+    .ToBe(True);
+  Expect<Boolean>(Refused('http://a%00.evil.test/')).ToBe(True);
+  Expect<Boolean>(Refused('//a%2Fb.evil.test/')).ToBe(True);
+  Expect<Boolean>(Refused('http://[::1%25lo]/')).ToBe(True);
 end;
 
 procedure THTTPTests.TestRequestOptions;

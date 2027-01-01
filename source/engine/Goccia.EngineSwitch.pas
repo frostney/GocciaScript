@@ -89,6 +89,7 @@ function EngineSwitchRanges: TArray<TThreadStateVar>;
 implementation
 
 uses
+  Math,
   SysUtils,
 
   Goccia.Core,
@@ -118,6 +119,46 @@ var
 const
   SAVED_ALIGN = 16;
 
+{ the places in AList in the order of their offsets, by merging. AList stays as it is: a move of one of its records
+  counts a reference to the name, and there are over eight hundred }
+function PlacesByOffset(const AList: TArray<TThreadStateVar>): TArray<Integer>;
+var
+  Merged, Swap: TArray<Integer>;
+  Width, Start, Middle, Finish, L, R, I: Integer;
+begin
+  SetLength(Result, Length(AList));
+  SetLength(Merged, Length(AList));
+  for I := 0 to High(Result) do Result[I] := I;
+  Width := 1;
+  while Width < Length(Result) do
+  begin
+    Start := 0;
+    while Start < Length(Result) do
+    begin
+      Middle := Min(Start + Width, Length(Result));
+      Finish := Min(Middle + Width, Length(Result));
+      L := Start;
+      R := Middle;
+      for I := Start to Finish - 1 do
+        if (L < Middle) and ((R = Finish) or (AList[Result[L]].Offset <= AList[Result[R]].Offset)) then
+        begin
+          Merged[I] := Result[L];
+          Inc(L);
+        end
+        else
+        begin
+          Merged[I] := Result[R];
+          Inc(R);
+        end;
+      Start := Finish;
+    end;
+    Swap := Result;
+    Result := Merged;
+    Merged := Swap;
+    Width := Width * 2;
+  end;
+end;
+
 { the engine's threadvars in the order of their addresses, as few ranges as they need, since most of a change's time is
   in how many there are. One goes on over a gap between two threadvars of the same unit: every threadvar of a unit is
   registered, so a gap that none of the thread's own is in is padding. Between two units one of the host's or of
@@ -127,8 +168,9 @@ var
   Stays: TArray<TThreadStateVar>;
   List: TArray<TThreadStateVar>;
   Found: TArray<TRange>;
+  Order: TArray<Integer>;
   V: TThreadStateVar;
-  I, J, N: Integer;
+  I, N: Integer;
   Base: PByte;
   Interrupt, FrameLimit: PLongInt;
   function PlaceOf(P: Pointer): PtrInt;
@@ -145,13 +187,13 @@ var
     Result := Copy(AVar.Name, 1, LastCharIndex('.', AVar.Name));
   end;
   function GoesOn(const ABefore, AVar: TThreadStateVar): Boolean;
-  var From: PtrInt; W: TThreadStateVar;
+  var From: PtrInt; K: Integer;
   begin
     From := ABefore.Offset + ABefore.Size;
     if AVar.Offset = From then Exit(True);
     if (AVar.Offset - From >= SAVED_ALIGN) or (UnitOf(ABefore) <> UnitOf(AVar)) then Exit(False);
-    for W in Stays do
-      if (W.Offset < AVar.Offset) and (W.Offset + W.Size > From) then Exit(False);
+    for K := 0 to High(Stays) do
+      if (Stays[K].Offset < AVar.Offset) and (Stays[K].Offset + Stays[K].Size > From) then Exit(False);
     Result := True;
   end;
 begin
@@ -164,24 +206,13 @@ begin
     N := Length(List);
     SetLength(List, N + ThreadStateCount);
     for I := 0 to ThreadStateCount - 1 do List[N + I] := ThreadStateAt(I);
-    { by insertion: some hundred, once }
-    for I := 1 to High(List) do
-    begin
-      V := List[I];
-      J := I - 1;
-      while (J >= 0) and (List[J].Offset > V.Offset) do
-      begin
-        List[J + 1] := List[J];
-        Dec(J);
-      end;
-      List[J + 1] := V;
-    end;
+    Order := PlacesByOffset(List);
     SetLength(Found, Length(List));
     N := 0;
-    for I := 0 to High(List) do
+    for I := 0 to High(Order) do
     begin
-      V := List[I];
-      if (I > 0) and GoesOn(List[I - 1], V) then
+      V := List[Order[I]];
+      if (I > 0) and GoesOn(List[Order[I - 1]], V) then
         Found[N - 1].Size := V.Offset + V.Size - Found[N - 1].Offset
       else
       begin
@@ -312,7 +343,13 @@ begin
   Current.Save;
   try
     Waiting.Load;
-    HeapCollect;
+    try
+      HeapCollect;
+    except
+      { cells of its stay where they are, and its next collection is due: that is its state now, and the current
+        engine's own limit says whether it goes on }
+      on EOutOfMemory do;
+    end;
     Waiting.Save;
   finally
     Current.Load;

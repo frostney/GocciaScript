@@ -42,7 +42,9 @@ An external image in the Markdown, such as the README's badges, is sized at buil
 
 ## The examples
 
-`/examples` shows the folders directly in [`examples/`](../examples/README.md) that have an `example.json`. `scripts/test-examples.ts` at the root runs each one and compares what it prints with that file. `scripts/build-examples.ts` here, part of `postinstall`, `dev`, `build`, `test` and `typecheck`, writes two things that are never committed: `src/generated/example-folders.json`, every example with the text of its files, and `public/examples/<folder>.tgz`, such as `public/examples/web-server.tgz`, the folder to download. A page and its Markdown both read them through `examplesOf()` in `src/lib/example-folders.ts`; given the name of a folder of `examples/`, it returns the examples in that one instead. A new example needs a place in the order of `src/lib/examples-page.ts`; the build fails until it has one. While the dev server runs, run `bun scripts/build-examples.ts` after a change to an example.
+`/examples` shows the folders directly in [`examples/`](../examples/README.md) that have an `example.json`. `scripts/test-examples.ts` at the root runs each one and compares what it prints with that file. `scripts/build-examples.ts` here, part of `postinstall`, `dev`, `build`, `test` and `typecheck`, writes three things that are never committed: `src/generated/example-folders.json`, every example with the text of its files; `public/examples/<folder>.tgz`, such as `public/examples/web-server.tgz`, the folder to download; and `public/examples/<folder>.page.json`, the files an example needs in the browser and the page does not show. A page and its Markdown both read them through `examplesOf()` in `src/lib/example-folders.ts`; given the name of a folder of `examples/`, it returns the examples in that one instead. A new example needs a place in the order of `src/lib/examples-page.ts`; the build fails until it has one. While the dev server runs, run `bun scripts/build-examples.ts` after a change to an example.
+
+A visitor can change an example's files and run its commands in the page. `src/lib/example-run.ts` runs them one after another, on the engine the Sandbox page uses, and runs a server again on every event so far; `src/lib/example-connections.ts` makes those events of requests and WebSockets. What a program shows is in a frame with `sandbox` and without `allow-same-origin` (`src/lib/example-documents.ts`), so a visitor's own code reaches nothing of this site. A run is stopped after 30 seconds, and what it downloads does not count. The `page` key of an `example.json` says what differs in the browser; [`examples/README.md`](../examples/README.md#in-the-page) describes it, and the version from which an example runs there. The npm packages of an example are dependencies here, `@examples/<package>`, in the version its `package.json` has: the build fails when they differ.
 
 ## The docs menu
 
@@ -151,11 +153,12 @@ whose `linux-x64` binaries need more than the build image's glibc
 
 ### Running in the browser
 
-The [Sandbox page](https://www.gocciascript.dev/sandbox) runs its scripts in the
+The [Sandbox page](https://www.gocciascript.dev/sandbox) and the
+[Examples page](https://www.gocciascript.dev/examples) run their scripts in the
 browser only, with the module of the release the playground starts with
-(`src/lib/sandbox-engine.ts`). Without a module, it shows the recorded output
-and no **Run** button. Its runs use the same worker, WASI host, limits, ICU data and
-fetch device as the playground's, which the rest of this section describes. It has
+(`src/lib/sandbox-engine.ts`). Without a module, they show the recorded output
+and no **Run** button. Their runs use the same worker, WASI host, ICU data and
+fetch device as the playground's, which the rest of this section describes. They have
 no server to fall back to.
 
 The [WebAssembly page](https://www.gocciascript.dev/webassembly) runs its
@@ -258,8 +261,9 @@ the limits
 runs the device against a stand-in `XMLHttpRequest`, and
 `src/__tests__/guest-run.test.ts` runs hand-built modules, in every `bun test`.
 `src/__tests__/wasm-runner.test.ts`, `src/__tests__/examples.test.ts`,
-`src/__tests__/sandbox-samples.test.ts` and
-`src/__tests__/webassembly-samples.test.ts` run the
+`src/__tests__/sandbox-samples.test.ts`,
+`src/__tests__/webassembly-samples.test.ts` and
+`src/__tests__/example-run.test.ts` run the
 real modules end to end when `GOCCIA_WASM_MODULES` names a directory holding
 `GocciaRunner.wasm` and `GocciaTestRunner.wasm`, which the `wasm` job of
 `pr.yml` does with the modules it builds; elsewhere those real-module tests are

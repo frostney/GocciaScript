@@ -119,6 +119,15 @@ function concat(chunks: Uint8Array[]): string {
   return new TextDecoder().decode(out);
 }
 
+/** What a caller hears of a run while it goes on. */
+export type RunHooks = {
+  /** The module is loaded. */
+  onStarted?: () => void;
+  /** The run waits for a file: one its script asked for at `url`, or ICU's
+   *  data. It gets null when the run goes on. */
+  onWait?: (file: { url?: string } | null) => void;
+};
+
 export class BrowserEngine {
   private worker: WorkerLike | null = null;
   private nextId = 1;
@@ -147,7 +156,7 @@ export class BrowserEngine {
   run(
     module: string | BrowserModule,
     request: WasmRunRequest,
-    hooks: { onStarted?: () => void } = {},
+    hooks: RunHooks = {},
   ): Promise<Record<string, unknown>> {
     const { url: moduleUrl, icuDataUrl } =
       typeof module === "string" ? { url: module } : module;
@@ -235,12 +244,20 @@ export class BrowserEngine {
             return;
           case "waiting":
             if (!started) return;
+            hooks.onWait?.(message.waiting ? { url: message.url } : null);
             if (message.waiting && runTimer !== null) {
               clearTimeout(runTimer);
               runTimer = null;
               runLeftMs = Math.max(0, runLeftMs - (Date.now() - runSince));
               waitTimer = setTimeout(
-                () => fail(new Error("the browser engine's data did not load")),
+                () =>
+                  fail(
+                    new Error(
+                      message.url
+                        ? `${new URL(message.url).host} did not answer`
+                        : "the browser engine's data did not load",
+                    ),
+                  ),
                 this.waitMs,
               );
             } else if (!message.waiting && runTimer === null) {
@@ -328,12 +345,11 @@ export async function runWithRedeployRetry(
   engine: Pick<BrowserEngine, "run">,
   module: string | BrowserModule,
   request: WasmRunRequest,
-  options: {
-    onStarted?: () => void;
+  options: RunHooks & {
     currentModuleUrl: () => Promise<string | BrowserModule | null>;
   },
 ): Promise<Record<string, unknown>> {
-  const hooks = { onStarted: options.onStarted };
+  const { currentModuleUrl: _, ...hooks } = options;
   const moduleUrl = typeof module === "string" ? module : module.url;
   try {
     return await engine.run(module, request, hooks);

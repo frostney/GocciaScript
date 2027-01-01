@@ -19,6 +19,9 @@ ThreadStateAdd(OptInstalled, SizeOf(OptInstalled), 'Goccia.VM.OptInstalled');
 ThreadStateAdd(VStack, SizeOf(VStack), 'Goccia.VM.VStack');
 ThreadStateAdd(StackTop, SizeOf(StackTop), 'Goccia.VM.StackTop');
 ThreadStateAdd(StackLimit, SizeOf(StackLimit), 'Goccia.VM.StackLimit');
+{$IFDEF GOCCIA_COMMIT_STEPS}ThreadStateAdd(StackBound, SizeOf(StackBound), 'Goccia.VM.StackBound');{$ENDIF}
+{$IFDEF GOCCIA_COMMIT_STEPS}ThreadStateAdd(StackUsable, SizeOf(StackUsable), 'Goccia.VM.StackUsable');{$ENDIF}
+{$IFDEF GOCCIA_COMMIT_STEPS}ThreadStateAdd(FrameCap, SizeOf(FrameCap), 'Goccia.VM.FrameCap');{$ENDIF}
 {$IFDEF CPUWASM}ThreadStateAdd(FrameChunks, SizeOf(FrameChunks), 'Goccia.VM.FrameChunks');{$ENDIF}
 {$IFDEF CPUWASM}ThreadStateAdd(FrameCap, SizeOf(FrameCap), 'Goccia.VM.FrameCap');{$ENDIF}
 {$IFDEF CPUWASM}{$ELSE}ThreadStateAdd(Frames, SizeOf(Frames), 'Goccia.VM.Frames');{$ENDIF}
@@ -229,6 +232,7 @@ ThreadStateAdd(InjectedGLex, SizeOf(InjectedGLex), 'Goccia.VM.InjectedGLex');
 ThreadStateAdd(InjectedGLexCount, SizeOf(InjectedGLexCount), 'Goccia.VM.InjectedGLexCount');
 ThreadStateAdd(NativeRaising, SizeOf(NativeRaising), 'Goccia.VM.NativeRaising');
 ThreadStateAdd(SuggestionKey, SizeOf(SuggestionKey), 'Goccia.VM.SuggestionKey');
+ThreadStateAdd(FeatureKey, SizeOf(FeatureKey), 'Goccia.VM.FeatureKey');
 ThreadStateAdd(SuggestionKeyGen, SizeOf(SuggestionKeyGen), 'Goccia.VM.SuggestionKeyGen');
 ThreadStateAdd(HeaderNameKey, SizeOf(HeaderNameKey), 'Goccia.VM.HeaderNameKey');
 ThreadStateAdd(HeaderMessageKey, SizeOf(HeaderMessageKey), 'Goccia.VM.HeaderMessageKey');
