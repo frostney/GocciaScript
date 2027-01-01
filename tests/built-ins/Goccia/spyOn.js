@@ -27,6 +27,9 @@ describe.each([
     });
   };
   const getter = { get read() { return original; } };
+  const proxy = () => new Proxy({ read: original }, {
+    getPrototypeOf() { throw new Error("the prototype is not asked for"); },
+  });
   class Reader {
     read() { return "original"; }
   }
@@ -45,6 +48,8 @@ describe.each([
     ["a getter", () => ({ get read() { return original; } })],
     ["an inherited getter", () => Object.create(getter)],
     ["a getter from further up", () => Object.create(Object.create(getter))],
+    ["a proxy's method", proxy],
+    ["a method inherited from a proxy", () => Object.create(proxy())],
   ])("%s", (_, make) => {
     const target = make();
     const own = Object.getOwnPropertyDescriptor(target, "read");

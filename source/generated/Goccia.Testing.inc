@@ -4697,7 +4697,8 @@ const
     '      if (!(key in obj)) throw new TypeError(`spyOn: cannot spy on non-existent property "${key}"`);'#10 +
     '      const own = getOwnPropertyDescriptor(obj, key);'#10 +
     '      let found = own;'#10 +
-    '      for (let o = ObjectGetPrototypeOf(obj); found === undefined && o !== null; o = ObjectGetPrototypeOf(o))'#10 +
+    '      // a prototype is asked for only while the property is not found: that can run a proxy''s trap'#10 +
+    '      for (let o = obj; found === undefined && (o = ObjectGetPrototypeOf(o)) !== null;)'#10 +
     '        found = getOwnPropertyDescriptor(o, key);'#10 +
     '      // none: a proxy that has the property and describes no such one'#10 +
     '      const desc = ObjectAssign({ __proto__: null }, found === undefined ? { writable: true } : found);'#10 +
