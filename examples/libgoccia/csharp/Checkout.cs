@@ -56,7 +56,13 @@ public sealed class Script : IDisposable
 
     public Script() => Check(goccia_engine_new(0, out engine, out var error), error);
 
-    public void Dispose() => goccia_engine_free(engine, 0);
+    public void Dispose()
+    {
+        // tells the listener of promises that the program let go of, which goccia_engine_free doesn't
+        goccia_run_pending(engine, 0, out var error);
+        goccia_error_free(error);
+        goccia_engine_free(engine, 0);
+    }
 
     public Held Run(string name, string source)
     {

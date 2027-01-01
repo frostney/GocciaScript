@@ -16661,6 +16661,39 @@ await section("Loader: --deterministic makes en-US the default locale...", async
   }
 });
 
+// #4050: a machine's locale names no script, so its default digits are those of the script its region implies. Windows
+// takes the locale from a setting of the user's.
+await section("Loader: a machine set to pa-PK, uz-AF or sd-IN formats with the digits of that region's script...", async () => {
+  if (process.platform === "win32") return;
+  const tmp = makeNativeTmp();
+  try {
+    const file = join(tmp, "digits.js");
+    writeFileSync(
+      file,
+      "const { locale, numberingSystem } = new Intl.NumberFormat().resolvedOptions();\n" +
+        '[locale, numberingSystem, new Intl.NumberFormat().format(1)].join(" ")',
+    );
+    for (const [machine, expected] of [
+      ["pa_PK.UTF-8", "pa-PK arabext \u06f1"],
+      ["uz_AF.UTF-8", "uz-AF arabext \u06f1"],
+      ["sd_IN.UTF-8", "sd-IN latn 1"],
+      ["uz_UZ.UTF-8", "uz-UZ latn 1"],
+    ]) {
+      const proc = spawnSync([RUNNER, "--print", file], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, LC_ALL: machine },
+      });
+      // after the lines about the run that --print writes
+      const output = proc.stdout.toString().trim().split(/\r?\n/).at(-1);
+      if (proc.exitCode !== 0 || output !== expected)
+        throw new Error(`LC_ALL=${machine} should print ${expected}, got ${output}: ${proc.stderr.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 // Ten unrelated uniform numbers all fall within 0.1 of each other with probability about 1e-8; ten engines created back
 // to back from a time-based seed without mixing printed first values within 0.016 of each other (#2272).
 await section("Runner sandbox mode: nested engines created back to back get unrelated Math.random streams...", async () => {
@@ -21256,6 +21289,16 @@ await section("Runner: an invalid config max-fs-* is ignored in host mode and re
     if (sandbox.exitCode !== 1 || sandbox.stdout !== "" ||
         !sandbox.stderr.includes(`Error: Invalid value for "max-fs-bytes" in ${join(tmp, "goccia.json")}: lots`))
       throw new Error(`Sandbox mode should reject an invalid config max-fs-bytes, got (exit ${sandbox.exitCode}):\n${sandbox.stdout}${sandbox.stderr}`);
+    // Neither is one without a value of its own passed over, which would leave the default limit in force.
+    for (const key of ["max-fs-bytes", "max-fs-nodes"]) {
+      for (const value of [null, {}, { "": 1 }, { a: 1 }, []]) {
+        const config = JSON.stringify({ [key]: value });
+        writeFileSync(join(tmp, "goccia.json"), config);
+        const refused = runSandboxCli(["main.js", "--sandbox"], { cwd: tmp });
+        if (refused.exitCode !== 1 || refused.stdout !== "" || !refused.stderr.includes(`"${key}" must be a single value`))
+          throw new Error(`Sandbox mode should reject ${config}, got (exit ${refused.exitCode}):\n${refused.stdout}${refused.stderr}`);
+      }
+    }
   } finally {
     clean(tmp);
   }
@@ -29581,7 +29624,12 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       writeFileSync(join(project, "b.js"), "console.log(2);\n");
       writeFileSync(join(many, "heap.test.js"), 'test("kept", () => { expect({ a: 1 }).toEqual({ a: 1 }); });\n');
       writeFileSync(join(many, "nested.js"), 'import { runScript } from "goccia"; console.log(typeof runScript);\n');
+      const mapped = join(project, "mapped");
+      mkdirSync(mapped);
+      writeFileSync(join(mapped, "goccia.json"), '{"import-map": "../in-pipe.json"}\n');
       const refusals: [string, string, string, string[]][] = [
+        ["a root config's import map", "--import-map", many,
+          [resolve(RUNNER), "--config=project/mapped/goccia.json", "project/b.js", "nested.js"]],
         // the root config's manifest beside the command line's: each file's engine reads both
         ["a root config's manifest beside --modules", "--modules", project,
           [resolve(RUNNER), "--modules=../regular.json", "a.js", "b.js"]],

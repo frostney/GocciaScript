@@ -104,6 +104,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Intl/default-numbering-system.js",
+    {
+      reason:
+        "one contract that every formatter and Intl.Locale take a locale's default numbering system from the same table",
+    },
+  ],
+  [
     "tests/built-ins/Intl/DateTimeFormat/prototype/format-many-formatters.js",
     {
       reason:
