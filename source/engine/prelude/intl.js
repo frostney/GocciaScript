@@ -644,6 +644,15 @@
         append(list, v);
       }
     }
+    // a list's parts without ICU
+    function plainListParts(items) {
+      var p = [];
+      for (var i = 0; i < items.length; i++) {
+        if (i > 0) append(p, ["literal", ", "]);
+        append(p, ["element", items[i]]);
+      }
+      return p;
+    }
     method(ListFormatProto, "format", { format(list) {
       var s = slotsOf(this, "ListFormat", "Intl.ListFormat.prototype.format");
       var items = StringListFromIterable(list);
@@ -656,7 +665,7 @@
       var items = StringListFromIterable(list);
       if (items.length === 0) return [];
       var p = intlOp(13, s.locale, items, s.type, s.style), out = [];
-      if (p === undefined) p = [["element", listJoin(items, ", ")]];
+      if (p === undefined) p = plainListParts(items);
       for (var i = 0; i < p.length; i++) { var part = {}; cdp(part, "type", p[i][0]); cdp(part, "value", p[i][1]); cdp(out, i, part); }
       return out;
     } }.formatToParts);
@@ -2194,7 +2203,7 @@
       }
       if (strings.length === 0) return [];
       var lp = intlOp(13, removeUnicodeExtension(s.locale), strings, "unit", ls), out = [], k = 0;
-      if (lp === undefined) { lp = []; for (i = 0; i < strings.length; i++) { if (i > 0) append(lp, ["literal", ", "]); append(lp, ["element", strings[i]]); } }
+      if (lp === undefined) lp = plainListParts(strings);
       for (i = 0; i < lp.length; i++) {
         if (lp[i][0] === "element") { var parts = result[k++]; for (j = 0; j < parts.length; j++) append(out, parts[j]); }
         else append(out, ["literal", lp[i][1]]);

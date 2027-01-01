@@ -74,17 +74,18 @@ describe.runIf(isIntl && typeof Intl.ListFormat !== "undefined")("Intl.ListForma
     ]);
   });
 
+  const isAvailable = (locale) => new Intl.ListFormat(locale).resolvedOptions().locale === locale;
+
   // Chinese and narrow Japanese lists of units have no separator (#4126)
-  test.each([["zh", "long"], ["zh", "narrow"], ["ja", "narrow"]])(
-    "gives each item a part where %s %s puts nothing between them",
-    (locale, style) => {
+  for (const [locale, style] of [["zh", "long"], ["zh", "narrow"], ["ja", "narrow"]]) {
+    test.runIf(isAvailable(locale))(`gives each item a part where ${locale} ${style} puts nothing between them`, () => {
       const lf = new Intl.ListFormat(locale, { type: "unit", style });
-      if (lf.resolvedOptions().locale !== locale) return;
       expect(lf.formatToParts(["a", "b", "b"])).toEqual([
         { type: "element", value: "a" },
         { type: "element", value: "b" },
         { type: "element", value: "b" },
       ]);
-    },
-  );
+      expect(lf.formatToParts(["a", "", "b"]).map((part) => part.value)).toEqual(["a", "b"]);
+    });
+  }
 });
