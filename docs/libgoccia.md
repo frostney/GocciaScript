@@ -105,6 +105,8 @@ Every call that can fail returns a status. There are three kinds:
 
 For `GOCCIA_THROWN`, the error has the name, the message, the stack, and the file and line where it was made. `goccia_error_value` gives you the value itself, because a script can throw anything.
 
+A script can also fail because it uses a part of the language that is off by default, such as `var`. [`goccia_error_feature`](libgoccia-reference.md#goccia_error_feature) then names the switch that turns it on, for [`goccia_config_set_language`](#the-language). It is empty for any other error, and for the forms of `compat-annex-b`.
+
 The engine goes on after a failure. What is different is the work that was left, such as timers and promises. When the script throws, that work stays. When it reaches a limit or is stopped, the work is dropped. A stop that came before the call began leaves it.
 
 Some errors have no call to come back from: a promise fails, and nothing in the script handles it. Set [`goccia_on_unhandled_rejection`](libgoccia-reference.md#goccia_on_unhandled_rejection) on every engine to hear of these. This callback makes them end the call that ran the script:

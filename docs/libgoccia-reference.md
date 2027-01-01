@@ -197,7 +197,7 @@ What the script threw, for `GOCCIA_THROWN`, or no value. The error holds it: [`g
 const char *goccia_error_name(const goccia_error *error, size_t *length);
 ```
 
-The error's name, such as "TypeError" or "SyntaxError", or "" when it is no error of the script's. This and the three texts below are never NULL, belong to the error and go with it. `length` may be NULL.
+The error's name, such as "TypeError" or "SyntaxError", or "" when it is no error of the script's. This and the four texts below are never NULL, belong to the error and go with it. `length` may be NULL.
 
 ### `goccia_error_message`
 
@@ -222,6 +222,14 @@ const char *goccia_error_file(const goccia_error *error, size_t *length);
 ```
 
 The name of the source it was made in, or "".
+
+### `goccia_error_feature`
+
+```c
+const char *goccia_error_feature(const goccia_error *error, size_t *length);
+```
+
+When a language feature that is off is why the script failed, and turning it on gets the script past this error, the switch that does, by the name that [`goccia_config_set_language`](#goccia_config_set_language) takes, such as "compat-var". Otherwise "", also for what "compat-annex-b" turns on.
 
 ### `goccia_error_line`
 
