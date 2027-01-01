@@ -594,18 +594,26 @@ threadvar
     room long after the native stack guard (NativeStackLow) has stopped it. Windows commits no page by itself, and
     WebAssembly's linear memory has no lazy virtual mappings: there only the first values can be used,
     and PushRoot has more made usable, up to TEMP_ROOTS_MAX: on WebAssembly in a larger block, their number in
-    TempCap, and on Windows in place, how many it may fill in the word before the first (TempCapOf), which it reads
-    without a third thread variable. }
+    TempCap, and on Windows in place, how many it may fill in the word before the first (TRootsHead). }
   TempRoots: PValue;
+  {$IFNDEF GOCCIA_COMMIT_STEPS}
   TempTop: Integer;
+  {$ENDIF}
   {$IFDEF CPUWASM}
   TempCap: Integer;
   {$ENDIF}
+{$IFDEF GOCCIA_COMMIT_STEPS}
+type
+  { the word before the first temp root: how many PushRoot may fill, and how many there are. A native that uses the
+    roots looks up one thread variable for them instead of two, which is a function call each on Windows }
+  TRootsHead = record Cap, Top: Integer; end;
+  PRootsHead = ^TRootsHead;
+function TempTop: Integer; inline;
+{$ENDIF}
 {$IF DEFINED(CPUWASM) OR DEFINED(GOCCIA_COMMIT_STEPS)}
 procedure GrowTempRoots;
 {$ENDIF}
 {$IFDEF GOCCIA_COMMIT_STEPS}
-function TempCapOf(Roots: PValue): PInteger; inline;
 { makes N more temp roots usable, or as many as TEMP_ROOTS_MAX leaves }
 procedure ReserveTempRoots(N: Integer);
 {$ENDIF}
@@ -1643,8 +1651,11 @@ begin
   {$ENDIF}
   if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
   {$IFDEF GOCCIA_COMMIT_STEPS}
+  { (its Top is 0: the memory is zeroed) }
   Inc(TempRoots);
-  TempCapOf(TempRoots)^ := TEMP_ROOTS_INIT - 2;
+  PRootsHead(TempRoots - 1)^.Cap := TEMP_ROOTS_INIT - 2;
+  {$ELSE}
+  TempTop := 0;
   {$ENDIF}
 end;
 {$ENDIF}
@@ -1655,14 +1666,13 @@ begin
   raise Exception.Create('an engine image cannot be cloned on WebAssembly');
   {$ELSE}
   TempRootsInit;
-  TempTop := 0;
   StackGuardInit;
   {$ENDIF}
 end;
 
 function HeapAttachedVars: TArray<Pointer>;
 begin
-  Result := [@TempRoots, @TempTop, @NativeStackLimit, @NativeStackMargin, @TimeOriginMs, @TimeOriginMonoNs];
+  Result := [@TempRoots, {$IFNDEF GOCCIA_COMMIT_STEPS}@TempTop, {$ENDIF}@NativeStackLimit, @NativeStackMargin, @TimeOriginMs, @TimeOriginMonoNs];
 end;
 
 procedure HeapInit(NurseryBytes: SizeInt);
@@ -1689,12 +1699,12 @@ begin
   TempCap := TEMP_ROOTS_INIT;
   TempRoots := GetMem(PtrUInt(TempCap) * SizeOf(TValue));
   if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
+  TempTop := 0;
   {$ELSE}
   SetLength(GrayStack, 65536);
   SetLength(RememberedList, 65536);
   TempRootsInit;
   {$ENDIF}
-  TempTop := 0;
   { a limit set before the heap (goccia's --max-memory, an agent's, a test262 case's) bounds the set-up's nursery too }
   NurseryFitDown;
 end;
@@ -2410,7 +2420,8 @@ begin
   Share := SharedLimit;
   if Share = nil then Exit;
   Share.Hold(HeapHeldBytes);
-  if HeapRestsAt = TempTop + 1 then Share.FWaiting := AEngine;
+  { (0 for an engine that ends too, whose temp roots are gone) }
+  if (HeapRestsAt <> 0) and (HeapRestsAt = TempTop + 1) then Share.FWaiting := AEngine;
 end;
 
 procedure SetHeapShare(Share: THeapShare);
@@ -3088,9 +3099,9 @@ end;
 {$ENDIF}
 
 {$IFDEF GOCCIA_COMMIT_STEPS}
-function TempCapOf(Roots: PValue): PInteger; inline;
+function TempTop: Integer; inline;
 begin
-  Result := PInteger(Roots - 1);
+  Result := PRootsHead(TempRoots - 1)^.Top;
 end;
 
 procedure GrowTempRoots; noinline;
@@ -3098,19 +3109,19 @@ var Usable, More: Integer; Roots: PValue;
 begin
   Roots := TempRoots;
   { with the word before the first and PushSpareRoot's place }
-  Usable := TempCapOf(Roots)^ + 2;
+  Usable := PRootsHead(Roots - 1)^.Cap + 2;
   More := Min(Usable, TEMP_ROOTS_MAX - Usable);
   if More = 0 then raise EOutOfMemory.Create('temp root stack overflow');
   OSCommit(@Roots[Usable - 1], PtrUInt(More) * SizeOf(TValue));
-  TempCapOf(Roots)^ := Usable + More - 2;
+  PRootsHead(Roots - 1)^.Cap := Usable + More - 2;
 end;
 
 procedure ReserveTempRoots(N: Integer);
 var Top: Integer; Roots: PValue;
 begin
   Roots := TempRoots;
-  Top := Min(TempTop + N, TEMP_ROOTS_MAX - 2);
-  while TempCapOf(Roots)^ < Top do GrowTempRoots;
+  Top := Min(PRootsHead(Roots - 1)^.Top + N, TEMP_ROOTS_MAX - 2);
+  while PRootsHead(Roots - 1)^.Cap < Top do GrowTempRoots;
 end;
 {$ENDIF}
 
@@ -3119,10 +3130,10 @@ procedure PushRoot(V: TValue); inline;
 var R: PValue; T: Integer;
 begin
   R := TempRoots;
-  T := TempTop;
-  if T >= TempCapOf(R)^ then GrowTempRoots;
+  T := PRootsHead(R - 1)^.Top;
+  if T >= PRootsHead(R - 1)^.Cap then GrowTempRoots;
   R[T] := V;
-  TempTop := T + 1;
+  PRootsHead(R - 1)^.Top := T + 1;
 end;
 {$ELSE}
 begin
@@ -3134,20 +3145,35 @@ begin
 end;
 {$ENDIF}
 procedure PushSpareRoot(V: TValue); inline;
+{$IFDEF GOCCIA_COMMIT_STEPS}
+var R: PValue; T: Integer;
 begin
-  {$IFDEF CPUWASM}
-  if TempTop >= TempCap then GrowTempRoots;
-  {$ENDIF}
-  TempRoots[TempTop] := V;
-  Inc(TempTop);
+  R := TempRoots;
+  T := PRootsHead(R - 1)^.Top;
+  R[T] := V;
+  PRootsHead(R - 1)^.Top := T + 1;
 end;
+{$ELSE}
+begin
+  PushRoot(V);
+end;
+{$ENDIF}
 function RootAt(I: Integer): TValue; inline; begin Result := TempRoots[I]; end;
 procedure PopRoots(N: Integer); inline;
+{$IFDEF GOCCIA_COMMIT_STEPS}
+var R: PValue;
+{$ENDIF}
 begin
-  Dec(TempTop, N);
   { more pops than pushes: a native's root bookkeeping is off. EInvalidPointer, an engine fault (RunError would halt
     the process from this thread instead, with exit status 204 and no report) }
+  {$IFDEF GOCCIA_COMMIT_STEPS}
+  R := TempRoots;
+  Dec(PRootsHead(R - 1)^.Top, N);
+  if PRootsHead(R - 1)^.Top < 0 then RaiseRuntimeError(204);
+  {$ELSE}
+  Dec(TempTop, N);
   if TempTop < 0 then RaiseRuntimeError(204);
+  {$ENDIF}
 end;
 
 { open upvalues are linked through raw pointers; after a minor GC the moved ones are re-linked by the VM }
@@ -5773,7 +5799,10 @@ begin
   {$ENDIF}
   OSFree(TempRoots, TEMP_ROOTS_MAX * SizeOf(TValue));
   {$ENDIF}
-  TempRoots := nil; TempTop := 0;
+  TempRoots := nil;
+  {$IFNDEF GOCCIA_COMMIT_STEPS}
+  TempTop := 0;
+  {$ENDIF}
   GCOldBytes := 0; GCOldBytesAtMajor := 0; GCPromotedBytes := 0; GCMinorCount := 0; GCMajorCount := 0;
   GCAllocatedBytes := 0; GCPeakBytes := 0;
   KeptForHost.Clear;
