@@ -4508,6 +4508,7 @@ end;
 function TGocciaEngine.RunTestsEntered(var Json, Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
 var Returned: Boolean;
 begin
+  FinishSupersede;
   Returned := False;
   TakeHostError;
   Aborted := gaNone;
@@ -4585,6 +4586,7 @@ function TGocciaEngine.RunBenchmarksEntered(Deterministic: Boolean; out Entries:
   out Total: Integer; out DurationNanoseconds: Int64; var Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
 var Returned: Boolean;
 begin
+  FinishSupersede;
   Returned := False;
   TakeHostError;
   BenchDescribeThrown := @DescribeBenchThrown;

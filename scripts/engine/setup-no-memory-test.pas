@@ -11,7 +11,8 @@ program SetupNoMemoryTest;
   back what it began with. Every new engine gets a new thread. What the engine does after a refusal can be refused
   memory too, a SetLength to a smaller length above 0 among it: at some places of each case one more of the
   allocations that follow is refused, each in turn, and for a realm and for modules also after a limit of the engine's
-  own stopped the run. The modules a run loads are checked in the same way: a load that was refused memory runs again
+  own stopped the run. A clean-up of modules that was left unfinished is refused memory once more in the next run, or
+  its engine is freed. The modules a run loads are checked in the same way: a load that was refused memory runs again
   at the next import. An error keeps what a host reads of it beside its message, whichever of the keys for that was
   refused. The host is told once of every rejection that is its own, also when memory is refused while it is told (ADR
   0444). CI runs it with GOCCIA_GC_VERIFY=1, where a collection checks the heap, and without, where other allocations
@@ -310,7 +311,7 @@ end;
 function Places: UnicodeString;
 begin
   Result := ', allocation ' + IntToStr(RefuseAt) + ' refused';
-  if LimitFirst then Result := ', stopped by the limit';
+  if LimitFirst or (RefuseAt = High(Integer)) then Result := ', stopped by the limit';
   if SecondAt > 0 then Result := Result + ', then number ' + IntToStr(SecondAt) + ' after it';
 end;
 
@@ -441,7 +442,7 @@ begin
   Result := True;
 end;
 
-function NewEngine: TGocciaEngine;
+function NewEngine(ATestMode: Boolean = False): TGocciaEngine;
 var
   Err: UnicodeString;
 begin
@@ -451,7 +452,9 @@ begin
   { the whole language: its functions are compiled at their first call }
   Result.Profile := Default(TLangProfile);
   Result.Capabilities := TGocciaCapabilities.Unrestricted;
+  Result.TestMode := ATestMode;
   if not Result.PrepareHost(Err) then raise Exception.Create('prepare: ' + string(Err));
+  if ATestMode and not InstallTestingAPI(Err) then raise Exception.Create('the testing API: ' + string(Err));
   DefineNative(GlobalObj, 'arm', @ArmNative, 0);
   DefineNative(GlobalObj, 'disarm', @DisarmNative, 0);
   DefineNative(GlobalObj, 'newRealm', @NewRealmNative, 0);
@@ -740,6 +743,8 @@ type
   end;
 
 const
+  { evaluating(), which awaits.mjs calls: endless, but in the first run only }
+  ENDLESS = 'globalThis.evaluating = () => { if (globalThis.stopped) return; globalThis.stopped = true; arm(); for (;;); }; ';
   { each body runs at most once in a run: not at all when the refusal came after its end }
   AWAIT_COUNTS = 'globalThis.awaited = 0; globalThis.waited = 0; ';
   AWAIT_OUT = 'globalThis.out = [m.a, globalThis.waited < 2, globalThis.awaited < 2].join();';
@@ -762,8 +767,7 @@ const
        'import("./waiting.mjs").then((m) => { ' + AWAIT_OUT + ' });';
      Expected: '2,3,true,true'),
     (Name: 'modules that await past the instruction limit'; Step: True; Arms: True;
-     Source: 'globalThis.out = ""; globalThis.evaluating = () => { if (globalThis.stopped) return; ' +
-       'globalThis.stopped = true; arm(); for (;;); }; ' + AWAIT_COUNTS +
+     Source: 'globalThis.out = ""; ' + ENDLESS + AWAIT_COUNTS +
        'import("./waiting.mjs").then((m) => { ' + AWAIT_OUT + ' });';
      Expected: '2,3,true,true'; Limited: True));
 
@@ -772,8 +776,10 @@ procedure CheckModules(const ACase: TModuleCase);
 var
   Engine: TGocciaEngine;
   Got: UnicodeString;
-  Refusals: Integer;
+  Refusals, Third, Followers: Integer;
   Kept: TKept;
+  { the next run is refused memory from its own start on, not from the script's arm() on }
+  FromTheStart: Boolean;
 
   { the case's source, armed; what it left in out }
   function Load: UnicodeString;
@@ -784,7 +790,7 @@ var
     Result := '';
     try
       ForgetRefusals;
-      if not ACase.Arms then ArmNow;
+      if FromTheStart or not ACase.Arms then ArmNow;
       if ACase.Step then
       begin
         Engine.SourceKind := gskScript;
@@ -811,12 +817,48 @@ var
     if Result <> '<out of memory>' then Result := RunOf(Engine, 'globalThis.out;');
   end;
 
+  procedure MakeEngine;
+  begin
+    Engine := NewEngine;
+    Engine.ProjectRoot := ExcludeTrailingPathDelimiter(Dir);
+  end;
+
+  { a clean-up that was refused memory is refused it again in the run after, at its allocation Third, and left to the run
+    after that; or, Third 0, the engine is freed with it, and the thread's next engine starts anew }
+  procedure LeaveUnfinished;
+  begin
+    Kept := RefuseNothing;
+    if Third = 0 then
+    begin
+      FreeAndNil(Engine);
+      MakeEngine;
+      Engine.MaxInstructions := INSTRUCTIONS;
+      Got := Load;
+      if Got <> PAST_THE_INSTRUCTIONS then Fail(ACase.Name + Places + ', the next engine: ' + Got);
+      Engine.MaxInstructions := 0;
+    end
+    else
+    begin
+      RefuseAt := Third;
+      FromTheStart := True;
+      Got := Load;
+      FromTheStart := False;
+      WasRefused := Refused;
+      RefuseAt := High(Integer);
+      if WasRefused and (Got <> '<out of memory>') and not JitFinished(Got, ACase.Expected) then
+        Fail(ACase.Name + ', allocation ' + IntToStr(Third) + ' of the next run refused: ' + Got);
+    end;
+    Got := Load;
+    RefuseAgain(Kept);
+    if Got <> ACase.Expected then
+      Fail(ACase.Name + Places + ', then allocation ' + IntToStr(Third) + ' of the next run, the run after: ' + Got);
+  end;
+
   { one refused load in a new engine, and one that finds memory for everything }
   procedure InNewEngine;
   begin
-    Engine := NewEngine;
+    MakeEngine;
     try
-      Engine.ProjectRoot := ExcludeTrailingPathDelimiter(Dir);
       LimitFirst := ACase.Limited;
       LimitRefusals := High(Int64);
       if ACase.Limited then Engine.MaxInstructions := INSTRUCTIONS;
@@ -830,6 +872,11 @@ var
       Engine.MaxInstructions := 0;
       CollectMinor;
       CollectMajor;
+      if Third >= 0 then
+      begin
+        LeaveUnfinished;
+        Exit;
+      end;
       Kept := RefuseNothing;
       Got := Load;
       RefuseAgain(Kept);
@@ -843,11 +890,25 @@ var
 begin
   Refusals := 0;
   Finished := 0;
+  Third := -1;
+  FromTheStart := False;
   if ACase.Limited then
   begin
     RefuseAt := High(Integer);
     RefuseASecond(High(Integer) div 2, InNewEngine);
     if Seconds = 0 then Fail(ACase.Name + ': nothing was refused');
+    Followers := Seconds;
+    Third := 0;
+    RefuseASecond(High(Integer) div 2, InNewEngine);
+    { the last ones are the clean-up's }
+    for Third := 1 to 60 do
+    begin
+      if Failures > 5 then Break;
+      SecondAt := Followers - Third mod 20;
+      OnNewThread(InNewEngine);
+      if not WasRefused then Fail(ACase.Name + ': the run after has no allocation ' + IntToStr(Third));
+    end;
+    SecondAt := 0;
     Report(ACase.Name, Refusals);
     Exit;
   end;
@@ -861,6 +922,60 @@ begin
   RefuseTheLast(ACase.Name, InNewEngine);
   RefuseTwo(RefuseAt, 2, InNewEngine);
   Report(ACase.Name, Refusals);
+end;
+
+{ a test file that the instruction limit ends while modules that await are evaluated. The system refuses memory for what
+  follows, and a test that the file declared imports them }
+procedure CheckSuites;
+var
+  Engine: TGocciaEngine;
+  Json, ErrorText: UnicodeString;
+  Aborted: TGocciaAbort;
+  Refusals: Integer;
+  Kept: TKept;
+
+  procedure InNewEngine;
+  begin
+    Engine := NewEngine(True);
+    try
+      Engine.ProjectRoot := ExcludeTrailingPathDelimiter(Dir);
+      Engine.SourceKind := gskModule;
+      Engine.MaxInstructions := INSTRUCTIONS;
+      LimitFirst := True;
+      LimitRefusals := High(Int64);
+      ForgetRefusals;
+      try
+        ErrorText := Engine.Run(Dir + 'suite.mjs', 'test("imports", async () => { ' +
+          'expect((await import("./waiting.mjs")).a).toBe("2,3"); }); ' + ENDLESS + AWAIT_COUNTS +
+          'await import("./waiting.mjs");').ErrorMessage;
+        if '<' + ErrorText + '>' <> PAST_THE_INSTRUCTIONS then Fail('the test file' + Places + ': ' + ErrorText);
+      except
+        on E: EOutOfMemory do;
+      end;
+      Armed := False;
+      LimitFirst := False;
+      if Refused then Inc(Refusals);
+      Engine.MaxInstructions := 0;
+      Kept := RefuseNothing;
+      if not Engine.RunTests(Json, ErrorText, Aborted) or (Pos('"passed":1', Json) = 0) then
+      begin
+        RefuseAgain(Kept);
+        Fail('the tests of a file' + Places + ': ' + ErrorText + ' ' + Json);
+      end
+      else RefuseAgain(Kept);
+    finally
+      LimitFirst := False;
+      Engine.Free;
+    end;
+  end;
+
+begin
+  Refusals := 0;
+  Finished := 0;
+  RefuseAt := High(Integer);
+  RefuseASecond(High(Integer) div 2, InNewEngine);
+  if Seconds = 0 then Fail('the tests of a file: nothing was refused');
+  Report('the tests of a file past the instruction limit', Refusals);
 end;
 
 { what a host reads of an error beside its message: the suggestion, and the language switch that lets the code run. Each
@@ -1099,6 +1214,7 @@ begin
     WriteModules;
     for I := Low(MODULE_CASES) to High(MODULE_CASES) do
       if Wanted(MODULE_CASES[I].Name) then CheckModules(MODULE_CASES[I]);
+    if Wanted('the tests of a file past the instruction limit') then CheckSuites;
   finally
     RemoveTempTree(Dir);
   end;
