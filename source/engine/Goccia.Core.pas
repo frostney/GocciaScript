@@ -2245,12 +2245,13 @@ begin
 end;
 
 const
-  { the highest cell kind (ckStrBuf); the nursery holds kinds from ckString up to it before a collection }
+  { the highest cell kind (ckStrBuf) }
   MAX_CELL_KIND = 11;
 
 { --gc-verify, as a minor collection starts: walks the nursery's used part cell by cell, testing each header, and
   sets NurseryStarts where each cell starts, but for what a collection that was refused memory left of a dead or moved
-  cell (KeptYoungEnds). Refused memory itself, it leaves the collection without the map }
+  cell (KeptYoungEnds: kind ckFree, or ckForward when that collection ran without --gc-verify). Refused memory itself,
+  it leaves the collection without the map }
 procedure MarkNurseryStarts;
 var Q, Top: PByte; C: PCell; N, Bytes: PtrUInt;
 begin
@@ -2267,13 +2268,12 @@ begin
   while Q < Top do
   begin
     C := PCell(Q);
-    if (C^.Size < 16) or ((C^.Size and 7) <> 0) or (PtrUInt(C^.Size) > PtrUInt(Top - Q)) or (C^.Kind > MAX_CELL_KIND) or
-       (C^.Kind < ckString) and (C^.Kind <> ckFree) then
+    if (C^.Size < 16) or ((C^.Size and 7) <> 0) or (PtrUInt(C^.Size) > PtrUInt(Top - Q)) or (C^.Kind > MAX_CELL_KIND) then
     begin
       ReportBadNurseryCell(C);
       Exit;
     end;
-    if C^.Kind <> ckFree then
+    if C^.Kind >= ckString then
     begin
       N := PtrUInt(Q - NurseryStart) shr 3;
       NurseryStarts[N shr 3] := NurseryStarts[N shr 3] or (1 shl (N and 7));
