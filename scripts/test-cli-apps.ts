@@ -8070,6 +8070,18 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
       ]);
     }
 
+    console.log("Loader: coverage starts a destructuring default at the ( around its target...");
+    {
+      const report = await runCoverage("parenthesized-targets", [
+        "let q; const o = {};",
+        "[(q) = 1] = [];",
+        "({ a: ((q)) = 2 } = {});",
+        "[(o.x) = 3] = [];",
+      ]);
+      expectEqual("default start columns",
+        Object.keys(report.file.branchMap).map((k) => report.file.branchMap[k].loc.start.column), [1, 6, 1]);
+    }
+
     console.log("Loader: coverage names functions as Istanbul does...");
     // Only a function declaration or expression with an identifier of its own has a name; every other function
     // (an arrow, a method, a getter, a setter, a constructor) is (anonymous_<index>) with its index in the file's

@@ -1959,8 +1959,9 @@ procedure TCompiler.CovPatternDefault(P: TGocciaAssignmentDestructuringPattern);
 var Start: Integer;
 begin
   Start := P.Span.StartOffset;
-  { the target's first token (a member target's span starts at its last operator) }
+  { the target's first token, a `(` around it included (a member target's span starts at its last operator) }
   if (P.Left <> nil) and (P.Left.Span.Coordinates <> nil) then Start := CovStartOf(P.Left);
+  if (P.Left <> nil) and P.Left.HasParenRange then Start := Min(Start, P.Left.ParenStartOffset);
   CovDefaultArg(P.Right.Span, Start, P.Right);
 end;
 
