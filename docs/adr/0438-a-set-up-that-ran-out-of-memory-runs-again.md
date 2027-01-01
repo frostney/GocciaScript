@@ -26,7 +26,8 @@ know another realm's objects.
 - An unfinished build gives back what it took from the engine: its private names, its place in the realm's list of
   intrinsics, and the properties it declared on objects of its own.
 - A function whose code could not be compiled or read is left as it was, and its next call tries again.
-- A realm that the system has no memory for is dropped whole, and the run ends as out of memory.
+- A realm that the system has no memory for is dropped whole, and the run ends as out of memory. A switch between two
+  realms that exist asks for no memory, so a finished realm always reaches the host that asked for it.
 - A module whose load, link or evaluation the shortage ended counts as not loaded: its next import starts again
   from its file. So does a module that waited for such a module, and the rest of a body with top-level `await` does not
   run. What a script itself waits for in the work that ended stays pending, as any promise nobody settles.

@@ -9,8 +9,9 @@ program SetupNoMemoryTest;
   set-up makes in the same order, which a set-up that ran again must not disturb. The modules a run loads are checked in
   the same way: a load that was refused memory runs again at the next import. The host is told once of every rejection
   that is its own, also when memory is refused while it is told (ADR 0444). CI runs it with GOCCIA_GC_VERIFY=1, where
-  a collection checks the heap. With the JIT on, a refused run may also finish, with the value it has without a refusal:
-  the JIT leaves a function that it has no memory for to the interpreter. With GOCCIA_JIT=0 none may, so CI runs both.
+  a collection checks the heap, and without, where other allocations are refused. With the JIT on, a refused run may
+  also finish, with the value it has without a refusal: the JIT leaves a function that it has no memory for to the
+  interpreter. With GOCCIA_JIT=0 none may, so CI runs both.
   An argument names the one case to run. Prints "set-up without memory: ok". }
 
 {$mode delphiunicode}{$H+}
@@ -350,6 +351,48 @@ begin
   end;
 end;
 
+{ the last allocations of a new realm, which CheckCase mostly steps over: each refused in an engine of its own, where
+  their number is the same every time. Until the realm is handed over, a refusal leaves none behind }
+procedure CheckRealmEnd;
+const
+  LAST = 20;
+  MAKE = 'arm(); const other = newRealm(); disarm(); typeof other.Array;';
+var
+  Got: UnicodeString;
+  Before, After, Count, I: Integer;
+
+  procedure RunRefusing(AAllocation: Integer);
+  var
+    Engine: TGocciaEngine;
+  begin
+    RefuseAt := AAllocation;
+    Refused := False;
+    Engine := NewEngine;
+    try
+      Before := RealmCount;
+      Got := RunOf(Engine, MAKE);
+      After := RealmCount;
+    finally
+      Engine.Free;
+    end;
+  end;
+
+begin
+  Finished := 0;
+  RunRefusing(High(Integer));
+  Count := RefuseAt - Remaining;
+  if Got <> 'function' then Fail('the end of a new realm: ' + Got);
+  for I := Count - LAST + 1 to Count do
+  begin
+    RunRefusing(I);
+    if not Refused then Fail('the end of a new realm: allocation ' + IntToStr(I) + ' was not made')
+    else if not JitFinished(Got, 'function') and ((Got <> '<out of memory>') or (After <> Before)) then
+      Fail('the end of a new realm, allocation ' + IntToStr(I) + ' of ' + IntToStr(Count) + ' refused: ' + Got + ', ' +
+        IntToStr(After - Before) + ' realms stayed');
+  end;
+  Report('the end of a new realm', LAST);
+end;
+
 { a script's own global names, whose tables grow with them: each run declares four more }
 procedure CheckGlobals;
 const
@@ -686,6 +729,7 @@ begin
   SetMemoryManager(NewManager);
   for I := Low(CASES) to High(CASES) do
     if Wanted(CASES[I].Name) then CheckCase(CASES[I]);
+  if Wanted('the end of a new realm') then CheckRealmEnd;
   if Wanted('global names') then CheckGlobals;
   if Wanted('rejections') then CheckRejections;
   Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-setup-no-memory-'));
