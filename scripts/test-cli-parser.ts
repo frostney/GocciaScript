@@ -9520,6 +9520,30 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       line: 1,
       column: 18,
     },
+    // A '<<' in a computed key's type arguments, and an operator in the key or
+    // after it whose '>' ends a list: the error names the token that cannot be
+    // read, not an index in the parser's tokens (#3828).
+    {
+      desc: "an object type that ends after a '<<' in a computed key's type arguments",
+      source: "(a:{[C<{[1]:A<<}]<>=})=>1;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "a '<<' in the type arguments of a typeof that a '>>=' ends in a computed key",
+      source: "type T={[C<typeof f<any<<C>>=]:1};\n",
+      message: 'Unexpected ">>=" in expression',
+      line: 1,
+      column: 27,
+    },
+    {
+      desc: "an empty type parameter list after a computed key that holds a '<<'",
+      source: "x as {[C<A.B<C<<1>>`x`]<>=};\n",
+      message: "A type parameter list cannot be empty",
+      line: 1,
+      column: 25,
+    },
   ] as const;
 
   const tmp = mkdtemp("goccia-expr-in-type-syntax-");

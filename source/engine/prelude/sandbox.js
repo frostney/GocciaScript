@@ -305,7 +305,7 @@
   });
   def(fs, 'mkdirSync', 2, (a) => {
     const path = requireStringArg(a[0], 'fs.mkdirSync');
-    n.sbMkdir(path, optionRecursive(a[1]));
+    return n.sbMkdir(path, optionRecursive(a[1]));
   });
   def(fs, 'readdirSync', 1, (a) => n.sbReaddir(requireStringArg(a[0], 'fs.readdirSync')));
   def(fs, 'statSync', 1, (a) => makeStats(n.sbStat(requireStringArg(a[0], 'fs.statSync'))));
