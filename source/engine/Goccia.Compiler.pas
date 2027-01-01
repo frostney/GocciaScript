@@ -2958,6 +2958,17 @@ end;
 { N's value into register Dest; a read that throws leaves a variable's own register (y = later) as it was }
 procedure TCompiler.LoadIdentStatic(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
 var Reg, U, T: Integer; F: TFuncState;
+
+  { whether N is the arguments object that --compat-arguments-object would make: the name inside a function that is no
+    arrow function. A name that no binding takes is then the global of a host or a ReferenceError, which says so }
+  function MissesArgumentsObject: Boolean;
+  begin
+    if (N <> 'arguments') or ProfileArgumentsObject then Exit(False);
+    F := FS;
+    while (F <> nil) and F.IsArrow do F := F.Parent;
+    Result := (F <> nil) and (F.Parent <> nil);
+  end;
+
 begin
   if ResolveLocal(FS, N, Reg) then
   begin
@@ -3021,7 +3032,7 @@ begin
   if N = 'Infinity' then begin LoadNumber(Infinity, Dest); Exit; end;
   U := GLexIndexOf(N);
   if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opGetGLex, Dest, 0, U)); Exit; end;
-  Emit(Ins(opGetGlobal, Dest, 0, NewIC(N)));
+  Emit(Ins(opGetGlobal, Dest, Ord(MissesArgumentsObject), NewIC(N)));
 end;
 
 procedure TCompiler.StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean; Node: TGocciaASTNode;

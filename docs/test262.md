@@ -391,8 +391,8 @@ Bodies see only the identifiers stock test262 expects:
 Bodies do NOT see:
 
 - `expect`, `describe`, `test`, `it`, `beforeAll`, `beforeEach`,
-  `afterEach`, `afterAll`, `onTestFinished`, `runTests`, `mock`,
-  `spyOn` — none of these exist in the Test262 runner's engines.
+  `afterEach`, `afterAll`, `onTestFinished`, `onTestFailed`, `runTests`,
+  `mock`, `spyOn` — none of these exist in the Test262 runner's engines.
 - `fetch`, `URL`, the `Goccia` namespace and the rest of the CLI host
   (`Goccia.HostAPI`) — the Test262 engine does not install it.
 - Optional `$262` hooks outside the bundled implementation. Tests that

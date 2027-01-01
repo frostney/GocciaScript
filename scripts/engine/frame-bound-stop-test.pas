@@ -158,7 +158,7 @@ begin
   AValue := VUndefined;
   if (AArgc < 2) or not IsCallable(AArgs[1]) or not IsCallable(AArgs[2]) then
     Exit(ThrowTypeError('callThenCall needs two functions'));
-  if not CallRebased(AArgs[1], VUndefined, AValue) then Exit(False);
+  if not CallRebased(AArgs[1], VUndefined, nil, 0, AValue) then Exit(False);
   Result := CallValue(AArgs[2], VUndefined, nil, 0, AValue);
 end;
 

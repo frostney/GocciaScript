@@ -22,6 +22,8 @@ type
     Line, Column: Integer;
     { the host's suggestion for an error it threw }
     Suggestion: UnicodeString;
+    { the language switch that would have let the code run (Goccia.Error.OffByDefault), '' for none }
+    Feature: UnicodeString;
   end;
 
 { a thrown value as text without running script: for a symbol or an object, made from strings the heap already holds
@@ -167,6 +169,7 @@ begin
     end;
     { the host's suggestion for the error it threw (a PermissionDenied's grant) }
     if ErrorHostSuggestion(RootAt(TempTop - 1), Text) then R.Suggestion := Text;
+    if ErrorFeature(RootAt(TempTop - 1), Text) then R.Feature := Text;
   finally
     PopRoots(1);
   end;

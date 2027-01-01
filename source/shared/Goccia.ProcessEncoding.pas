@@ -45,6 +45,10 @@ unit Goccia.ProcessEncoding;
 
 interface
 
+type
+  { The command line's arguments as text, the program's own path first }
+  TLocaleParams = array of string;
+
 { The code page the system exchanges text in on Linux and macOS: the
   console's, the command line's and the environment's, as the locale names
   it (UTF-8, ASCII, ISO-8859-1 or ISO-8859-15). File names are UTF-8 whatever
@@ -77,6 +81,13 @@ function EnvironmentVariableBytes(const AName: string): RawByteString;
   argument. }
 function ParamBytes(const AIndex: Integer): RawByteString;
 
+{ How many arguments follow the program's name on the command line: the last
+  AIndex of LocaleParamStr and ParamBytes. On Windows the system splits the
+  line (CommandLineToArgvW). ParamStr and ParamCount come from the RTL's own
+  splitter, which takes an apostrophe for a quote character, a backslash
+  before a quote for an ordinary character and `""` for a quote. }
+function LocaleParamCount: Integer;
+
 { The environment variable AName's value as text ('' when it is not set): on
   Linux and macOS its bytes are in the locale's code page (TextFromLocaleBytes),
   where SysUtils.GetEnvironmentVariable would read them as UTF-8. The
@@ -90,10 +101,17 @@ function LocaleEnvironmentVariable(const AName: string): string;
   that is not UTF-8 names a file that is not there. }
 function EnvironmentHostPath(const AName: string): string;
 
-{ ParamStr(AIndex) as text: on Linux and macOS the argument's bytes are in the
+{ The command-line argument AIndex as text ('' above LocaleParamCount), and for
+  0 the program's own path: on Linux and macOS the argument's bytes are in the
   locale's code page (TextFromLocaleBytes), where ParamStr would read them as
-  UTF-8. }
+  UTF-8. On Windows the argument's UTF-16 as the system gave it, an unpaired
+  surrogate included. }
 function LocaleParamStr(const AIndex: Integer): string;
+
+{ LocaleParamStr(0) to LocaleParamStr(LocaleParamCount). On Windows each of the
+  three splits the whole line again, so a program that takes many arguments
+  reads them with this one. }
+function LocaleParams: TLocaleParams;
 
 implementation
 
@@ -233,9 +251,49 @@ begin
   Result := SysUtils.GetEnvironmentVariable(AName);
 end;
 
-function LocaleParamStr(const AIndex: Integer): string;
+type
+  PWideCharPointer = ^PWideChar;
+
+function CommandLineToArgvW(ACommandLine: PWideChar;
+  AArgumentCount: PInteger): PWideCharPointer; stdcall;
+  external 'shell32' name 'CommandLineToArgvW';
+
+function LocaleParams: TLocaleParams;
+var
+  Arguments, Argument: PWideCharPointer;
+  Count, I: Integer;
 begin
-  Result := ParamStr(AIndex);
+  Result := nil;
+  Arguments := CommandLineToArgvW(GetCommandLineW, @Count);
+  if not Assigned(Arguments) then
+    RaiseLastOSError;
+  try
+    SetLength(Result, Count);
+    Argument := Arguments;
+    for I := 0 to High(Result) do
+    begin
+      Result[I] := string(Argument^);
+      Inc(Argument);
+    end;
+  finally
+    LocalFree(HLOCAL(Arguments));
+  end;
+  Result[0] := ParamStr(0);
+end;
+
+function LocaleParamCount: Integer;
+begin
+  Result := High(LocaleParams);
+end;
+
+function LocaleParamStr(const AIndex: Integer): string;
+var
+  Params: TLocaleParams;
+begin
+  Params := LocaleParams;
+  if (AIndex < 0) or (AIndex > High(Params)) then
+    Exit('');
+  Result := Params[AIndex];
 end;
 
 function LocaleCodePage: TSystemCodePage;
@@ -259,7 +317,7 @@ end;
 
 function ParamBytes(const AIndex: Integer): RawByteString;
 begin
-  Result := UTF8Encode(ParamStr(AIndex));
+  Result := UTF8Encode(LocaleParamStr(AIndex));
 end;
 
 initialization
@@ -955,6 +1013,11 @@ begin
   {$ENDIF}
 end;
 
+function LocaleParamCount: Integer;
+begin
+  Result := ParamCount;
+end;
+
 function LocaleParamStr(const AIndex: Integer): string;
 begin
   {$IFDEF UNIX}
@@ -962,6 +1025,16 @@ begin
   {$ELSE}
   Result := ParamStr(AIndex);
   {$ENDIF}
+end;
+
+function LocaleParams: TLocaleParams;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, LocaleParamCount + 1);
+  for I := 0 to High(Result) do
+    Result[I] := LocaleParamStr(I);
 end;
 
 procedure SetStdIOCodePage(var T: Text);
@@ -1023,9 +1096,24 @@ begin
   Result := GetEnvironmentVariable(AName);
 end;
 
+function LocaleParamCount: Integer;
+begin
+  Result := ParamCount;
+end;
+
 function LocaleParamStr(const AIndex: Integer): string;
 begin
   Result := ParamStr(AIndex);
+end;
+
+function LocaleParams: TLocaleParams;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, LocaleParamCount + 1);
+  for I := 0 to High(Result) do
+    Result[I] := LocaleParamStr(I);
 end;
 
 function LocaleCodePage: TSystemCodePage;

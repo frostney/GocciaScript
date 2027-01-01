@@ -187,6 +187,9 @@ type
 
     procedure CmdPwd(const AArgs: TStringArray;
       var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+    { Whether APath is a directory. When it is not, AReason says why. }
+    function IsWorkingDirectory(const APath: string;
+      out AReason: string): Boolean;
     procedure CmdCd(const AArgs: TStringArray;
       var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
     procedure CmdLs(const AArgs: TStringArray;
@@ -204,6 +207,14 @@ type
       var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
     procedure CmdRm(const AArgs: TStringArray;
       var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
+    { Refuses to copy or move a file or directory onto itself. }
+    procedure EnsureOtherFile(const ASource, ATarget: string);
+    { Copies ASource to ATarget. A directory that is there already gets what
+      ASource holds, as with cp -r. What cannot be copied costs only itself: an
+      error line, and the rest goes on. }
+    procedure CopyOnto(const ASource, ATarget: string;
+      const ARecursive: Boolean; var AError: TSandboxShellBuffer;
+      var AExitCode: Integer);
     procedure CmdCp(const AArgs: TStringArray;
       var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
     procedure CmdMv(const AArgs: TStringArray;
@@ -2171,6 +2182,7 @@ var
   SavedEnvBytes: Int64;
   SavedMaxOutputBytes: Int64;
   RestoreCwd, RestoreEnv: Boolean;
+  Reason: string;
   OutputBuf, ErrorBuf: TSandboxShellBuffer;
   TokenIndex: Integer;
   ChainCount: Integer;
@@ -2788,13 +2800,10 @@ begin
         RestoreCwd := True;
         SavedCwd := FCwd;
         SavedOldCwd := FOldCwd;
-        if not FFs.IsDirectory(FFs.Normalize(AOptions.Cwd, FCwd)) then
+        if not IsWorkingDirectory(FFs.Normalize(AOptions.Cwd, FCwd),
+          Reason) then
         begin
-          if FFs.Exists(FFs.Normalize(AOptions.Cwd, FCwd)) then
-            WriteErrLine(ErrorBuf, 'cd', AOptions.Cwd + ': not a directory')
-          else
-            WriteErrLine(ErrorBuf, 'cd',
-              AOptions.Cwd + ': no such file or directory');
+          WriteErrLine(ErrorBuf, 'cd', AOptions.Cwd + ': ' + Reason);
           Result.ExitCode := SANDBOX_SHELL_EXIT_FAILURE;
           Result.ErrorOutput := ErrorBuf.ToString;
           Exit;
@@ -3150,10 +3159,27 @@ begin
   AOutput.AppendLine(FCwd);
 end;
 
+function TSandboxShell.IsWorkingDirectory(const APath: string;
+  out AReason: string): Boolean;
+begin
+  AReason := 'not a directory';
+  try
+    Result := FFs.Stat(APath).Kind = nkDirectory;
+  except
+    on E: ESandboxFsNotFound do
+    begin
+      AReason := 'no such file or directory';
+      Result := False;
+    end;
+    on E: ESandboxFsNotADirectory do
+      Result := False;
+  end;
+end;
+
 procedure TSandboxShell.CmdCd(const AArgs: TStringArray;
   var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
 var
-  Target: string;
+  Reason, Target: string;
 begin
   if Length(AArgs) > 1 then
   begin
@@ -3169,12 +3195,9 @@ begin
   end
   else
     Target := FFs.Normalize(AArgs[0], FCwd);
-  if not FFs.IsDirectory(Target) then
+  if not IsWorkingDirectory(Target, Reason) then
   begin
-    if FFs.Exists(Target) then
-      WriteErrLine(AError, 'cd', Target + ': not a directory')
-    else
-      WriteErrLine(AError, 'cd', Target + ': no such file or directory');
+    WriteErrLine(AError, 'cd', Target + ': ' + Reason);
     AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
     Exit;
   end;
@@ -3743,6 +3766,7 @@ var
   Paths: TStringArray;
   Recursive, Force: Boolean;
   Index: Integer;
+  Path: string;
 begin
   if not SplitFlags('rm', AArgs, 'rRf', Flags, Paths, AError, AExitCode) then
     Exit;
@@ -3758,21 +3782,85 @@ begin
   begin
     PollWork;
     try
-      FFs.DeletePath(FFs.Normalize(Paths[Index], FCwd), Recursive);
+      Path := FFs.Normalize(Paths[Index], FCwd);
+      if not Recursive and FFs.IsDirectory(Path) then
+        raise ESandboxFsIsADirectory.CreateFmt('%s: is a directory',
+          [Path]);
+      FFs.DeletePath(Path, Recursive);
     except
-      on E: ESandboxFsNotFound do
-      begin
-        if not Force then
+      on E: ESandboxFsError do
+        { -f passes over what is not there, a path below a file included, as
+          GNU rm does. }
+        if not (Force and ((E is ESandboxFsNotFound) or
+          (E is ESandboxFsNotADirectory))) then
         begin
           WriteErrLine(AError, 'rm', E.Message);
           AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
         end;
+    end;
+  end;
+end;
+
+procedure TSandboxShell.EnsureOtherFile(const ASource, ATarget: string);
+begin
+  if (ASource = ATarget) and FFs.Exists(ASource) then
+    raise ESandboxFsExists.CreateFmt('%s and %s are the same file',
+      [ASource, ATarget]);
+end;
+
+procedure TSandboxShell.CopyOnto(const ASource, ATarget: string;
+  const ARecursive: Boolean; var AError: TSandboxShellBuffer;
+  var AExitCode: Integer);
+var
+  { The copies left to do, the next one last, rather than a call for each: a
+    deep tree would run out of the native stack. }
+  Sources, Targets: TStringArray;
+  Source, Target: string;
+  Entries: TSandboxFsStatArray;
+  Count, Index: Integer;
+begin
+  Sources := [ASource];
+  Targets := [ATarget];
+  Count := 1;
+  while Count > 0 do
+  begin
+    PollWork;
+    Dec(Count);
+    Source := Sources[Count];
+    Target := Targets[Count];
+    try
+      EnsureOtherFile(Source, Target);
+      if not FFs.IsDirectory(Target) or
+        (FFs.IsDirectory(Source) and not ARecursive) then
+      begin
+        FFs.CopyPath(Source, Target, ARecursive);
+        Continue;
       end;
+      if FFs.Stat(Source).Kind = nkFile then
+        raise ESandboxFsIsADirectory.CreateFmt('%s: is a directory',
+          [Target]);
+      if Pos(SandboxJoinPath(Source, ''), Target + '/') = 1 then
+        raise ESandboxFsInvalidPath.CreateFmt(
+          '%s: cannot copy a directory into itself', [Source]);
+      Entries := FFs.List(Source);
+    except
       on E: ESandboxFsError do
       begin
-        WriteErrLine(AError, 'rm', E.Message);
+        WriteErrLine(AError, 'cp', E.Message);
         AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
+        Continue;
       end;
+    end;
+    if Count + Length(Entries) > Length(Sources) then
+    begin
+      SetLength(Sources, 2 * (Count + Length(Entries)));
+      SetLength(Targets, Length(Sources));
+    end;
+    for Index := High(Entries) downto 0 do
+    begin
+      Sources[Count] := Entries[Index].Path;
+      Targets[Count] := SandboxJoinPath(Target, Entries[Index].Name);
+      Inc(Count);
     end;
   end;
 end;
@@ -3815,15 +3903,7 @@ begin
     end
     else
       TargetPath := DestNorm;
-    try
-      FFs.CopyPath(SrcNorm, TargetPath, Recursive);
-    except
-      on E: ESandboxFsError do
-      begin
-        WriteErrLine(AError, 'cp', E.Message);
-        AExitCode := SANDBOX_SHELL_EXIT_FAILURE;
-      end;
-    end;
+    CopyOnto(SrcNorm, TargetPath, Recursive, AError, AExitCode);
   end;
 end;
 
@@ -3864,7 +3944,8 @@ begin
     else
       TargetPath := DestNorm;
     try
-      FFs.MovePath(SrcNorm, TargetPath);
+      EnsureOtherFile(SrcNorm, TargetPath);
+      FFs.RenamePath(SrcNorm, TargetPath);
     except
       on E: ESandboxFsError do
       begin

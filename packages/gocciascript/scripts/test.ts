@@ -174,13 +174,9 @@ const groups: Record<string, () => Promise<void> | void> = {
   browser() {
     const project = install("browser");
     // On a developer's machine this would remove browsers other projects use.
+    // Without --with-deps, which installs Ubuntu packages (pr.yml).
     if (process.env.CI)
-      run(project, "npx", [
-        "playwright",
-        "install",
-        "--with-deps",
-        ...browsers,
-      ]);
+      run(project, "npx", ["playwright", "install", ...browsers]);
     run(project, "node", ["node_modules/vite/bin/vite.js", "build"]);
     run(project, "node", ["node_modules/next/dist/bin/next", "build"]);
     run(project, "node", ["--test", "browser.test.mjs"], {
