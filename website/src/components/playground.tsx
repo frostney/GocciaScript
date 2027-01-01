@@ -40,7 +40,7 @@ import {
 } from "@/lib/examples";
 import { formatError } from "@/lib/format-error";
 import {
-  formatBytes,
+  formatDownload,
   formatMemorySegments,
   type MemoryJson,
 } from "@/lib/format-memory";
@@ -466,7 +466,7 @@ export function Playground({
             kind: "meta",
             text: `loading ${binary}${
               browserModule.downloadBytes
-                ? ` (about ${formatBytes(browserModule.downloadBytes)})`
+                ? ` (about ${formatDownload(browserModule.downloadBytes)})`
                 : ""
             }…`,
           },
@@ -1216,7 +1216,7 @@ export function Playground({
               // Say what opting in costs: the first run downloads the module.
               description={
                 offeredModule?.downloadBytes
-                  ? `Downloads about ${formatBytes(offeredModule.downloadBytes)} once`
+                  ? `Downloads about ${formatDownload(offeredModule.downloadBytes)} once`
                   : "Downloads the engine once"
               }
               value={runInBrowser}

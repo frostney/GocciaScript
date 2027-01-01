@@ -57,9 +57,8 @@ build/engine/goccia --test262 --help  # list the test262 host's options
 ```
 
 A command line that cannot be run (status `2` below) is refused before anything runs, with the error, the usage line or
-both on stderr; `--` ends the options, so a file whose name starts with `-` can run. On Windows the binary never
-receives an empty argument: the runtime that splits the command line makes an argument only once it has a character for
-it, and reads `""` as one quote character. `scripts/engine/cli-options-test.sh` checks every refusal and every option.
+both on stderr; `--` ends the options, so a file whose name starts with `-` can run. `scripts/engine/cli-options-test.sh`
+checks every refusal and every option.
 
 Exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#exit-codes); `4` and `9` are its own:
 
@@ -315,9 +314,9 @@ be written ends the run past every handler with `Fatal error: capability audit d
 With the `ffi` capability (`--allow-ffi`, or a trusted config's `allow-ffi`), the engine installs the `FFI` global that
 [FFI Built-ins](../built-ins-ffi.md) describes, through `Goccia.FFI`. The call plans, layouts, callback trampolines and
 library guard are GocciaScript's own units; `Goccia.FFI` is their JS face. FFI objects are ordinary objects with
-internal slots, so nothing is finalized by the collector: libraries, signatures and callback slots are released
-when the engine is torn down, and a closed library is unloaded no earlier than that. An aggregate's fields are its
-own accessor properties.
+internal slots, so nothing is finalized by the collector: signatures and callback slots are released when the engine is
+torn down. The libraries a script used stay loaded until the process ends
+([ADR 0431](../adr/0431-ffi-libraries-stay-loaded.md)). An aggregate's fields are its own accessor properties.
 
 The engine's collector moves young objects, so a buffer's address is taken only after every argument conversion has run.
 A call that can enter script through a callback runs a minor collection first, which moves the buffers it passes

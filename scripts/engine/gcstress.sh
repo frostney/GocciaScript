@@ -53,7 +53,7 @@ regress() {
   # a first line "// goccia-flags: ..." adds options (--gc-stress: a collection at every allocation)
   flags=$(sed -n '1s|^// goccia-flags: ||p' "$f")
   for kb in 16 64 128; do
-    # 1800 s: overflow-add takes ~920 s under --gc-verify at 16 KB on a loaded machine
+    # 1800 s: overflow-add takes about 30 s under --gc-verify at 16 KB; a loaded machine needs more
     r=$(GOCCIA_HOST=1 GOCCIA_NURSERY_KB=$kb timeout 1800 "$ENGINE" --gc-verify $flags "$f" 2>&1; echo "__rc=$?")
     rc=$(echo "$r" | sed -n 's/^__rc=//p'); r=$(echo "$r" | grep -av '^__rc=' | grep -av '^\s*$' | tail -1)
     # a timeout is no finding, but it hides the sizes after it: say so, so it is rerun rather than written off

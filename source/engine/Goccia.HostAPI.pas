@@ -12,7 +12,8 @@ unit Goccia.HostAPI;
 interface
 
 uses
-  SysUtils, Classes, Goccia.Core, Goccia.Capabilities, Goccia.ModuleResolver, Goccia.Builtins.Testing.Snapshots;
+  SysUtils, Classes, Goccia.Core, Goccia.Capabilities, Goccia.ModuleResolver, Goccia.Builtins.Testing.Snapshots,
+  Goccia.Promise;
 
 type
   { an audited read decision of the read policy (the engine's Audit, gckReadFile); False when the audit sink failed }
@@ -72,8 +73,9 @@ type
   { told of a promise rejected with Reason that nothing had handled once the ready promise callbacks and the rejection
     events had run. False, with an exception pending, ends the run }
   TRejectionSink = function(Reason: TValue): Boolean of object;
-{ this thread's sink of unhandled rejections (nil: none); each rejection it is given is the host's from then on }
-procedure SetRejectionSink(Sink: TRejectionSink);
+{ this thread's sink of unhandled rejections (nil: none); each rejection it is given is the host's from then on. AHolds:
+  the promises that the host holds, which it is not told of (Goccia.Promise THostHolds) }
+procedure SetRejectionSink(Sink: TRejectionSink; AHolds: THostHolds);
 { the resolver of this thread's imports: a host's, configured with its import map, aliases and node_modules grant
   (Goccia.Modules.Resolver, not owned); nil for the plain one, which resolves relative and absolute paths only }
 procedure SetHostResolver(R: TModuleResolver);
@@ -246,7 +248,7 @@ function WaitForPendingWork(TimeoutMs: Int64; Signal: TWakeSignal; ClockStands: 
   what it starts waits for the next turn. False with an uncaught error pending; the work it had not come to stays }
 function RunTurn: Boolean;
 { drops the work a run that failed or aborted left pending, while its limits are still in force: its jobs, the
-  rejections it left, its timers and intervals, fetch completions, the embedder's host work, Atomics.waitAsync waits
+  rejections it left but those that the host is still to hear of (ForgetRejections), its timers and intervals, fetch completions, the embedder's host work, Atomics.waitAsync waits
   and the FinalizationRegistry cleanup and registrations since WeakMark, so none of it runs in the engine's next run. The module evaluations it
   started after ModuleMark fail first (Goccia.Modules FailModuleEvaluationsSince), with the abort's error, or with
   Thrown, the value the run failed with. An entry point that reports only text (HasThrown False) has them fail with
@@ -326,7 +328,7 @@ function CurrentResolver: TModuleResolver;
 implementation
 
 uses
-  Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
+  Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.StringHash, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Messages, Goccia.Error.Suggestions,
@@ -2122,10 +2124,12 @@ end;
 
 threadvar
   RejectionSink: TRejectionSink;
+  RejectionHolds: THostHolds;
 
-procedure SetRejectionSink(Sink: TRejectionSink);
+procedure SetRejectionSink(Sink: TRejectionSink; AHolds: THostHolds);
 begin
   RejectionSink := Sink;
+  RejectionHolds := AHolds;
 end;
 
 { writeLine(line, method) }
@@ -5767,18 +5771,23 @@ end;
   throws at once, before a listener hears of it or anything else runs. A step takes its entry's promise over
   (TakeEntryEvaluation), and reports the failure itself }
 function Checkpoint: Boolean;
-var Ran: Boolean; Reason: TValue;
+var Ran, Told: Boolean; Reason: TValue;
 
-  { the first rejection that is still without a handler, to the host's sink }
+  { the next rejection that is still without a handler, and whose promise the host does not hold, to the host's sink. The
+    host may let go of one before it when it is told, so there is another walk after one that told it }
   function TellOfRejection: Boolean;
   var Sink: TRejectionSink; V: TValue;
   begin
     Sink := RejectionSink;
-    Ran := Assigned(Sink) and TakeFirstRejection(V);
+    Ran := Assigned(Sink) and (TakeNextRejection(RejectionHolds, V) or
+      (Told and TakeNextRejection(RejectionHolds, V)));
+    Told := Ran;
     Result := not Ran or Sink(V);
   end;
 
 begin
+  Told := False;
+  StartRejectionWalk;
   repeat
     if not RunMicrotasks then Exit(False);
     if EntryEvaluationFailed(Reason) then
@@ -5844,7 +5853,7 @@ begin
 end;
 
 { work.unhandled(list): [true, reason] for the first promise of the list work.take gave that still has no handler,
-  else [false] }
+  else [false]. The list no longer keeps it nor those before it, so the next call goes on behind it }
 function Work_Unhandled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Reason: TValue; Found: Boolean;
 begin
@@ -5861,6 +5870,23 @@ var E: TValue; Found: Boolean;
 begin
   if (Argc >= 1) and (Args[1] = VTrue) then Found := TakeJobErrors(E) else Found := TakeJobError(E);
   Res := FoundPair(Found, E);
+  Result := True;
+end;
+
+{ work.markNoFailure(error), work.isNoFailure(value): an error thrown to end something, as a test's skip throws one. A
+  promise rejected with it, a queued callback or a timer that throws it is reported nowhere, after the tests' report
+  too }
+function Work_MarkNoFailure(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if (Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind = okError) then
+    ObjOf(Args[1])^.OFlags := ObjOf(Args[1])^.OFlags or ofNoFailure;
+  Res := VUndefined;
+  Result := True;
+end;
+
+function Work_IsNoFailure(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool((Argc >= 1) and IsNoFailure(Args[1]));
   Result := True;
 end;
 
@@ -5903,13 +5929,38 @@ begin
   Result := True;
 end;
 
-{ work.discard(): the queued jobs, waiting imports and fetch tasks dropped (what a failed unit left must not run in the next one) }
+{ work.point(): where the queued jobs, fetch tasks and waiting imports stand now, for a work.discard before any of them
+  runs }
+function Work_Point(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  PushRoot(MkPtr(NewArray(0, 3)));
+  ArrayPush(ObjOf(RootAt(TempTop - 1)), MkInt(PendingJobCount));
+  ArrayPush(ObjOf(RootAt(TempTop - 1)), MkNumber(FetchTaskMark));
+  ArrayPush(ObjOf(RootAt(TempTop - 1)), MkNumber(ImportMark));
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
+  Result := True;
+end;
+
+{ work.discard(...point): the jobs, fetch tasks and waiting imports made since the point dropped (what a hook that threw
+  queued must not run in the next one); those before it stay. Without a point, all of them (a benchmark that failed) }
 function Work_Discard(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  DiscardJobs;
-  DropWaitingImports;
-  DiscardFetchTasks;
   Res := VUndefined;
+  if Argc = 0 then
+  begin
+    DiscardJobs;
+    DropWaitingImports;
+    DiscardFetchTasks;
+    Exit(True);
+  end;
+  if (Argc < 3) or not IsNumber(Args[1]) or not IsNumber(Args[2]) or not IsNumber(Args[3]) then
+    Exit(ThrowTypeError('discard needs a point'));
+  DiscardJobsAfter(Trunc(NumOf(Args[1])));
+  DiscardFetchTasksFrom(Trunc(NumOf(Args[2])));
+  DiscardWaitingImportsFrom(Trunc(NumOf(Args[3])));
+  { no import waits: nor does a module that came for one }
+  if not ImportsWaiting then DropWaitingImports;
   Result := True;
 end;
 
@@ -5947,12 +5998,12 @@ begin
   Result := True;
 end;
 
-{ deadline.callTest(fn): a test function called with --max-stack counted from its own frame }
+{ deadline.callTest(fn, ...args): a test function called with args and with --max-stack counted from its own frame }
 function Test_CallTest(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   if (Argc < 1) or not IsCallable(Args[1]) then Exit(ThrowTypeError('callTest needs a function'));
   Res := VUndefined;
-  Result := CallRebased(Args[1], VUndefined, Res);
+  Result := CallRebased(Args[1], VUndefined, @Args[2], Argc - 1, Res);
 end;
 
 function InstallTestingAPI(var Err: UnicodeString): Boolean;
@@ -5998,7 +6049,10 @@ begin
   DefineNative(RootAt(TempTop - 1), 'rejectionsPending', Work_RejectionsPending, 0);
   DefineNative(RootAt(TempTop - 1), 'unhandled', Work_Unhandled, 1);
   DefineNative(RootAt(TempTop - 1), 'jobError', Work_JobError, 1);
-  DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);
+  DefineNative(RootAt(TempTop - 1), 'markNoFailure', Work_MarkNoFailure, 1);
+  DefineNative(RootAt(TempTop - 1), 'isNoFailure', Work_IsNoFailure, 1);
+  DefineNative(RootAt(TempTop - 1), 'point', Work_Point, 0);
+  DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 3);
   DefineNative(RootAt(TempTop - 1), 'collected', Work_Collected, 0);
   DefineNative(RootAt(TempTop - 1), 'stalled', Work_Stalled, 1);
   DefineOwn(SharedV, AtomOf('work'), RootAt(TempTop - 1), pfDefault);
@@ -6725,8 +6779,9 @@ begin
   finally
     DiscardJobs;
     DropWaitingImports;
-    DiscardRejections;
+    { first, because the host holds those until then }
     TakeJobErrors(JobError);
+    DiscardRejections(RejectionHolds);
     JobErrorDropsTimers := False;
     JobErrorDropsHostTasks := False;
     if SameEngine(EventLoopRootedGen) then
@@ -6856,7 +6911,7 @@ end;
   not assert, so nothing would ever take them (Goccia.Builtins.Benchmark SettleBatch) }
 function Bench_Forget(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  DiscardRejections;
+  DiscardRejections(nil);
   Res := VUndefined;
   Result := True;
 end;

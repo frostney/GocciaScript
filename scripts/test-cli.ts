@@ -1467,7 +1467,7 @@ console.log("--compat-non-strict-mode (Loader + Bundler + TestRunner + Bare)..."
     if (bundleNoFlag.exitCode === 0)
       throw new Error(`Bundler without --compat-non-strict-mode should fail unsupported with by default`);
     if (!bundleNoFlag.text().includes("SyntaxError") ||
-        !bundleNoFlag.text().includes("'with' statements require --compat-non-strict-mode"))
+        !bundleNoFlag.text().includes("'with' statements are not supported by default in GocciaScript"))
       throw new Error(`Bundler without --compat-non-strict-mode should report SyntaxError, got: ${bundleNoFlag.text()}`);
     if (existsSync(noFlagOut)) throw new Error("Bundler default failure should not write bytecode output");
 
@@ -2411,6 +2411,68 @@ const work = async (input) => {
       runs: "imports",
       async: true,
     }, small, { bound: 2.5, timeout: 300_000, test262Host: true });
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Closures over many variables (time that follows the count)...");
+{
+  // The engine keeps the captured variables of running functions in the order
+  // of their places on the stack. A variable captured below others moved all
+  // of those up, so closures that name n variables in another order took time
+  // in n squared: one closure that names two groups of them in turn, as the
+  // initializer of a class of private methods does, all inside one instruction
+  // (#4098), or one closure for each, from the last to the first (#4100). On
+  // x86-64 Linux the fixed engine gave 1.2 to 1.8 and 0.9 to 1.8, and the moves
+  // gave 7.4 to 11.1 and 6.7 to 9.4. The largest size has 64,000 variables,
+  // and a function can have about 65,000.
+  const tmp = mkdtemp("goccia-closure-captures-");
+  try {
+    const small = 4_000;
+    const maker = (size: number) => {
+      const indexes = Array.from({ length: size }, (_, i) => i);
+      return `export const make = () => {
+  let ${["a", "b"].map((group) => indexes.map((i) => `${group}${i} = ${i}`).join(", ")).join(",\n    ")};
+  return () => { ${indexes.map((i) => `a${i}; b${i};`).join(" ")} return a1 + b1; };
+};\n`;
+    };
+    for (const size of [small, small * GROWTH_FACTOR]) writeFileSync(join(tmp, `make-${size}.js`), maker(size));
+    expectGrowsLinearly("a closure over two groups of variables in turn", tmp, {
+      source: `import { make as makeSmall } from "./make-${small}.js";
+import { make as makeLarge } from "./make-${small * GROWTH_FACTOR}.js";
+const prepare = (size) => {
+  const make = size === ${small} ? makeSmall : makeLarge;
+  if (make()() !== 2) throw new Error("the closure should read its variables");
+  return make;
+};
+const work = (make) => make();`,
+      unit: "pairs of variables",
+      run: "closure",
+      runs: "closures",
+    }, small, { bound: 3.6, timeout: 300_000 });
+    for (const size of [small, small * GROWTH_FACTOR]) {
+      const indexes = Array.from({ length: size }, (_, i) => i);
+      writeFileSync(join(tmp, `each-${size}.js`), `export const each = () => {
+  let ${indexes.map((i) => `v${i} = ${i}`).join(", ")};
+  let last;
+  ${indexes.map((i) => `last = () => v${size - 1 - i};`).join("\n  ")}
+  return last;
+};\n`);
+    }
+    expectGrowsLinearly("a closure for each variable, from the last to the first", tmp, {
+      source: `import { each as eachSmall } from "./each-${small}.js";
+import { each as eachLarge } from "./each-${small * GROWTH_FACTOR}.js";
+const prepare = (size) => {
+  const each = size === ${small} ? eachSmall : eachLarge;
+  if (each()() !== 0) throw new Error("the last closure should read the first variable");
+  return each;
+};
+const work = (each) => each();`,
+      unit: "variables",
+      run: "function",
+      runs: "functions",
+    }, small, { bound: 3.6, timeout: 300_000 });
   } finally {
     clean(tmp);
   }
@@ -4078,7 +4140,8 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       ["a few entries in a rejection's callback, for larger ones", "for (const _ of Array(20).keys()) await Promise.resolve().then(text2).then((s) => { keep.push(s); }, () => { caught++; for (const _ of Array(9).keys()) keep.shift(); RECOVER });"],
       ["a cache's oldest small shared buffer", "if (round === 0) keep.length -= 40; for (const _ of Array(10).keys()) { try { shared.push(new SharedArrayBuffer(200000)); } catch (e) { caught++; shared.shift(); RECOVER } }"],
       ["a cache's oldest shared buffers", "if (round === 0) keep.length -= 40; try { for (const _ of Array(100).keys()) shared.push(new SharedArrayBuffer(1500000)); } catch (e) { caught++; shared.shift(); shared.shift(); RECOVER }"],
-      ["a cache's oldest entry in a rejection's callback", "for (const _ of Array(20).keys()) await Promise.resolve().then(entry).then((bytes) => { keep.push(bytes); }, () => { caught++; keep.shift(); RECOVER });"],
+      // (The callback takes a refusal of the push too: at some fill levels it is the list's own growth that is refused.)
+      ["a cache's oldest entry in a rejection's callback", "for (const _ of Array(20).keys()) await Promise.resolve().then(entry).then((bytes) => { keep.push(bytes); }).catch(() => { caught++; keep.shift(); RECOVER });"],
     ];
     for (const [name, round, own = `${setup} const text2 = big.repeat.bind(big, 2);`] of goesOn) {
       for (const recover of ["", "Goccia.gc();"]) {

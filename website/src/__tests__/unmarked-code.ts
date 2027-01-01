@@ -4,7 +4,7 @@ import { inlineParts } from "@/lib/inline-text";
 /** Options, files, calls, operators, names in camel case and the names of the
  *  programs. */
 const CODE =
-  /(?:^|\s)--[a-z]|(?<!Node)\.(?:[jt]sx?|m[jt]s|json|toml|npmrc)\b|\w\(\)|[!=]==?|\b(?!macOS\b)[a-z]+[A-Z]\w*|\b(?:var|eval|node_modules|Goccia(?!Script\b)[A-Z]\w*)\b|\b[A-Za-z]+\.(?:prototype|random|now)\b/;
+  /(?:^|\s)--[a-z]|(?<!Node|\bNext(?=\.js\b))\.(?:[jt]sx?|m[jt]s|json|toml|npmrc)\b|\w\(\)|[!=]==?|\b(?!macOS\b)[a-z]+[A-Z]\w*|\b(?:var|eval|node_modules|Goccia(?!Script\b)[A-Z]\w*)\b|\b[A-Za-z]+\.(?:prototype|random|now)\b/;
 
 /** A text for a reader has its code marked, and no long dash. */
 export function expectCodeMarked(text: string) {

@@ -21,6 +21,9 @@ const
     '  const current = () => { const c = n.asyncGet(); return c === undefined ? EMPTY : c; };'#10 +
     '  const enter = (c) => { n.asyncSet(c === EMPTY ? undefined : c); };'#10 +
     '  const isCallable = (f) => typeof f === ''function'';'#10 +
+    '  // (timers.js) a captured context, with the owner of the code that runs now: what a function run in it starts under a'#10 +
+    '  // test runner is the hook''s that runs it, not the hook''s that captured it'#10 +
+    '  const restored = shared.timers.restored;'#10 +
     '  const toStringTag = Symbol.toStringTag, lazyGroup = n.lazy.group, force = n.lazy.force;'#10 +
     '  // The rest builds the module on its first import (deferred set-up, ADR 0266): the build reads only the captures'#10 +
     '  // above.'#10 +
@@ -43,7 +46,7 @@ const
     '    // call site''s receiver in place'#10 +
     '    function boundTo(ctx, fn, thisArg) {'#10 +
     '      const bound = {'#10 +
-    '        bound(...args) { return runIn(ctx, fn, thisArg === undefined ? this : thisArg, args); }'#10 +
+    '        bound(...args) { return runIn(restored(ctx), fn, thisArg === undefined ? this : thisArg, args); }'#10 +
     '      }.bound;'#10 +
     '      defineProperty(bound, ''length'', { __proto__: null, value: fn.length, configurable: true });'#10 +
     '      return bound;'#10 +
@@ -72,7 +75,7 @@ const
     '          // the receiver of the runner is not forwarded: fn runs with undefined this'#10 +
     '          snapshot(fn, ...args) {'#10 +
     '            if (!isCallable(fn)) throw new TypeError(''The "fn" argument must be of type function'');'#10 +
-    '            return runIn(ctx, fn, undefined, args);'#10 +
+    '            return runIn(restored(ctx), fn, undefined, args);'#10 +
     '          }'#10 +
     '        }.snapshot;'#10 +
     '        defineProperty(runner, ''name'', { __proto__: null, value: ''bound'', configurable: true });'#10 +
@@ -129,7 +132,7 @@ const
     '      runInAsyncScope(fn, thisArg = undefined, ...args) {'#10 +
     '        AsyncResource.#check(this, ''runInAsyncScope'');'#10 +
     '        if (!isCallable(fn)) throw new TypeError(''The "fn" argument must be of type function'');'#10 +
-    '        return runIn(this.#ctx, fn, thisArg, args);'#10 +
+    '        return runIn(restored(this.#ctx), fn, thisArg, args);'#10 +
     '      }'#10 +
     '      bind(fn, thisArg = undefined) {'#10 +
     '        AsyncResource.#check(this, ''bind'');'#10 +

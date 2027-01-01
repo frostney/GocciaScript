@@ -36,6 +36,7 @@ ThreadStateAdd(ReportErr, SizeOf(ReportErr), 'Goccia.HostAPI.ReportErr');
 ThreadStateAdd(ReportDone, SizeOf(ReportDone), 'Goccia.HostAPI.ReportDone');
 ThreadStateAdd(ConsoleSink, SizeOf(ConsoleSink), 'Goccia.HostAPI.ConsoleSink');
 ThreadStateAdd(RejectionSink, SizeOf(RejectionSink), 'Goccia.HostAPI.RejectionSink');
+ThreadStateAdd(RejectionHolds, SizeOf(RejectionHolds), 'Goccia.HostAPI.RejectionHolds');
 ThreadStateAdd(NativeModuleFactories, SizeOf(NativeModuleFactories), 'Goccia.HostAPI.NativeModuleFactories');
 ThreadStateAdd(ModuleProviders, SizeOf(ModuleProviders), 'Goccia.HostAPI.ModuleProviders');
 ThreadStateAdd(ModuleFallback, SizeOf(ModuleFallback), 'Goccia.HostAPI.ModuleFallback');

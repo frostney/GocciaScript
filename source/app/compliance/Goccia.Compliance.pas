@@ -357,14 +357,14 @@ var
   Prefix: string;
 begin
   Prefix := '--' + AName + '=';
-  for I := 1 to ParamCount do
+  for I := 1 to LocaleParamCount do
   begin
     if StartsText(Prefix, LocaleParamStr(I)) then
     begin
       AValue := Copy(LocaleParamStr(I), Length(Prefix) + 1, MaxInt);
       Exit(True);
     end;
-    if SameText(LocaleParamStr(I), '--' + AName) and (I < ParamCount) then
+    if SameText(LocaleParamStr(I), '--' + AName) and (I < LocaleParamCount) then
     begin
       AValue := LocaleParamStr(I + 1);
       Exit(True);
@@ -378,7 +378,7 @@ function HasCommandLineFlag(const AName: string): Boolean;
 var
   I: Integer;
 begin
-  for I := 1 to ParamCount do
+  for I := 1 to LocaleParamCount do
     if SameText(LocaleParamStr(I), '--' + AName) then
       Exit(True);
   Result := False;
