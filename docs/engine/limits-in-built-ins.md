@@ -65,10 +65,13 @@ one of a few. `/(?:a|x)*b/.test(("a".repeat(20000) + "c").repeat(40))`, which ra
 within a few milliseconds of it. The step limit is apart and unchanged: it counts per start position.
 
 The matcher works out from a pattern what it can go past without trying, and reads that four code units at a time: a
-search the positions that cannot start a match (under `m`, `^` goes from line to line), and a lazy loop over one
-character, such as `[^;]*?`, the characters that what follows it cannot start with. The skip to the next start position
-looks at the limits every 1,048,576 code units it reads, and brings the matcher's next look a step closer per 16 ([ADR
-0447](../adr/0447-a-regular-expression-search-scans-for-its-next-start-and-a-lazy-loop-for.md)).
+search the positions that cannot start a match (under `m`, `^` goes from line to line), and a loop over one character
+the characters that what follows it cannot start with, a lazy `[^;]*?` forward and a greedy `.*` on its way back from
+the end of its run ([ADR 0447](../adr/0447-a-regular-expression-search-scans-for-its-next-start-and-a-lazy-loop-for.md),
+[ADR 0448](../adr/0448-a-greedy-loop-goes-back-to-where-what-follows-it-can-start.md)). What a loop passes that way
+counts one step of the matcher per 16 code units. The skip to the next start position and the way back of a greedy loop
+look at the limits every 1,048,576 code units, and a lazy loop's scan at the matcher's next look. The scan over a greedy
+loop's run has no look.
 
 ### Loops over the matches
 

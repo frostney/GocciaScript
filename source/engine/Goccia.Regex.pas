@@ -67,9 +67,10 @@ type
     ValueCount: Integer;           { 1 to 3: Values holds every unit of the set, each repeated in four lanes; else 0 }
     Values: array[0..2] of UInt64;
   end;
-  { a lazy loop over one character instruction, such as [^;]*?, whose exit has to consume a character first }
-  TLazyLoop = record
-    Stop: TScanSet;                { where a scan over the loop's characters has to look closer }
+  { a loop over one character instruction, such as [^;]*? or .*, whose exit has to consume a character first }
+  TLoopExit = record
+    Stop: TScanSet;                { where a scan over the loop's characters has to look closer: in a lazy loop also
+                                     where the loop ends }
     Exits: TClassBits;             { the code units the exit can start with }
     ExitText: UnicodeString;       { what every way through the exit starts with, '' when that is not known }
   end;
@@ -91,9 +92,10 @@ type
     FSimpleTail: array of Boolean;   { per PC: what follows can only accept }
     FSimpleLook: array of Boolean;   { per PC: a lookaround whose body is one character instruction, then MATCH }
     FPossBody: array of Integer;     { per loop split: its body's one character instruction when the loop never
-                                       needs to give a character back (auto-possessive), else -1;
-                                       per lazy split: its entry in FLazy, else -1 }
-    FLazy: array of TLazyLoop;
+                                       needs to give a character back (auto-possessive), else -1, or
+                                       GIVES_BACK - its entry in FLoopExits when FSimpleLoop;
+                                       per lazy split: its entry in FLoopExits, else -1 }
+    FLoopExits: array of TLoopExit;
     FFirstOn, FFirstHigh: Boolean;   { a match must start with a code unit from FFirst (or above U+00FF if FFirstHigh) }
     FFirst: array[0..7] of UInt32;
     FFirstScan: TScanSet;            { FFirst, as a scan reads it }
@@ -124,6 +126,7 @@ type
     function StartsWith(const Text: UnicodeString; P: Integer): Boolean;
     function Candidate(P: Integer): Integer;
     function ScanToCandidate(P: Integer): Integer;
+    function LastExit(const ALoop: TLoopExit; P, Low: Integer): Integer;
     function AnalyzeAnchor: Integer;
     procedure AnalyzeFirst(TableBytes: Int64);
     procedure AnalyzeLoops(var TableBytes: Int64);
@@ -180,6 +183,7 @@ const
   MEMO_INITIAL_CAPACITY = 64;
   MEMO_MAX_CAPACITY = 65536;
   MEMO_MAX_PROBES = 16;
+  GIVES_BACK = -2;   { FPossBody: GIVES_BACK - K }
   SIMPLE_GREEDY_LOOP_MIN_REMAINING = 2;   { Goccia: 32; the run path gives the same result at any length }
   SStepLimitExceeded = 'Maximum regular expression step count exceeded';
   SBacktrackExceeded = 'Maximum regular expression backtrack stack size exceeded';
@@ -405,6 +409,36 @@ begin
     Inc(At);
   end;
   Result := Limit;
+end;
+
+{ the last position from P down to Low whose code unit is in ASet, else Low - 1 }
+function ScanBackFor(Chars: PWideChar; P, Low: Integer; const ASet: TScanSet): Integer;
+var At, First: PWideChar; U: Cardinal; X, Y, Z: UInt64;
+begin
+  At := Chars + P;
+  First := Chars + Low;
+  if ASet.ValueCount > 0 then
+    while At - 3 >= First do
+    begin
+      { which lane it is does not matter here: the units are read one by one below }
+      X := UnitsAt(At - 3);
+      Y := X xor ASet.Values[ASet.ValueCount shr 1];
+      Z := X xor ASet.Values[ASet.ValueCount - 1];
+      X := X xor ASet.Values[0];
+      if ((X - LANE_ONE) and not X or (Y - LANE_ONE) and not Y or (Z - LANE_ONE) and not Z) and LANE_TOP <> 0 then Break;
+      Dec(At, 4);
+    end;
+  while At >= First do
+  begin
+    U := Ord(At^);
+    if U <= $FF then
+    begin
+      if ASet.Has[U] then Break;
+    end
+    else if ASet.High = shAll then Break;
+    Dec(At);
+  end;
+  Result := At - Chars;
 end;
 
 { the first position from P below Limit, and with both units below Len, where Text's first two units stand, else Limit }
@@ -1757,7 +1791,7 @@ end;
   that consume nothing, where the instructions of a cycle share one answer and each component's answer joins
   those of the components and instructions it continues at.
   Lazy loops ask the same question of their exit. L: SPLIT_LAZY exit; character; JUMP L tries its exit before each
-  character, and where the next code unit is none the exit can start with, that fails: FLazy has what Run needs to go
+  character, and where the next code unit is none the exit can start with, that fails: FLoopExits has what Run needs to go
   past those characters in one scan. }
 procedure TRegexMatcher.AnalyzeLoops(var TableBytes: Int64);
 const
@@ -1769,7 +1803,7 @@ var
   PC, X, I, Body, K, Ref, Counter, Top, FrameTop, AnswerCount: Integer;
   Op: TRegExpOpCode;
   BodyBits, Follow: TClassBits;
-  Ok: Boolean;
+  Ok, Passes: Boolean;
   { per instruction: 0 not reached, its visit number while its component is open, -1 once answered (Low then
     holds the answer) and -2 while its component is being answered }
   Order, Low: array of Integer;
@@ -1777,7 +1811,7 @@ var
   FrameAt: array of Integer;              { the path the search is on, and the next successor of each }
   FrameNext: array of Byte;
   Answers: array of TClassBits;
-  LazyCount: Integer;
+  ExitCount: Integer;
   { Enter, Answer and Search change Counter, Top, FrameTop and AnswerCount; no routine here sets one of them to a
     constant and then reads it in a loop around a call that changes it, the shape frostney/fpc-toolchain#84
     miscompiles at -O3 }
@@ -2000,10 +2034,38 @@ var
     if Walked(X) and (Order[X] = 0) then Search(X);
     Result := AnswerAt(X);
   end;
+  { the entry of FLoopExits that Loop takes }
+  function KeepExit(const Loop: TLoopExit): Integer;
+  begin
+    { TableBytes has FLoopExits and its texts from here on, so that every later check of the analysis counts them }
+    if ExitCount >= Length(FLoopExits) then
+    begin
+      CheckRegExpWorkspace(TableBytes + Int64(Length(Order)) * (4 * SizeOf(Integer) + SizeOf(Byte)) +
+        Int64(Length(Answers)) * SizeOf(TClassBits) + (Int64(ExitCount) * 2 + 1) * SizeOf(TLoopExit));
+      SetLength(FLoopExits, ExitCount * 2 + 1);
+      Inc(TableBytes, Int64(ExitCount + 1) * SizeOf(TLoopExit));
+    end;
+    Inc(TableBytes, Int64(Length(Loop.ExitText)) * SizeOf(WideChar));
+    FLoopExits[ExitCount] := Loop;
+    Result := ExitCount;
+    Inc(ExitCount);
+  end;
+  { ASet stops at each code unit that the character instruction does not take, and where only the instruction can tell }
+  procedure StopAtRejected(var ASet: TScanSet; BodyOp: TRegExpOpCode; BodyOperand: Integer);
+  var J: Integer;
+  begin
+    for J := 0 to $FF do ASet.Has[J] := not AcceptsLatin1(BodyOp, BodyOperand, J);
+    ASet.High := shAll;
+    if BodyOp = RX_ANY then
+    begin
+      if BodyOperand <> 0 then ASet.High := shNone else ASet.High := shLineSeparators;
+    end
+    else if (BodyOp = RX_CHAR_CLASS_NEG) and not FClassBits[BodyOperand].HasHigh then ASet.High := shNone;
+  end;
   { the lazy loop whose split is at At, when its body is one character instruction and what its exit starts with is
     known }
   procedure AddLazy(At: Integer);
-  var J, ExitPC, ExitAnswer, BodyOperand: Integer; BodyOp: TRegExpOpCode; Loop: TLazyLoop;
+  var J, ExitPC, ExitAnswer, BodyOperand: Integer; BodyOp: TRegExpOpCode; Loop: TLoopExit;
   begin
     if (At + 2 >= FCodeLen) or (TRegExpOpCode(FCode[At + 2] and $FF) <> RX_JUMP) or
        (Integer(FCode[At + 2] shr 8) <> At) then Exit;
@@ -2013,38 +2075,39 @@ var
     ExitPC := Integer(FCode[At] shr 8);
     ExitAnswer := AnswerFrom(ExitPC);
     if ExitAnswer = FOLLOW_UNKNOWN then Exit;
-    Loop := Default(TLazyLoop);
+    Loop := Default(TLoopExit);
     if ExitAnswer <> FOLLOW_NOTHING then AddBits(ExitAnswer, Loop.Exits);
     { the scan stops at a code unit the exit can start with or the loop's own character rejects }
+    StopAtRejected(Loop.Stop, BodyOp, BodyOperand);
     for J := 0 to $FF do
-      Loop.Stop.Has[J] := not AcceptsLatin1(BodyOp, BodyOperand, J) or
-        (((Loop.Exits.Bits[J shr 5] shr (J and 31)) and 1) <> 0);
-    Loop.Stop.High := shAll;
-    if not Loop.Exits.HasHigh then
-      if BodyOp = RX_ANY then
-      begin
-        if BodyOperand <> 0 then Loop.Stop.High := shNone else Loop.Stop.High := shLineSeparators;
-      end
-      else if (BodyOp = RX_CHAR_CLASS_NEG) and not FClassBits[BodyOperand].HasHigh then Loop.Stop.High := shNone;
+      if ((Loop.Exits.Bits[J shr 5] shr (J and 31)) and 1) <> 0 then Loop.Stop.Has[J] := True;
+    if Loop.Exits.HasHigh then Loop.Stop.High := shAll;
     ListScanValues(Loop.Stop);
     Loop.ExitText := TextFrom(ExitPC);
-    { TableBytes has FLazy and its texts from here on, so that every later check of the analysis counts them }
-    if LazyCount >= Length(FLazy) then
-    begin
-      CheckRegExpWorkspace(TableBytes + Int64(Length(Order)) * (4 * SizeOf(Integer) + SizeOf(Byte)) +
-        Int64(Length(Answers)) * SizeOf(TClassBits) + (Int64(LazyCount) * 2 + 1) * SizeOf(TLazyLoop));
-      SetLength(FLazy, LazyCount * 2 + 1);
-      Inc(TableBytes, Int64(LazyCount + 1) * SizeOf(TLazyLoop));
-    end;
-    Inc(TableBytes, Int64(Length(Loop.ExitText)) * SizeOf(WideChar));
-    FLazy[LazyCount] := Loop;
-    FPossBody[At] := LazyCount;
-    Inc(LazyCount);
+    FPossBody[At] := KeepExit(Loop);
+  end;
+  { the greedy loop whose split is at At, over one character instruction that can take a character of Follow, which is
+    what its exit starts with: where a run gives characters back, it goes to the next one of those. The entry after the
+    loop's own has the scan over the run }
+  procedure AddGivingBack(At: Integer; const Follow: TClassBits);
+  var J: Integer; Loop: TLoopExit;
+  begin
+    Loop := Default(TLoopExit);
+    Loop.Exits := Follow;
+    for J := 0 to $FF do Loop.Stop.Has[J] := ((Follow.Bits[J shr 5] shr (J and 31)) and 1) <> 0;
+    if Follow.HasHigh then Loop.Stop.High := shAll else Loop.Stop.High := shNone;
+    ListScanValues(Loop.Stop);
+    Loop.ExitText := TextFrom(Integer(FCode[At] shr 8));
+    FPossBody[At] := GIVES_BACK - KeepExit(Loop);
+    Loop := Default(TLoopExit);
+    StopAtRejected(Loop.Stop, TRegExpOpCode(FCode[At + 1] and $FF), Integer(FCode[At + 1] shr 8));
+    ListScanValues(Loop.Stop);
+    KeepExit(Loop);
   end;
 begin
   SetLength(FPossBody, FCodeLen + 1);
   for PC := 0 to FCodeLen do FPossBody[PC] := -1;
-  LazyCount := 0;
+  ExitCount := 0;
   Counter := 0;
   Top := 0;
   FrameTop := 0;
@@ -2073,14 +2136,18 @@ begin
     if Ref = FOLLOW_UNKNOWN then Continue;
     FillChar(Follow, SizeOf(Follow), 0);
     if Ref <> FOLLOW_NOTHING then AddBits(Ref, Follow);
-    if BodyBits.HasHigh and Follow.HasHigh then Continue;
-    Ok := True;
+    Ok := not (BodyBits.HasHigh and Follow.HasHigh);
+    Passes := False;
     for K := 0 to 7 do
+    begin
       if (BodyBits.Bits[K] and Follow.Bits[K]) <> 0 then Ok := False;
-    if Ok then FPossBody[PC] := Body;
+      if (BodyBits.Bits[K] and not Follow.Bits[K]) <> 0 then Passes := True;
+    end;
+    if Ok then FPossBody[PC] := Body
+    else if Passes and FSimpleLoop[PC] then AddGivingBack(PC, Follow);
   end;
-  Dec(TableBytes, Int64(Length(FLazy) - LazyCount) * SizeOf(TLazyLoop));
-  SetLength(FLazy, LazyCount);
+  Dec(TableBytes, Int64(Length(FLoopExits) - ExitCount) * SizeOf(TLoopExit));
+  SetLength(FLoopExits, ExitCount);
 end;
 
 { the first position at or after P where an attempt can succeed; FLen + 1 when there is none, or when the thread's
@@ -2109,6 +2176,33 @@ begin
     Exit(FLen + 1);
   end;
   Result := ScanToCandidate(P);
+end;
+
+{ the last position from P down to Low where ALoop's exit can begin; Low - 1 when there is none, or when the thread's
+  Interrupt stopped the scan (FErr). It looks at that every SCAN_POLL_UNITS code units }
+function TRegexMatcher.LastExit(const ALoop: TLoopExit; P, Low: Integer): Integer;
+var Limit: Integer;
+begin
+  Limit := Max(Low, P - SCAN_POLL_UNITS);
+  while True do
+  begin
+    P := ScanBackFor(FIn, P, Limit, ALoop.Stop);
+    if P >= Limit then
+    begin
+      { no character begins inside a surrogate pair }
+      if ((ALoop.ExitText = '') or StartsWith(ALoop.ExitText, P)) and
+         not (FUnicode and (P > Low) and IsLow(Ord(FIn[P])) and IsHigh(Ord(FIn[P - 1]))) then Exit(P);
+      Dec(P);
+      if P >= Limit then Continue;
+    end;
+    if Limit <= Low then Exit(Low - 1);
+    if InterruptPending then
+    begin
+      FErr := 5;
+      Exit(Low - 1);
+    end;
+    Limit := Max(Low, Limit - SCAN_POLL_UNITS);
+  end;
 end;
 
 { Candidate's scan. It looks at the thread's Interrupt every SCAN_POLL_UNITS code units }
@@ -2192,7 +2286,7 @@ var
   Code: PUInt32;
   CodeLen, Len, SlotCount, PC, InputPos, Bx, W, Top, Entries, RepeatDepth, Cap, RepCap, H, RD, J, K, Stride,
     ScanPos, RunStart, Iterations, BodyBx, RefStart, RefEnd, RefPos, ComparePos, RefW, InW, FirstIndex,
-    FirstEnd, RangeEnd, SeqEnd, LookEnd: Integer;
+    FirstEnd, RangeEnd, SeqEnd, LookEnd, GiveBack: Integer;
   Inp: PWideChar;
   Uni, UseBits, NoMemo, Matched, Negated, BrICase, BrUni, RangeMatches, BeforeIsWord, AfterIsWord: Boolean;
   Instr: UInt32;
@@ -2283,10 +2377,11 @@ LAttempt:
 
       RX_SPLIT:
         begin
-          if (FPossBody[PC] >= 0) and not Backward then
+          GiveBack := FPossBody[PC];
+          if (GiveBack >= 0) and not Backward then
           begin
             { possessive: no frame; the next character decides between the body and the exit }
-            K := FPossBody[PC];
+            K := GiveBack;
             BodyOp := TRegExpOpCode(Code[K] and $FF);
             BodyBx := Integer(Code[K] shr 8);
             if FSimpleLoop[PC] then
@@ -2329,6 +2424,11 @@ LAttempt:
             BodyBx := Integer(Code[PC + 1] shr 8);
             RunStart := InputPos;
             Iterations := 0;
+            if GiveBack <= GIVES_BACK then
+            begin
+              InputPos := ScanFor(Inp, InputPos, Len, FLoopExits[GIVES_BACK - GiveBack + 1].Stop);
+              Inc(StepCount, (InputPos - RunStart) shr SCAN_STEP_SHIFT);
+            end;
             while ReadCP(Inp, Len, InputPos, Uni, CP, W) do
             begin
               case BodyOp of
@@ -2345,6 +2445,21 @@ LAttempt:
             begin
               Inc(StepCount, 3 * Int64(Iterations));
               if StepCount > StepLimit then begin FErr := 1; Exit(False); end;
+              if GiveBack <= GIVES_BACK then
+              begin
+                { the exit begins at the last character of the run, or right after it, that it can start with }
+                K := GIVES_BACK - GiveBack;
+                if InputPos < Len then J := LastExit(FLoopExits[K], InputPos, RunStart)
+                else J := LastExit(FLoopExits[K], InputPos - 1, RunStart);
+                if FErr <> 0 then Exit(False);
+                Inc(StepCount, (InputPos - J) shr SCAN_STEP_SHIFT);
+                InputPos := J;
+                if J < RunStart then
+                begin
+                  InputPos := RunStart;
+                  goto LFail;
+                end;
+              end;
               if InputPos > RunStart then
               begin
                 if Entries >= BACKTRACK_CAP then begin FErr := 2; Exit(False); end;
@@ -2358,7 +2473,8 @@ LAttempt:
                 Stk[Top] := RepeatDepth;
                 Stk[Top + 1] := RunStart;
                 Stk[Top + 2] := InputPos - WidthBefore(Inp, InputPos, RunStart, Uni);
-                Stk[Top + 3] := -Bx - 1;
+                { below zero is a run, which goes on at Bx, or at the split itself when it knows where to give back }
+                if GiveBack <= GIVES_BACK then Stk[Top + 3] := -(CodeLen + PC) - 1 else Stk[Top + 3] := -Bx - 1;
                 Inc(Top, 4);
                 Inc(Entries);
               end;
@@ -2392,15 +2508,14 @@ LAttempt:
           K := FPossBody[PC];
           if (K >= 0) and not Backward then
           begin
-            { the characters that the loop takes and its exit cannot start with, at once: no frame, and a step per code
-              unit. Trying the exit at each took four or more a character, which can be a pair of them, so the step
-              limit never comes sooner. A long run stops at the next look at the Interrupt and comes back here }
+            { the characters that the loop takes and its exit cannot start with, at once and without a frame. A long run
+              stops at the next look at the Interrupt and comes back here }
             RunStart := InputPos;
             RangeEnd := Len;
-            if NextPoll - StepCount < Len - InputPos then
-              RangeEnd := InputPos + Integer(Max(NextPoll - StepCount, 0)) + 1;
-            InputPos := ScanFor(Inp, InputPos, RangeEnd, FLazy[K].Stop);
-            Inc(StepCount, InputPos - RunStart);
+            Iterations := Integer(Max(NextPoll - StepCount, 0)) shl SCAN_STEP_SHIFT;
+            if Iterations < Len - InputPos then RangeEnd := InputPos + Iterations + 1;
+            InputPos := ScanFor(Inp, InputPos, RangeEnd, FLoopExits[K].Stop);
+            Inc(StepCount, (InputPos - RunStart) shr SCAN_STEP_SHIFT);
             if StepCount > StepLimit then begin FErr := 1; Exit(False); end;
             if InputPos >= RangeEnd then
             begin
@@ -2410,9 +2525,9 @@ LAttempt:
               goto LFail;
             end;
             CP := Ord(Inp[InputPos]);
-            if CP <= $FF then Matched := ((FLazy[K].Exits.Bits[CP shr 5] shr (CP and 31)) and 1) <> 0
-            else Matched := FLazy[K].Exits.HasHigh;
-            if not Matched or ((FLazy[K].ExitText <> '') and not StartsWith(FLazy[K].ExitText, InputPos)) then
+            if CP <= $FF then Matched := ((FLoopExits[K].Exits.Bits[CP shr 5] shr (CP and 31)) and 1) <> 0
+            else Matched := FLoopExits[K].Exits.HasHigh;
+            if not Matched or ((FLoopExits[K].ExitText <> '') and not StartsWith(FLoopExits[K].ExitText, InputPos)) then
             begin
               { the exit fails here: the loop's own character decides }
               Inc(PC);
@@ -2727,6 +2842,38 @@ LAttempt:
     PC := Stk[H + 3];
     InputPos := Stk[H + 2];
     RD := Stk[H];
+    if PC >= 0 then
+    begin
+      Top := H - RD - SlotCount;
+      Dec(Entries);
+    end
+    else
+    begin
+      { a greedy run: the frame stays for the next shorter count, one code point back, or back to the next character that
+        the exit can start with }
+      PC := -PC - 1;
+      if PC >= CodeLen then
+      begin
+        Dec(PC, CodeLen);
+        J := InputPos;
+        InputPos := LastExit(FLoopExits[GIVES_BACK - FPossBody[PC]], J, Stk[H + 1]);
+        if FErr <> 0 then Exit(False);
+        Inc(StepCount, (J - InputPos) shr SCAN_STEP_SHIFT);
+        if InputPos < Stk[H + 1] then
+        begin
+          Top := H - RD - SlotCount;
+          Dec(Entries);
+          goto LPop;
+        end;
+        PC := Integer(Code[PC] shr 8);
+      end;
+      if InputPos > Stk[H + 1] then Stk[H + 2] := InputPos - WidthBefore(Inp, InputPos, Stk[H + 1], Uni)
+      else
+      begin
+        Top := H - RD - SlotCount;
+        Dec(Entries);
+      end;
+    end;
     RepeatDepth := RD;
     if RD > 0 then
     begin
@@ -2735,22 +2882,6 @@ LAttempt:
     end;
     for J := 0 to SlotCount - 1 do Slots[J] := Stk[H - RD - SlotCount + J];
     Dec(NextPoll, SlotCount shr 2);
-    if PC >= 0 then
-    begin
-      Top := H - RD - SlotCount;
-      Dec(Entries);
-    end
-    else
-    begin
-      { a greedy run: the frame stays for the next shorter count, one code point back }
-      PC := -PC - 1;
-      if InputPos > Stk[H + 1] then Stk[H + 2] := InputPos - WidthBefore(Inp, InputPos, Stk[H + 1], Uni)
-      else
-      begin
-        Top := H - RD - SlotCount;
-        Dec(Entries);
-      end;
-    end;
     if SeenAt(C, UseBits, Stride, PC, InputPos) then goto LPop;
   end;
 end;
