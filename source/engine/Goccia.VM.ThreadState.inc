@@ -19,6 +19,9 @@ ThreadStateAdd(OptInstalled, SizeOf(OptInstalled), 'Goccia.VM.OptInstalled');
 ThreadStateAdd(VStack, SizeOf(VStack), 'Goccia.VM.VStack');
 ThreadStateAdd(StackTop, SizeOf(StackTop), 'Goccia.VM.StackTop');
 ThreadStateAdd(StackLimit, SizeOf(StackLimit), 'Goccia.VM.StackLimit');
+{$IFDEF GOCCIA_COMMIT_STEPS}ThreadStateAdd(StackBound, SizeOf(StackBound), 'Goccia.VM.StackBound');{$ENDIF}
+{$IFDEF GOCCIA_COMMIT_STEPS}ThreadStateAdd(StackUsable, SizeOf(StackUsable), 'Goccia.VM.StackUsable');{$ENDIF}
+{$IFDEF GOCCIA_COMMIT_STEPS}ThreadStateAdd(FrameCap, SizeOf(FrameCap), 'Goccia.VM.FrameCap');{$ENDIF}
 {$IFDEF CPUWASM}ThreadStateAdd(FrameChunks, SizeOf(FrameChunks), 'Goccia.VM.FrameChunks');{$ENDIF}
 {$IFDEF CPUWASM}ThreadStateAdd(FrameCap, SizeOf(FrameCap), 'Goccia.VM.FrameCap');{$ENDIF}
 {$IFDEF CPUWASM}{$ELSE}ThreadStateAdd(Frames, SizeOf(Frames), 'Goccia.VM.Frames');{$ENDIF}

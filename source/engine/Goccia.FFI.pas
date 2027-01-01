@@ -443,24 +443,56 @@ begin
   Result := -1;
 end;
 
-{ ties the Size bytes at Off of a root aggregate, which were copied from native memory of tie Lib and are now at Data:
-  each word that is a callback's code to that callback, every other to Lib. (Whether a word is a pointer field is not
-  asked: only a pointer read there looks for a tie) }
-procedure TieAll(Root, Off, Size: Integer; Data: PByte; Lib: Integer);
-var I, Start, Count, Tie, Next: Integer;
+{ ties a T at Off of a root aggregate, which was copied from native memory of tie Lib and is now at Data: each word that
+  is a callback's code to that callback, every other to Lib. (Whether a word is a pointer field is not asked: only a
+  pointer read there looks for a tie, and a union can hold the same bytes as a number and as a pointer.) A word with
+  padding in it is not looked at: C leaves that unset }
+procedure TieAll(T: TGocciaFFITypeDescriptor; Root, Off: Integer; Data: PByte; Lib: Integer);
+var I, Start, Count, Tie, Next: Integer; Padded: array of Boolean;
+
+  procedure MarkPadding(Part: TGocciaFFITypeDescriptor; At: Integer);
+  var K, Last: Integer;
+
+    procedure Gap(First, Stop: Integer);
+    var W: Integer;
+    begin
+      if First < Stop then
+        for W := First div SizeOf(Pointer) to Min((Stop - 1) div SizeOf(Pointer), Count - 1) do Padded[W] := True;
+    end;
+
+  begin
+    if not Part.HasPadding then Exit;
+    if Part.Kind = ftkArray then
+    begin
+      for K := 0 to Part.ElementCount - 1 do MarkPadding(Part.ElementType, At + K * Part.ElementType.Size);
+      Exit;
+    end;
+    Last := At;
+    for K := 0 to Part.FieldCount - 1 do
+    begin
+      Gap(Last, At + Part.FieldOffsetAt(K));
+      MarkPadding(Part.FieldTypeAt(K), At + Part.FieldOffsetAt(K));
+      Last := At + Part.FieldOffsetAt(K) + Part.FieldTypeAt(K).Size;
+    end;
+    Gap(Last, At + Part.Size);
+  end;
 
   function WordTie(Word: Integer): Integer;
   var P: Pointer;
   begin
+    { (what CallbackTie answers for a word that is no callback's code) }
+    if Padded[Word] then Exit(Max(Lib, -1));
     Move(Data[Word * SizeOf(Pointer)], P, SizeOf(Pointer));
     Result := CallbackTie(P, Lib);
   end;
 
 begin
   if Root < 0 then Exit;
-  DropTies(Root, Off, Size);
-  Count := Size div SizeOf(Pointer);
+  DropTies(Root, Off, T.Size);
+  Count := T.Size div SizeOf(Pointer);
   if Count = 0 then Exit;
+  SetLength(Padded, Count);
+  MarkPadding(T, 0);
   Start := 0;
   Tie := WordTie(0);
   Next := Tie;
@@ -580,7 +612,7 @@ var S: TValue;
 begin
   Result := NewRootAggregate(DescIdOf(T), Data);
   InternalOf(Result, KRoot, S);
-  TieAll(Trunc(NumOf(S)), 0, T.Size, Data, Lib);
+  TieAll(T, Trunc(NumOf(S)), 0, Data, Lib);
 end;
 
 { reads the value of type T at Off of Buf (root aggregate Root, or native memory) }
@@ -633,7 +665,7 @@ begin
       end;
     end;
     Move(Src^, P^, T.Size);
-    if SRoot < 0 then TieAll(Root, Off, T.Size, P, PointerTie(SBuf)) else DropTies(Root, Off, T.Size);
+    if SRoot < 0 then TieAll(T, Root, Off, P, PointerTie(SBuf)) else DropTies(Root, Off, T.Size);
     for I := 0 to N - 1 do AddTie(Root, Off + Copied[I].Off, Copied[I].Size, Copied[I].Lib);
     Exit(True);
   end;
@@ -1111,10 +1143,7 @@ begin
       {$IFDEF CPU64}
       Move((Src + Pl.ValueOffset)^, State.RetFPR[Pl.RegisterIndex], Pl.Size);
       {$ELSE}
-      begin
-        Move((Src + Pl.ValueOffset)^, State.RetFPR, Pl.Size);
-        State.ReturnFloatSize := Pl.Size;
-      end;
+      Move((Src + Pl.ValueOffset)^, State.RetFPR, Pl.Size);
       {$ENDIF}
   end;
 end;
@@ -1225,10 +1254,6 @@ begin
   if (Id < 0) or (Id > High(Cbs)) or (Cbs[Id].Sig = nil) then Exit;
   Sig := Cbs[Id].Sig;
   RP := Sig.ReturnPlanPointer;
-  {$IF not defined(CPU64)}
-  if (Length(RP^.Placements) > 0) and (RP^.Placements[0].Kind = fpkFPR) then
-    State.ReturnFloatSize := RP^.Placements[0].Size;
-  {$IFEND}
   Hidden := nil;
   if RP^.UsesHiddenPointer then
   begin
@@ -1291,14 +1316,20 @@ end;
 
 { no Pascal exception unwinds through the native frame below }
 procedure RunCallbackGuarded(Id: Integer; var State: TGocciaFFICallbackMachineState);
+var Kept: TActivation;
 begin
+  Kept := ActivationNow;
   try
     RunCallback(Id, State);
   except
     on E: Exception do
     begin
       if IsEngineFault(E) then AbortOnEngineFault('<FFI callback>', E);
-      ThrowTypeError(E.Message);
+      { the calls of the callback that it cut short }
+      UnwindActivation(Kept);
+      { the system refused memory: the run's end, raised again past the native frame, and nothing a script catches }
+      if E is EOutOfMemory then CarryHostException
+      else ThrowTypeError(E.Message);
       CallbackFailed;
     end;
   end;
@@ -1392,7 +1423,7 @@ end;
   for a layout or the slots past their limits }
 function NewCallback(D: TGocciaFFITypeDescriptor; Fn: TValue; out Id: Integer): Boolean;
 var Sig: TGocciaFFICompiledSignature;
-  Loc: TGocciaFFIHiddenResultLocation; HSize: NativeUInt; FSize: LongWord; Code: Pointer; Slot: Integer; Target: PCbTarget;
+  Loc: TGocciaFFIHiddenResultLocation; HSize: NativeUInt; FSize, ArgBytes: LongWord; Code: Pointer; Slot: Integer; Target: PCbTarget;
 begin
   PushRoot(Fn);
   try
@@ -1400,6 +1431,7 @@ begin
     Loc := fhrNone;
     HSize := 0;
     FSize := 0;
+    ArgBytes := 0;
     if Sig.ReturnPlanPointer^.UsesHiddenPointer then
     begin
       HSize := Sig.ReturnPlanPointer^.TypeDescriptor.Size;
@@ -1412,13 +1444,14 @@ begin
     {$IF not defined(CPU64)}
     if (Length(Sig.ReturnPlanPointer^.Placements) > 0) and (Sig.ReturnPlanPointer^.Placements[0].Kind = fpkFPR) then
       FSize := Sig.ReturnPlanPointer^.Placements[0].Size;
+    if D.CallbackStdcall and (Sig.ABI = fabiI386Win) then ArgBytes := Sig.StackSize;
     {$IFEND}
     if Length(FreeCbs) > 0 then Id := FreeCbs[High(FreeCbs)] else Id := Length(Cbs);
     New(Target);
     Target^.Engine := CurrentEngine;
     Target^.Id := Id;
     try
-      Slot := AllocateFFICallbackSlot(Target, Loc, HSize, FSize, Code);
+      Slot := AllocateFFICallbackSlot(Target, Loc, HSize, FSize, ArgBytes, Code);
     except
       on E: EOutOfMemory do
       begin
@@ -2036,9 +2069,9 @@ begin
   end;
 end;
 
-{ FFI.callback(signature): a callback descriptor }
+{ FFI.callback(signature): a callback descriptor. Its stdcall (a boolean, or absent) matters on 32-bit Windows only }
 function FFI_Callback(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Types: TFFITypeArray; Ret, D: TGocciaFFITypeDescriptor; Variadic: Boolean;
+var Types: TFFITypeArray; Ret, D: TGocciaFFITypeDescriptor; Variadic: Boolean; Std: TValue;
 begin
   if Argc < 1 then Exit(ThrowTypeError(SErrorFFICallbackRequiresDefinition));
   if not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind = okArray) then
@@ -2048,8 +2081,11 @@ begin
     if not ParseArgsAndReturn(Args[1], tpCallbackArgument, tpCallbackReturn, MAX_FFI_ARGS,
        SErrorFFIMaxCallbackArguments, SErrorFFICallbackArgsArray, Types, Ret, Variadic) then Exit;
     if Variadic then Exit(ThrowTypeError(SErrorFFICallbackVariadicUnsupported));
+    if not GetV(Args[1], AtomOf('stdcall'), Std) then Exit;
+    if (Std <> VUndefined) and (Std <> VTrue) and (Std <> VFalse) then
+      Exit(ThrowTypeError(SErrorFFICallbackStdcallBoolean));
     try
-      D := TGocciaFFITypeDescriptor.CreateCallback(Types, Ret);
+      D := TGocciaFFITypeDescriptor.CreateCallback(Types, Ret, Std = VTrue);
     except
       on E: Exception do
       begin
@@ -2761,7 +2797,7 @@ begin
     if FromBuffer then Move(Bytes^, P^, Size) else Move(P^, Bytes^, Size);
   { (an aggregate's pointers are this pointer's now, as after a read) }
   if not FromBuffer and AggOf(Args[1], Id, Buf, Off, Root) then
-    TieAll(Root, Off, Size, Bytes, PointerTie(Args[0]));
+    TieAll(Descs[Id], Root, Off, Bytes, PointerTie(Args[0]));
   Res := VUndefined;
   Result := True;
 end;

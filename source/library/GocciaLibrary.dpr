@@ -719,6 +719,7 @@ begin
     raise ELibraryFailure.Create(GOCCIA_OUT_OF_MEMORY, 'No memory for a result of ' + IntToStr(Int64(ASize)) + ' bytes');
 end;
 
+{ a program can do without the length }
 procedure GiveText(const AResult: PPAnsiChar; const ALength: PPtrUInt; const AText: UnicodeString);
 var
   Size: PtrUInt;
@@ -727,7 +728,8 @@ begin
   AResult^ := NewText(Size + 1);
   WriteUTF8Chars(PWideChar(AText), Length(AText), PByte(AResult^));
   AResult^[Size] := #0;
-  ALength^ := Size;
+  if ALength <> nil then
+    ALength^ := Size;
 end;
 
 { no text is NULL, not "" }
@@ -738,7 +740,8 @@ begin
   else
   begin
     AResult^ := nil;
-    ALength^ := 0;
+    if ALength <> nil then
+      ALength^ := 0;
   end;
 end;
 
@@ -1597,11 +1600,12 @@ begin
 end;
 
 procedure DoRun(const AEngine: TGocciaEngineObject; const AName: UnicodeString; const ASource: UnicodeString;
-  const AKind: TGocciaLibrarySource; out AResult: TGocciaLibraryValue);
+  const AKind: TGocciaLibrarySource; const AResultWanted: Boolean; out AResult: TGocciaLibraryValue);
 var
   Scope: TGocciaHandleScope;
   Outcome: TGocciaRunResult;
 begin
+  AEngine.Engine.ResultIgnored := not AResultWanted;
   AEngine.Engine.SourceKind := TGocciaSourceKind(AKind);
   Scope := AEngine.Values.OpenScope;
   try
@@ -1615,12 +1619,13 @@ begin
 end;
 
 procedure DoRunBytecode(const AEngine: TGocciaEngineObject; const AName: UnicodeString; const ABytecode: TBytes;
-  out AResult: TGocciaLibraryValue);
+  const AResultWanted: Boolean; out AResult: TGocciaLibraryValue);
 var
   Scope: TGocciaHandleScope;
   Outcome: TGocciaRunResult;
   Bytes: RawByteString;
 begin
+  AEngine.Engine.ResultIgnored := not AResultWanted;
   SetLength(Bytes, Length(ABytecode));
   if Length(ABytecode) > 0 then
     Move(ABytecode[0], PAnsiChar(Bytes)^, Length(ABytecode));
@@ -1982,18 +1987,19 @@ end;
 { ---- functions ---- }
 
 procedure DoCall(const AEngine: TGocciaEngineObject; const AFunction: TGocciaLibraryValue;
-  const ASelf: TGocciaLibraryValue; const AArguments: array of TGocciaLibraryValue; out AResult: TGocciaLibraryValue);
+  const ASelf: TGocciaLibraryValue; const AArguments: array of TGocciaLibraryValue; const AResultWanted: Boolean;
+  out AResult: TGocciaLibraryValue);
 var
   None: TGocciaHandle;
 begin
   None := Default(TGocciaHandle);
   try
     if ASelf.IsSet then
-      AResult := AEngine.Values.Call(AFunction, ASelf, AArguments)
+      AResult := AEngine.Table.CallFor(AResultWanted, AFunction, ASelf, AArguments)
     else
     begin
       None := AEngine.Values.Undefined;
-      AResult := AEngine.Values.Call(AFunction, None, AArguments);
+      AResult := AEngine.Table.CallFor(AResultWanted, AFunction, None, AArguments);
     end;
   finally
     if None.IsSet then

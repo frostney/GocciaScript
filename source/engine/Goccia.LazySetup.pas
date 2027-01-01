@@ -324,6 +324,7 @@ begin
     Exit(True);
   end;
   if State = GS_RUNNING then Fault('a build needs itself');
+  ReserveSetupStacks;
   Put(LzGrp, G * GRP + G_STATE, MkInt(GS_RUNNING));
   SavedIntrinsics := IntrinsicsInit;
   IntrinsicsInit := At(LzGrp, G * GRP + G_INTRINSIC) = VTrue;

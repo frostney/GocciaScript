@@ -12,7 +12,8 @@ unit Goccia.HostAPI;
 interface
 
 uses
-  SysUtils, Classes, Goccia.Core, Goccia.Capabilities, Goccia.ModuleResolver, Goccia.Builtins.Testing.Snapshots;
+  SysUtils, Classes, Goccia.Core, Goccia.Capabilities, Goccia.ModuleResolver, Goccia.Builtins.Testing.Snapshots,
+  Goccia.Promise;
 
 type
   { an audited read decision of the read policy (the engine's Audit, gckReadFile); False when the audit sink failed }
@@ -72,8 +73,9 @@ type
   { told of a promise rejected with Reason that nothing had handled once the ready promise callbacks and the rejection
     events had run. False, with an exception pending, ends the run }
   TRejectionSink = function(Reason: TValue): Boolean of object;
-{ this thread's sink of unhandled rejections (nil: none); each rejection it is given is the host's from then on }
-procedure SetRejectionSink(Sink: TRejectionSink);
+{ this thread's sink of unhandled rejections (nil: none); each rejection it is given is the host's from then on. AHolds:
+  the promises that the host holds, which it is not told of (Goccia.Promise THostHolds) }
+procedure SetRejectionSink(Sink: TRejectionSink; AHolds: THostHolds);
 { the resolver of this thread's imports: a host's, configured with its import map, aliases and node_modules grant
   (Goccia.Modules.Resolver, not owned); nil for the plain one, which resolves relative and absolute paths only }
 procedure SetHostResolver(R: TModuleResolver);
@@ -246,7 +248,7 @@ function WaitForPendingWork(TimeoutMs: Int64; Signal: TWakeSignal; ClockStands: 
   what it starts waits for the next turn. False with an uncaught error pending; the work it had not come to stays }
 function RunTurn: Boolean;
 { drops the work a run that failed or aborted left pending, while its limits are still in force: its jobs, the
-  rejections it left, its timers and intervals, fetch completions, the embedder's host work, Atomics.waitAsync waits
+  rejections it left but those that the host is still to hear of (ForgetRejections), its timers and intervals, fetch completions, the embedder's host work, Atomics.waitAsync waits
   and the FinalizationRegistry cleanup and registrations since WeakMark, so none of it runs in the engine's next run. The module evaluations it
   started after ModuleMark fail first (Goccia.Modules FailModuleEvaluationsSince), with the abort's error, or with
   Thrown, the value the run failed with. An entry point that reports only text (HasThrown False) has them fail with
@@ -326,7 +328,7 @@ function CurrentResolver: TModuleResolver;
 implementation
 
 uses
-  Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
+  Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.StringHash, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Messages, Goccia.Error.Suggestions,
@@ -2122,10 +2124,12 @@ end;
 
 threadvar
   RejectionSink: TRejectionSink;
+  RejectionHolds: THostHolds;
 
-procedure SetRejectionSink(Sink: TRejectionSink);
+procedure SetRejectionSink(Sink: TRejectionSink; AHolds: THostHolds);
 begin
   RejectionSink := Sink;
+  RejectionHolds := AHolds;
 end;
 
 { writeLine(line, method) }
@@ -3163,7 +3167,13 @@ begin
   end;
 end;
 
-function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer;
+type
+  { a config's two keys that define virtual modules }
+  TConfigModuleKey = (cmkModules, cmkModule);
+  TConfigModuleKeys = set of TConfigModuleKey;
+
+{ Cleared: the keys that a config extending this one clears, neither read nor judged here }
+function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer; Cleared: TConfigModuleKeys;
   var Err: UnicodeString; Held: Boolean = False; const HeldBytes: RawByteString = ''): Boolean; forward;
 
 { the own data property Name of an object a data file held (a config), undefined when it has none: never a value an
@@ -3178,8 +3188,18 @@ begin
   if Result and Found and D.HasValue then V := D.Value;
 end;
 
+{ whether a config's own value of the key Name is an empty array, which clears what the configs it extends define
+  with that key }
+function ClearsConfigKey(Cfg: TValue; const Name: UnicodeString): Boolean;
+var V: TValue;
+begin
+  if not OwnDataValue(Cfg, Name, V) then begin Pending := VUndefined; Exit(False); end;
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okArray) and (ArrayLen(ObjOf(V)) = 0);
+end;
+
 { the configs a config extends ("extends": a path or an array of paths, against its directory), first }
-function DefineExtendedConfigs(Cfg: TValue; const Dir: UnicodeString; Depth: Integer; var Err: UnicodeString): Boolean;
+function DefineExtendedConfigs(Cfg: TValue; const Dir: UnicodeString; Depth: Integer; Cleared: TConfigModuleKeys;
+  var Err: UnicodeString): Boolean;
 var X, E: TValue; I, N: Integer; P: UnicodeString;
 begin
   Result := True;
@@ -3188,7 +3208,7 @@ begin
   begin
     P := StrToUnicode(StrOf(X));
     if (P <> '') and not IsAbsoluteFilePath(P) then P := Dir + '/' + P;
-    Exit(DefineConfigVirtualModulesAt(UnicodeString(ExpandHostFileName(P)), Depth + 1, Err));
+    Exit(DefineConfigVirtualModulesAt(UnicodeString(ExpandHostFileName(P)), Depth + 1, Cleared, Err));
   end;
   if not IsObject(X) or (ObjOf(X)^.OKind <> okArray) then Exit;
   PushRoot(X);
@@ -3200,7 +3220,7 @@ begin
       if not IsString(E) then Continue;
       P := StrToUnicode(StrOf(E));
       if (P <> '') and not IsAbsoluteFilePath(P) then P := Dir + '/' + P;
-      if not DefineConfigVirtualModulesAt(UnicodeString(ExpandHostFileName(P)), Depth + 1, Err) then Exit(False);
+      if not DefineConfigVirtualModulesAt(UnicodeString(ExpandHostFileName(P)), Depth + 1, Cleared, Err) then Exit(False);
     end;
   finally
     PopRoots(1);
@@ -3209,18 +3229,19 @@ end;
 
 function DefineConfigVirtualModules(const ConfigPath: UnicodeString; var Err: UnicodeString): Boolean;
 begin
-  Result := DefineConfigVirtualModulesAt(ConfigPath, 0, Err);
+  Result := DefineConfigVirtualModulesAt(ConfigPath, 0, [], Err);
 end;
 
 function DefineConfigVirtualModulesFromBytes(const ConfigPath: UnicodeString; const Bytes: RawByteString;
   var Err: UnicodeString): Boolean;
 begin
-  Result := DefineConfigVirtualModulesAt(ConfigPath, 0, Err, True, Bytes);
+  Result := DefineConfigVirtualModulesAt(ConfigPath, 0, [], Err, True, Bytes);
 end;
 
-function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer;
+function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer; Cleared: TConfigModuleKeys;
   var Err: UnicodeString; Held: Boolean; const HeldBytes: RawByteString): Boolean;
 var Text, Dir, P, W: UnicodeString; Cfg, M, E, S: TValue; I, N: Integer; SavedScope: string;
+  ClearedBelow: TConfigModuleKeys;
 begin
   Result := False;
   if Depth > 32 then begin Err := 'Circular or too-deeply-nested extends in virtual module config: ' +
@@ -3241,12 +3262,15 @@ begin
   PushRoot(Cfg);
   SavedScope := GuestScopeDir;
   try
-    { what it extends first: its own definitions override them }
-    if not DefineExtendedConfigs(RootAt(TempTop - 1), Dir, Depth, Err) then Exit;
+    { what it extends first: its own definitions override them, and an empty array of its own clears them }
+    ClearedBelow := Cleared;
+    if ClearsConfigKey(RootAt(TempTop - 1), 'modules') then Include(ClearedBelow, cmkModules);
+    if ClearsConfigKey(RootAt(TempTop - 1), 'module') then Include(ClearedBelow, cmkModule);
+    if not DefineExtendedConfigs(RootAt(TempTop - 1), Dir, Depth, ClearedBelow, Err) then Exit;
     { judged against the config that names them }
     GuestScopeDir := CanonicalCapabilityPath(Dir);
     { "modules": a module map, a manifest path, or an array of manifest paths; each key read as the config's own }
-    if OwnDataValue(RootAt(TempTop - 1), 'modules', M) and (M <> VUndefined) then
+    if not (cmkModules in Cleared) and OwnDataValue(RootAt(TempTop - 1), 'modules', M) and (M <> VUndefined) then
     begin
       if IsString(M) then
       begin
@@ -3274,7 +3298,7 @@ begin
     end
     else Pending := VUndefined;
     { "module": one definition string, or an array of them }
-    if OwnDataValue(RootAt(TempTop - 1), 'module', M) and (M <> VUndefined) then
+    if not (cmkModule in Cleared) and OwnDataValue(RootAt(TempTop - 1), 'module', M) and (M <> VUndefined) then
     begin
       if IsString(M) then
       begin
@@ -3833,8 +3857,8 @@ begin
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(Key) >= 0 then Exit;
   ShadowWarned.Add(Key);
-  WriteLn(ErrOutput, 'Warning: virtual module "', UTF8Encode(Key), '" shadows module "',
-    UTF8Encode(StackSourceForDisplay(Path)), '".');
+  { never an error of the engine's: in the library, standard error is the host program's }
+  WriteConsoleLine(True, 'Warning: virtual module "' + Key + '" shadows module "' + StackSourceForDisplay(Path) + '".');
 end;
 
 const
@@ -4170,6 +4194,15 @@ end;
 function Host_PromiseHandled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   Res := MkBool((Argc >= 1) and PromiseIsHandled(Args[1]));
+  Result := True;
+end;
+
+{ nextRejected(list): the next promise of the list a rejection task notifies about, which no longer keeps it, or
+  undefined }
+function Host_NextRejected(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := VUndefined;
+  if Argc >= 1 then NextRejected(Args[1], Res);
   Result := True;
 end;
 
@@ -4566,7 +4599,7 @@ begin
     if (S^.PFlags[I] and pfEnumerable) = 0 then Continue;
     if IndexFromString(Key, Idx) then Continue;
     if not PollInterrupt then begin PopRoots(2); Exit(False); end;
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(Key));
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), MkPtr(Key)) then begin PopRoots(2); Exit(False); end;
     S := ObjOf(RootAt(TempTop - 2))^.Shape;
   end;
   Res := RootAt(TempTop - 1);
@@ -5131,6 +5164,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'nativeModuleRegistered', Host_NativeModuleRegistered, 1);
   DefineNative(RootAt(TempTop - 1), 'promiseState', Host_PromiseState, 1);
   DefineNative(RootAt(TempTop - 1), 'promiseHandled', Host_PromiseHandled, 1);
+  DefineNative(RootAt(TempTop - 1), 'nextRejected', Host_NextRejected, 1);
   DefineNative(RootAt(TempTop - 1), 'rejectionNotified', Host_RejectionNotified, 2);
   DefineNative(RootAt(TempTop - 1), 'protoFrom', Host_ProtoFrom, 2);
   DefineNative(RootAt(TempTop - 1), 'newError', Host_NewError, 3);
@@ -5737,18 +5771,23 @@ end;
   throws at once, before a listener hears of it or anything else runs. A step takes its entry's promise over
   (TakeEntryEvaluation), and reports the failure itself }
 function Checkpoint: Boolean;
-var Ran: Boolean; Reason: TValue;
+var Ran, Told: Boolean; Reason: TValue;
 
-  { the first rejection that is still without a handler, to the host's sink }
+  { the next rejection that is still without a handler, and whose promise the host does not hold, to the host's sink. The
+    host may let go of one before it when it is told, so there is another walk after one that told it }
   function TellOfRejection: Boolean;
   var Sink: TRejectionSink; V: TValue;
   begin
     Sink := RejectionSink;
-    Ran := Assigned(Sink) and TakeFirstRejection(V);
+    Ran := Assigned(Sink) and (TakeNextRejection(RejectionHolds, V) or
+      (Told and TakeNextRejection(RejectionHolds, V)));
+    Told := Ran;
     Result := not Ran or Sink(V);
   end;
 
 begin
+  Told := False;
+  StartRejectionWalk;
   repeat
     if not RunMicrotasks then Exit(False);
     if EntryEvaluationFailed(Reason) then
@@ -5791,7 +5830,8 @@ begin
   Result := True;
 end;
 
-{ work.take(mark): the promises rejected without a handler since the mark, no longer tracked for the run }
+{ work.take(mark): the promises rejected without a handler since the mark, no longer tracked for the run: a list for
+  work.unhandled }
 function Work_Take(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var From: Integer;
 begin
@@ -5801,26 +5841,35 @@ begin
   Result := True;
 end;
 
-{ work.unhandled(list): [true, reason] for the first promise of the list that still has no handler, else [false] }
+{ [true, V] when Found, else [false] }
+function FoundPair(Found: Boolean; V: TValue): TValue;
+begin
+  PushRoot(V);
+  PushRoot(MkPtr(NewArray(0, 2)));
+  ArrayPush(ObjOf(RootAt(TempTop - 1)), MkBool(Found));
+  if Found then ArrayPush(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 2));
+  Result := RootAt(TempTop - 1);
+  PopRoots(2);
+end;
+
+{ work.unhandled(list): [true, reason] for the first promise of the list work.take gave that still has no handler,
+  else [false] }
 function Work_Unhandled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Reason: TValue; Found: Boolean;
 begin
   Reason := VUndefined;
   Found := (Argc >= 1) and FirstUnhandledOf(Args[1], Reason);
-  PushRoot(Reason);
-  PushRoot(MkPtr(NewArray(0, 2)));
-  ArrayPush(ObjOf(RootAt(TempTop - 1)), MkBool(Found));
-  if Found then ArrayPush(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 2));
-  Res := RootAt(TempTop - 1);
-  PopRoots(2);
+  Res := FoundPair(Found, Reason);
   Result := True;
 end;
 
-{ work.jobErrors(): what the queued callbacks threw since the last call, an array }
-function Work_JobErrors(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+{ work.jobError(only): [true, error] for the oldest error a queued callback threw that was not taken yet, else
+  [false]; with only true, the others are dropped }
+function Work_JobError(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var E: TValue; Found: Boolean;
 begin
-  Res := TakeJobErrors;
-  if not IsObject(Res) then Res := MkPtr(NewArray(0, 0));
+  if (Argc >= 1) and (Args[1] = VTrue) then Found := TakeJobErrors(E) else Found := TakeJobError(E);
+  Res := FoundPair(Found, E);
   Result := True;
 end;
 
@@ -5957,7 +6006,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'pendingJobs', Work_PendingJobs, 0);
   DefineNative(RootAt(TempTop - 1), 'rejectionsPending', Work_RejectionsPending, 0);
   DefineNative(RootAt(TempTop - 1), 'unhandled', Work_Unhandled, 1);
-  DefineNative(RootAt(TempTop - 1), 'jobErrors', Work_JobErrors, 0);
+  DefineNative(RootAt(TempTop - 1), 'jobError', Work_JobError, 1);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);
   DefineNative(RootAt(TempTop - 1), 'collected', Work_Collected, 0);
   DefineNative(RootAt(TempTop - 1), 'stalled', Work_Stalled, 1);
@@ -6666,6 +6715,7 @@ end;
 
 procedure DiscardFailedRunWork(WeakMark, ModuleMark: Int64; Thrown: TValue; const FailText: UnicodeString;
   HasThrown: Boolean);
+var JobError: TValue;
 begin
   if ModuleEvaluationsPendingSince(ModuleMark) then
   begin
@@ -6684,8 +6734,9 @@ begin
   finally
     DiscardJobs;
     DropWaitingImports;
-    DiscardRejections;
-    TakeJobErrors;
+    { first, because the host holds those until then }
+    TakeJobErrors(JobError);
+    DiscardRejections(RejectionHolds);
     JobErrorDropsTimers := False;
     JobErrorDropsHostTasks := False;
     if SameEngine(EventLoopRootedGen) then
@@ -6704,7 +6755,7 @@ begin
 end;
 
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
-var A: array[0..0] of TValue; Report, R, Errors, ReportPromise, Reason: TValue; SavedToHost: Boolean; Mark: Integer;
+var A: array[0..0] of TValue; Report, R, ReportPromise, Reason: TValue; SavedToHost: Boolean; Mark: Integer;
 begin
   ReportJson := ''; ReportErr := '';
   StartRunTimers;
@@ -6749,10 +6800,9 @@ begin
   begin
     { a queued callback that threw after the last unit took its errors and before the report was done was recorded
       for a unit that never came: the first one is the late error }
-    Errors := TakeJobErrors;
-    if IsObject(Errors) and (ArrayLen(ObjOf(Errors)) > 0) then
+    if TakeJobErrors(Reason) then
     begin
-      Pending := ObjOf(Errors)^.Elements^.Data[0];
+      Pending := Reason;
       Late := TakePendingString;
       if Late = '' then Late := 'uncaught exception';
     end;
@@ -6816,8 +6866,7 @@ end;
   not assert, so nothing would ever take them (Goccia.Builtins.Benchmark SettleBatch) }
 function Bench_Forget(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  TakeRejections(0);
-  DiscardRejectionTasks;
+  DiscardRejections(nil);
   Res := VUndefined;
   Result := True;
 end;

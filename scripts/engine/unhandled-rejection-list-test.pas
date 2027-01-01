@@ -1,8 +1,8 @@
 program UnhandledRejectionListTest;
 
-{ Goccia.Promise's FirstUnhandledOf over a list a host built itself: an entry that is no promise, and a promise that
-  is not rejected, are passed over, and the first rejected promise without a handler gives its reason. The engine's
-  own caller only ever passes promises that were rejected, so no script reaches the other entries. Prints
+{ Goccia.Promise's FirstUnhandledOf over the rejections a host takes since a mark (RejectionMark, TakeRejections), as
+  the test runner does for each test: a promise that was handled since, or whose report was canceled, is passed over,
+  and the first rejected promise without a handler gives its reason; a value that is no such list has none. Prints
   "Unhandled rejection list: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -16,11 +16,25 @@ uses
   Goccia.VM;
 
 const
-  REJECTED = 'Promise.reject("the reason")';
+  REJECTED = 'Promise.reject("the reason");';
 
 procedure Check(Condition: Boolean; const Msg: UnicodeString);
 begin
   if not Condition then raise Exception.Create(Msg);
+end;
+
+{ mark(): the host's mark }
+function Mark(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkInt(RejectionMark);
+  Result := True;
+end;
+
+{ takeSince(mark): the rejections tracked since then }
+function TakeSince(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := TakeRejections(IntOf(Args[1]));
+  Result := True;
 end;
 
 { firstUnhandled(list): the reason FirstUnhandledOf gives, or "none" }
@@ -46,13 +60,20 @@ begin
   Result := True;
 end;
 
-procedure CheckList(Engine: TGocciaEngine; const List, Expected: UnicodeString);
+procedure CheckSource(Engine: TGocciaEngine; const Source, Expected: UnicodeString);
 var
   RunResult: TGocciaRunResult;
 begin
-  RunResult := Engine.Run('/list.js', 'firstUnhandled(' + List + ');');
-  Check(RunResult.Ok, List + ' failed: ' + RunResult.ErrorMessage);
-  Check(RunResult.ResultText = Expected, List + ' gave "' + RunResult.ResultText + '", not "' + Expected + '"');
+  RunResult := Engine.Run('/list.js', Source);
+  Check(RunResult.Ok, Source + ' failed: ' + RunResult.ErrorMessage);
+  Check(RunResult.ResultText = Expected, Source + ' gave "' + RunResult.ResultText + '", not "' + Expected + '"');
+end;
+
+{ what the first unhandled one is of those Source rejects after a mark; the list keeps none it gave out }
+procedure CheckList(Engine: TGocciaEngine; const Source, Expected: UnicodeString);
+begin
+  CheckSource(Engine, '(() => { const m = mark(); ' + Source + ' const list = takeSince(m); ' +
+    'return firstUnhandled(list) + ", then " + firstUnhandled(takeSince(m)); })();', Expected + ', then none');
 end;
 
 procedure CheckLists;
@@ -68,17 +89,29 @@ begin
       'could not install firstUnhandled');
     Check(InjectGlobalBinding('canceled', NewNativeFunction(@Canceled, 'canceled', 1)),
       'could not install canceled');
-    CheckList(Engine, '[' + REJECTED + ']', 'the reason');
-    CheckList(Engine, '[new Map([[1, 2]]), ' + REJECTED + ']', 'the reason');
-    CheckList(Engine, '[{ a: 1 }, [1], () => 1, 1, "s", undefined, ' + REJECTED + ']', 'the reason');
-    CheckList(Engine, '[new Promise(() => {}), Promise.resolve("a value"), ' + REJECTED + ']', 'the reason');
-    CheckList(Engine, '[canceled(Promise.reject("canceled")), ' + REJECTED + ']', 'the reason');
-    CheckList(Engine, '[new Map([[1, 2]])]', 'none');
-    CheckList(Engine, '[new Promise(() => {})]', 'none');
-    CheckList(Engine, '[Promise.resolve("a value")]', 'none');
-    CheckList(Engine, '[(() => { const p = ' + REJECTED + '; p.catch(() => {}); return p; })()]', 'none');
-    CheckList(Engine, '[]', 'none');
-    CheckList(Engine, 'new Map()', 'none');
+    Check(InjectGlobalBinding('mark', NewNativeFunction(@Mark, 'mark', 0)), 'could not install mark');
+    Check(InjectGlobalBinding('takeSince', NewNativeFunction(@TakeSince, 'takeSince', 1)),
+      'could not install takeSince');
+    CheckList(Engine, REJECTED, 'the reason');
+    CheckList(Engine, REJECTED + ' Promise.reject("a later one");', 'the reason');
+    CheckList(Engine, 'new Promise(() => {}); Promise.resolve("a value"); ' + REJECTED, 'the reason');
+    CheckList(Engine, 'canceled(Promise.reject("canceled")); ' + REJECTED, 'the reason');
+    { handled while others were tracked before and after it, in either order }
+    CheckList(Engine, 'const p = Promise.reject("handled"); ' + REJECTED + ' p.catch(() => {});', 'the reason');
+    CheckList(Engine, 'const p = [0, 1, 2, 3].map((i) => Promise.reject(i)); p[1].catch(() => {}); ' +
+      'p[0].catch(() => {}); p[3].catch(() => {});', '2');
+    CheckList(Engine, 'const p = [0, 1, 2].map((i) => Promise.reject(i)); for (const q of p) q.catch(() => {});',
+      'none');
+    { a list of many segments, all but one in the middle handled }
+    CheckList(Engine, 'const p = Array.from({ length: 5000 }, (_, i) => Promise.reject(i)); ' +
+      'for (const q of p) if (q !== p[3333]) q.catch(() => {});', '3333');
+    CheckList(Engine, 'canceled(Promise.reject("canceled"));', 'none');
+    CheckList(Engine, '', 'none');
+    { a rejection from before the mark is not of the list }
+    CheckSource(Engine, '(() => { const early = Promise.reject("early"); const m = mark(); ' + REJECTED +
+      ' early.catch(() => {}); return firstUnhandled(takeSince(m)); })();', 'the reason');
+    CheckSource(Engine, 'firstUnhandled([Promise.reject("in an array")]);', 'none');
+    CheckSource(Engine, 'firstUnhandled(new Map());', 'none');
   finally
     Engine.Free;
   end;
