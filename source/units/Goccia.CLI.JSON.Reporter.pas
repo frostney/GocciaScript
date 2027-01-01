@@ -22,6 +22,9 @@ type
     FileName: string;
     Line: Integer;
     Column: Integer;
+    // The language switch that turns on a construct that is off by default,
+    // as goccia.json names it, or ''.
+    Feature: string;
   end;
 
   TCLIJSONMemoryStats = record
@@ -136,7 +139,8 @@ begin
       '"message":' + QuoteJSONString(AErrorInfo.Message) + ',' +
       '"line":' + SerializeNullableInteger(AErrorInfo.Line) + ',' +
       '"column":' + SerializeNullableInteger(AErrorInfo.Column) + ',' +
-      '"fileName":' + SerializeNullableString(AErrorInfo.FileName) +
+      '"fileName":' + SerializeNullableString(AErrorInfo.FileName) + ',' +
+      '"feature":' + SerializeNullableString(AErrorInfo.Feature) +
     '}';
 end;
 
@@ -361,6 +365,7 @@ begin
   Result.FileName := '';
   Result.Line := -1;
   Result.Column := -1;
+  Result.Feature := '';
 end;
 
 function DefaultCLIJSONMemoryStats: TCLIJSONMemoryStats;
@@ -437,6 +442,8 @@ begin
     Result.FileName := ShownHostPath(GocciaError.FileName);
     Result.Line := GocciaError.Line;
     Result.Column := GocciaError.Column;
+    if E is TGocciaSyntaxError then
+      Result.Feature := TGocciaSyntaxError(E).Feature;
     Exit;
   end;
 

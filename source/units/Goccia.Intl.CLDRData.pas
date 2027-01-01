@@ -11,7 +11,7 @@ function TryGetLikelySubtags(const ATag: string; out AMaximized: string): Boolea
 function TryGetLanguageAlias(const ATag: string; out AReplacement: string): Boolean;
 function TryGetTerritoryAlias(const ACode: string; out AReplacement: string): Boolean;
 function TryGetScriptAlias(const ACode: string; out AReplacement: string): Boolean;
-function TryGetGrandfatheredTag(const ATag: string; out AReplacement: string): Boolean;
+function TryGetVariantAlias(const AVariant: string; out AReplacement: string): Boolean;
 function TryGetPluralRules(const ALocale: string; ACardinal: Boolean;
   out ARules: TIntlPluralRuleSet): Boolean;
 function TryGetNumberPattern(const ALocale: string; AStyle: TIntlNumberStyle;
@@ -47,7 +47,8 @@ uses
   Generated.IntlData,
   Goccia.EmbeddedResourceReader,
   Goccia.EngineFault,
-  Goccia.LazyPublishedCache;
+  Goccia.LazyPublishedCache,
+  Goccia.StringIndex;
 
 const
   CLDR_DATA_MAGIC: TEmbeddedResourceMagic =
@@ -342,8 +343,6 @@ end;
 function TryGetLikelySubtags(const ATag: string; out AMaximized: string): Boolean;
 begin
   Result := TryLookupSimple('likely-subtags', ATag, AMaximized);
-  if not Result then
-    Result := TryLookupSimple('likely-subtags', LowerCase(ATag), AMaximized);
 end;
 
 function TryGetLanguageAlias(const ATag: string; out AReplacement: string): Boolean;
@@ -361,19 +360,17 @@ begin
   Result := TryLookupSimple('script-aliases', ACode, AReplacement);
 end;
 
-function TryGetGrandfatheredTag(const ATag: string; out AReplacement: string): Boolean;
+function TryGetVariantAlias(const AVariant: string; out AReplacement: string): Boolean;
 begin
-  Result := TryLookupSimple('grandfathered-tags', LowerCase(ATag), AReplacement);
+  Result := TryLookupSimple('variant-aliases', AVariant, AReplacement);
 end;
 
 function TryGetPluralRules(const ALocale: string; ACardinal: Boolean;
   out ARules: TIntlPluralRuleSet): Boolean;
 var
   Resource: TBytes;
-  SectionName: string;
-  DataOffset, DataLength: Integer;
-  Value: string;
-  FoundAny: Boolean;
+  SectionName, Locale: string;
+  DataOffset, DataLength, DashPos: Integer;
 begin
   ARules.Zero := '';
   ARules.One := '';
@@ -387,57 +384,33 @@ begin
   else
     SectionName := 'plural-rules-ordinal';
 
+  Result := False;
   if not TryGetSectionData(SectionName, Resource, DataOffset, DataLength) then
-  begin
-    Result := False;
     Exit;
-  end;
 
-  FoundAny := False;
-
-  if TryGetKeyValue(Resource, DataOffset, DataLength,
-    ALocale + '/zero', Value) then
+  { CLDR keeps the rules by language, with an entry of their own for the few
+    tags that differ from it (pt-PT). Every entry has the category "other". }
+  Locale := ALocale;
+  while not TryGetKeyValue(Resource, DataOffset, DataLength,
+    Locale + '/other', ARules.Other) do
   begin
-    ARules.Zero := Value;
-    FoundAny := True;
+    DashPos := LastCharIndex('-', Locale);
+    if DashPos = 0 then
+      Exit;
+    SetLength(Locale, DashPos - 1);
   end;
 
-  if TryGetKeyValue(Resource, DataOffset, DataLength,
-    ALocale + '/one', Value) then
-  begin
-    ARules.One := Value;
-    FoundAny := True;
-  end;
-
-  if TryGetKeyValue(Resource, DataOffset, DataLength,
-    ALocale + '/two', Value) then
-  begin
-    ARules.Two := Value;
-    FoundAny := True;
-  end;
-
-  if TryGetKeyValue(Resource, DataOffset, DataLength,
-    ALocale + '/few', Value) then
-  begin
-    ARules.Few := Value;
-    FoundAny := True;
-  end;
-
-  if TryGetKeyValue(Resource, DataOffset, DataLength,
-    ALocale + '/many', Value) then
-  begin
-    ARules.Many := Value;
-    FoundAny := True;
-  end;
-
-  if TryGetKeyValue(Resource, DataOffset, DataLength,
-    ALocale + '/other', Value) then
-  begin
-    ARules.Other := Value;
-    FoundAny := True;
-  end;
-
-  Result := FoundAny;
+  TryGetKeyValue(Resource, DataOffset, DataLength, Locale + '/zero',
+    ARules.Zero);
+  TryGetKeyValue(Resource, DataOffset, DataLength, Locale + '/one',
+    ARules.One);
+  TryGetKeyValue(Resource, DataOffset, DataLength, Locale + '/two',
+    ARules.Two);
+  TryGetKeyValue(Resource, DataOffset, DataLength, Locale + '/few',
+    ARules.Few);
+  TryGetKeyValue(Resource, DataOffset, DataLength, Locale + '/many',
+    ARules.Many);
+  Result := True;
 end;
 
 function TryGetNumberPattern(const ALocale: string; AStyle: TIntlNumberStyle;
@@ -769,7 +742,7 @@ begin
   AReplacement := '';
 end;
 
-function TryGetGrandfatheredTag(const ATag: string; out AReplacement: string): Boolean;
+function TryGetVariantAlias(const AVariant: string; out AReplacement: string): Boolean;
 begin
   Result := False;
   AReplacement := '';

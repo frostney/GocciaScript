@@ -573,6 +573,8 @@ begin
     AsyncCount := 0;
   end;
   Token := AsyncCount;
+  { the promise list's growth reserved before the wait is added, which nothing takes back }
+  if not EnsureElementsCapChecked(ObjOf(AsyncPromises), Token + 1) then begin PopRoots(1); Exit(False); end;
   if SharedWaitAsyncAdd(SharedBlockOf(ObjOf(Args[1])^.Aux1), ByteIdx, @CellStillHolds, @Cell, Token) = wrNotEqual then
   begin
     PopRoots(1);

@@ -40,7 +40,7 @@ Source -> Preprocessors (optional, e.g. JSX) -> Lexer -> Parser -> Goccia.Compil
 | Compiler | `Goccia.Compiler` | Goccia AST to register bytecode, one walk per function |
 | Bytecode | `Goccia.Instructions`, `Goccia.Artifact`, `Goccia.Snapshot` | Instruction format and function templates; `.gbc` files (untrusted input, verified); the build's prelude snapshot |
 | VM | `Goccia.VM` (with `Goccia.FastLoop.inc`, `Goccia.Jit.inc` and `Goccia.Opt.inc`) | Frames on one value stack, upvalues, exception handlers, inline caches, realms, execution limits; `Execute`, `FastLoop`, the baseline JIT and the optimizing tier |
-| Values and heap | `Goccia.Core` | NaN-boxed `TValue`, cells, strings and atoms, shapes, objects, the generational GC and the memory limit |
+| Values and heap | `Goccia.Core`, `Goccia.ValueChain` | NaN-boxed `TValue`, cells, strings and atoms, shapes, objects, the generational GC and the memory limit; the engine's lists that grow in segments |
 | Object model | `Goccia.ObjModel`, `Goccia.Weak` | Property descriptors and the exotic objects' internal methods; WeakRef and FinalizationRegistry |
 | Built-ins | `Goccia.Builtins` to `Goccia.Builtins5`, `Goccia.ArrayProto`, `Goccia.Typed`, `Goccia.TypedArrays`, `Goccia.Promise`, `Goccia.RegExpV`, `Goccia.Regex`, `Goccia.JSON`, `Goccia.Date`, `Goccia.Intl`, `Goccia.Temporal`, `Goccia.Atomics`, `Goccia.Shared`, `Goccia.ShadowRealm`, `Goccia.Disposal`, `Goccia.IterHelpers`, `Goccia.BigIntV` | The ECMA-262 and ECMA-402 built-ins, native or as engine preludes |
 | Modules | `Goccia.Modules` | Module records loaded from files or the host, linking, evaluation, namespaces, `import()` and `import.meta` |
@@ -80,7 +80,7 @@ The CLI tools share a two-level application class hierarchy and a declarative op
 **CLI lifecycle** (`TGocciaCLIApplication.Execute`):
 
 1. `Configure` — register option groups and tool-specific flags
-2. `ParseCommandLine` — parse `ParamStr` via virtual `Apply` dispatch; the trust modes run here and end the command
+2. `ParseCommandLine` — parse the arguments via virtual `Apply` dispatch; the trust modes run here and end the command
 3. `ValidateCommandLine` — the tool's own checks, before the shared capability and limit checks
 4. `Validate` — post-parse semantic checks (e.g., conflicting flags)
 5. `InitializeSingletons` — coverage tracker, profiler
@@ -174,7 +174,7 @@ GocciaScript uses a layered error approach (see [Errors](errors.md) for the full
 
 GocciaScript implements ECMAScript Promises with a synchronous job queue that drains after the script, as the event loop's first step.
 
-**The queue:** `Goccia.Promise` keeps the jobs as quads `[kind, a, b, c]` in a chain of segments of 127 jobs per engine (the threadvars `Jobs` and `JobTail`, GC roots), so queueing a job allocates nothing until a segment fills, and then one small segment, linked after the last: the queue never copies its jobs, and a drained segment is kept for the next growth. A job is a promise reaction (`jkReaction`; a promise settled with several reactions queues one quad, `jkReactions`, that holds their array and runs each as a job in turn, so settling allocates nothing in proportion to them), a thenable's adoption (`jkThenable`, ES2026 §27.2.2.2 NewPromiseResolveThenableJob), or a callback (`jkCallback`: `queueMicrotask`, `import()`'s loading). `RunMicrotasks` runs them in FIFO order until the queue is empty, so a job queued while draining runs in the same drain. Before each job it clears the WeakRef kept-objects list (ES2026 §9.10 ClearKeptObjects).
+**The queue:** `Goccia.Promise` keeps the jobs as quads `[kind, a, b, c]` in a chain of segments of 127 jobs per engine (the threadvars `Jobs` and `JobTail`, GC roots), so queueing a job allocates nothing until a segment fills, and then one small segment, linked after the last: the queue never copies its jobs, and a drained segment is kept for the next growth. A job is a promise reaction (`jkReaction`; a promise settled with several reactions queues one quad, `jkReactions`, that holds their chain (`Goccia.ValueChain`) and runs each as a job in turn, so settling allocates nothing in proportion to them), a thenable's adoption (`jkThenable`, ES2026 §27.2.2.2 NewPromiseResolveThenableJob), or a callback (`jkCallback`: `queueMicrotask`, `import()`'s loading). `RunMicrotasks` runs them in FIFO order until the queue is empty, so a job queued while draining runs in the same drain. Before each job it clears the WeakRef kept-objects list (ES2026 §9.10 ClearKeptObjects).
 
 **The event loop:** `RunEventLoop` (`Goccia.HostAPI`) repeats, until nothing is left:
 
@@ -202,7 +202,7 @@ When nothing is left but a FinalizationRegistry cell still waits on its target, 
 
 **Nested runs:** each engine has its own queue, so a nested run (a sandbox `runScript`) drains only its own jobs; its caller's are still queued when it returns. A ShadowRealm is a second realm of the same engine and shares its queue.
 
-**Unhandled rejections:** rejections are tracked as ES2026 §27.2.1.9 HostPromiseRejectionTracker allows (`TakeUnhandledRejection`); with `TGocciaEngine.FailOnUnhandledRejection` a rejection still without a handler when the loop ends fails the run with its reason, and the test runner attributes each to the test or hook that left it ([Errors](errors.md)).
+**Unhandled rejections:** rejections are tracked as ES2026 §27.2.1.9 HostPromiseRejectionTracker allows; with `TGocciaEngine.FailOnUnhandledRejection` a rejection still without a handler when the loop ends fails the run with its reason (`TakeFirstRejection`), unless the host holds the promise ([Embedding](embedding.md#error-handling)), and the test runner attributes each to the test or hook that left it ([Errors](errors.md)).
 
 **`queueMicrotask`:** enqueues a callback job in the same queue as Promise reactions ([HTML](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#microtask-queuing)). A callback that throws ends the run as an uncaught exception, except in a test file, where it fails the unit that queued it, or the file once no unit is left to take it.
 

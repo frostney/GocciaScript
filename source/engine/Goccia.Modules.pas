@@ -222,10 +222,11 @@ procedure SetEntryCompletionWanted(Wanted: Boolean);
 type
   { what a module load failure's error records about it (DescribeLoadFailure) }
   TModuleLoadFailure = record
-    Parse: Boolean;          { an imported module that did not parse: Name, Path, Line, Column and Suggestion are its }
+    Parse: Boolean;          { an imported module that did not parse: Name, Path, Line, Column, Suggestion and Feature
+                               are its }
     Path: UnicodeString;     { otherwise the import declaration that did not load (the innermost importer's) }
     Line, Column: Integer;
-    Name, Suggestion: UnicodeString;
+    Name, Suggestion, Feature: UnicodeString;
     Resolved: UnicodeString; { the path a missing module resolved to, '' when none }
   end;
 { what the module loader recorded on V, the error a module load failed with, for a host's diagnostic: False for any
@@ -312,7 +313,7 @@ implementation
 
 uses
   SysUtils, Classes, Generics.Collections, Goccia.FileUtils, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.VM,
-  Goccia.Weak, Goccia.Lazy,
+  Goccia.Weak, Goccia.Lazy, Goccia.ValueChain,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
   Goccia.ThreadCleanupRegistry, Goccia.TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, Goccia.SHA256,
   Goccia.ThreadState, Goccia.UnicodeStringList, Goccia.BaseMap, Goccia.OrderedStringMap, Goccia.HashMap, Goccia.TextSemantics, Goccia.StringHash;
@@ -434,7 +435,8 @@ threadvar
   EvalStarts: Int64;       { the evaluations InnerModuleEvaluation started (TModRec.EvalStart) }
   ModRoots: TValue;     { a rooted array: RS slots per module }
   ImportsMade: Int64;       { the import() calls and waiting entries so far (ImportMark) }
-  { a rooted array of [job, async context] per import() or entry that waits for a module's source (HOST_MODULE_LATER) }
+  { a rooted chain (Goccia.ValueChain) of a job and its async context per import() or entry that waits for a
+    module's source (HOST_MODULE_LATER) }
   WaitingImports: TValue;
   { the attempts to load the graph of an import() or an entry so far; the one running now, 0 for a load nothing can wait
     in; and whether the load that just failed did because a source comes later, with no error pending }
@@ -1048,14 +1050,15 @@ end;
 
 { records a load failure for the pending error, when it is an object without one: the innermost failure's stays }
 procedure RecordLoadFailure(Parse: Boolean; const Path: UnicodeString; Line, Column: Integer;
-  const Name, Suggestion: UnicodeString);
+  const Name, Suggestion, Feature: UnicodeString);
 var Resolved, Text: UnicodeString; R: TValue;
 begin
   if not IsObject(LoadFailureTable) or not IsObject(Pending) or (LoadFailureRecord(Pending) <> '') then Exit;
   Resolved := '';
   if not Parse and Assigned(TakeLoadFailureResolved) then Resolved := TakeLoadFailureResolved();
   Text := RecordField(BoolToStr(Parse, '1', '0')) + RecordField(Path) + RecordField(IntToStr(Line)) +
-    RecordField(IntToStr(Column)) + RecordField(Name) + RecordField(Suggestion) + RecordField(Resolved);
+    RecordField(IntToStr(Column)) + RecordField(Name) + RecordField(Suggestion) + RecordField(Feature) +
+    RecordField(Resolved);
   { the text allocated and rooted first: Pending is read after it, so a moving collection cannot leave it stale }
   PushRoot(StrFromUnicode(Text));
   LoadFailureTableCall(@TableSetNative, Pending, RootAt(TempTop - 1), 3, R);
@@ -1071,7 +1074,7 @@ begin
   Result := (Text <> '') and NextRecordField(Text, At, Kind) and NextRecordField(Text, At, Failure.Path) and
     NextRecordField(Text, At, LineText) and NextRecordField(Text, At, ColumnText) and
     NextRecordField(Text, At, Failure.Name) and NextRecordField(Text, At, Failure.Suggestion) and
-    NextRecordField(Text, At, Failure.Resolved);
+    NextRecordField(Text, At, Failure.Feature) and NextRecordField(Text, At, Failure.Resolved);
   if not Result then
   begin
     Failure := Default(TModuleLoadFailure);
@@ -1934,7 +1937,7 @@ begin
         Continue;
       end;
       if (I <= High(M.Info.RequestLines)) and (M.Info.RequestLines[I] > 0) then
-        RecordLoadFailure(False, Path, M.Info.RequestLines[I], M.Info.RequestColumns[I], '', '');
+        RecordLoadFailure(False, Path, M.Info.RequestLines[I], M.Info.RequestColumns[I], '', '', '');
       M.RequestsState := 0;
       Exit(False);
     end;
@@ -2375,7 +2378,8 @@ begin
     M.Errored := True;
     ThrowCompileError(ErrName, Err);
     if ParseErrorLine > 0 then
-      RecordLoadFailure(True, DiagnosticSource(M), ParseErrorLine, ParseErrorColumn, ErrName, ParseErrorSuggestion);
+      RecordLoadFailure(True, DiagnosticSource(M), ParseErrorLine, ParseErrorColumn, ErrName, ParseErrorSuggestion,
+        ParseErrorFeature);
     SetRoot(M, rError, Pending);
     Exit(False);
   end;
@@ -4156,8 +4160,8 @@ function ImportJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean; forwa
 procedure WaitForSource(Rec: Integer);
 begin
   PushRoot(NewDataNative(ImportJob, 0, RootAt(Rec)));
-  ArrayPush(ObjOf(WaitingImports), RootAt(TempTop - 1));
-  ArrayPush(ObjOf(WaitingImports), GetAsyncContext);
+  ChainAdd(WaitingImports, RootAt(TempTop - 1));
+  ChainAdd(WaitingImports, GetAsyncContext);
   PopRoots(1);
 end;
 
@@ -4388,12 +4392,12 @@ end;
 
 function ImportsWaiting: Boolean;
 begin
-  Result := IsObject(WaitingImports) and (ArrayLen(ObjOf(WaitingImports)) > 0);
+  Result := not ChainIsEmpty(WaitingImports);
 end;
 
 procedure DiscardWaitingImports;
 begin
-  if ImportsWaiting then WaitingImports := MkPtr(NewArray(0, 0));
+  WaitingImports := VUndefined;
 end;
 
 function ImportMark: Int64;
@@ -4401,42 +4405,58 @@ begin
   Result := ImportsMade;
 end;
 
-procedure DiscardWaitingImportsFrom(Mark: Int64);
-var I, J, Kept: Integer; E, Rec: PValueArray;
+{ the value at At written at Into, which moves on to the next place }
+procedure MoveValue(const At: TChainPos; var Into: TChainPos);
 begin
-  if not ImportsWaiting then Exit;
+  ChainPut(Into, ChainAt(At));
+  ChainNext(Into);
+end;
+
+{ (the list holds two values for each import: nothing below allocates, so the places in it stay good) }
+procedure DiscardWaitingImportsFrom(Mark: Int64);
+var Kept: Integer; From, Into: TChainPos; Rec: PValueArray; Keep, More: Boolean;
+begin
+  if not ChainFirst(WaitingImports, From) then Exit;
+  Into := From;
   Kept := 0;
-  for I := 0 to ArrayLen(ObjOf(WaitingImports)) div 2 - 1 do
-  begin
-    E := ObjOf(WaitingImports)^.Elements;
-    Rec := PValueArray(PtrOf(ObjOf(E^.Data[I * 2])^.Aux1));
-    if NumOf(Rec^.Data[IMPORT_NUMBER]) >= Mark then Continue;
-    for J := 0 to 1 do ValueArrayStore(E, Kept * 2 + J, E^.Data[I * 2 + J]);
-    Inc(Kept);
-  end;
-  ArraySetLength(ObjOf(WaitingImports), Kept * 2);
+  repeat
+    Rec := PValueArray(PtrOf(ObjOf(ChainAt(From))^.Aux1));
+    Keep := NumOf(Rec^.Data[IMPORT_NUMBER]) < Mark;
+    if Keep then MoveValue(From, Into);
+    ChainNext(From);
+    if Keep then
+    begin
+      MoveValue(From, Into);
+      Inc(Kept, 2);
+    end;
+    More := ChainNext(From);
+  until not More;
+  ChainTruncate(WaitingImports, Kept);
 end;
 
 function EndEntryWait: Boolean;
-var I, J, N, Rec: Integer; E: PValueArray; M: TModRec; SavedLast: Boolean;
+var I, Rec: Integer; M: TModRec; SavedLast, More: Boolean; At, Into: TChainPos;
 begin
   Result := False;
-  if not ImportsWaiting or not EntryEvaluationPending then Exit;
+  if not EntryEvaluationPending or not ChainFirst(WaitingImports, At) then Exit;
   Rec := TempTop;
   PushRoot(VUndefined);
-  N := ArrayLen(ObjOf(WaitingImports)) div 2;
-  for I := 0 to N - 1 do
-  begin
-    E := ObjOf(WaitingImports)^.Elements;
-    TempRoots[Rec] := ObjOf(E^.Data[I * 2])^.Aux1;
-    if not ImportHas(Rec, IMPORT_ENTRY) or (ImportField(Rec, IMPORT_PROMISE) <> EntryEvalPromise) then Continue;
-    Result := True;
-    for J := I * 2 to N * 2 - 3 do ValueArrayStore(E, J, E^.Data[J + 2]);
-    ArraySetLength(ObjOf(WaitingImports), N * 2 - 2);
-    Break;
-  end;
+  repeat
+    Into := At;
+    TempRoots[Rec] := ObjOf(ChainAt(At))^.Aux1;
+    Result := ImportHas(Rec, IMPORT_ENTRY) and (ImportField(Rec, IMPORT_PROMISE) = EntryEvalPromise);
+    ChainNext(At);
+    More := ChainNext(At);
+  until Result or not More;
   if Result then
   begin
+    { the entry's two values leave the list, and those after it move up }
+    while More do
+    begin
+      MoveValue(At, Into);
+      More := ChainNext(At);
+    end;
+    for I := 1 to 2 do ChainDropLast(WaitingImports);
     M := Mods[IntOf(ImportField(Rec, IMPORT_MODULE))];
     SavedLast := LastAttempt;
     LastAttempt := True;
@@ -4454,6 +4474,8 @@ end;
 { ResumeWaitingImports starts a new list and leaves this one as it was }
 function WaitingImportList: TValue;
 begin
+  { a chain of its own even while nothing waits, so that an import that waits later joins this one }
+  if WaitingImports = VUndefined then WaitingImports := EmptyChain;
   Result := WaitingImports;
 end;
 
@@ -4463,16 +4485,22 @@ begin
 end;
 
 procedure ResumeWaitingImports;
-var I: Integer; E: PValueArray;
+var At: TChainPos; Job, Context: TValue; More: Boolean;
 begin
-  if not ImportsWaiting then Exit;
-  PushRoot(WaitingImports);
+  if not ChainFirst(WaitingImports, At) then Exit;
   DiscardWaitingImports;
-  for I := 0 to ArrayLen(ObjOf(RootAt(TempTop - 1))) div 2 - 1 do
-  begin
-    E := ObjOf(RootAt(TempTop - 1))^.Elements;
-    EnqueueCallbackIn(E^.Data[I * 2], E^.Data[I * 2 + 1]);
-  end;
+  { the list is left as it was (WaitingImportList), so it is walked, not taken from. A collection moves the segment the
+    walk is at: it is read back from its root after each job }
+  PushRoot(MkPtr(At.Seg));
+  repeat
+    Job := ChainAt(At);
+    ChainNext(At);
+    Context := ChainAt(At);
+    More := ChainNext(At);
+    TempRoots[TempTop - 1] := MkPtr(At.Seg);
+    EnqueueCallbackIn(Job, Context);
+    At.Seg := PValueArray(PtrOf(RootAt(TempTop - 1)));
+  until not More;
   PopRoots(1);
 end;
 
@@ -5147,7 +5175,6 @@ begin
   AddRoot(@WaitingImports);
   ModRoots := MkPtr(NewArray(0, 64));
   ImportsMade := 0;
-  WaitingImports := MkPtr(NewArray(0, 0));
   ImportHook := @DoImport;
   ImportMetaHook := @DoImportMeta;
   ModSlotNameHook := @ModSlotName;

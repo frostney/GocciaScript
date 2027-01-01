@@ -12,7 +12,8 @@
  * while it holds every slot, the other worker's callbacks fail instead. Run on
  * its own (the runner reports jobCount 1), the file is the only code taking
  * slots, so no other thread can claim the slot it releases, and the check can
- * assert that exactly that slot is handed out again.
+ * assert that exactly that slot is handed out again. For the same reason, only
+ * here can C call a closed callback without reaching another file's.
  *
  * Needs the FFI fixture library (./fixtures/ffi/build.sh; the CI cli job
  * builds it). Run from the repository root:
@@ -28,8 +29,8 @@ import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { spawnSync } from "./test-cli/spawn";
 
 const SLOT_LIMIT = 64;
-const EXPECTED_TESTS = 2;
-const EXPECTED_ASSERTIONS = 8;
+const EXPECTED_TESTS = 4;
+const EXPECTED_ASSERTIONS = 12;
 
 const FIXTURE_DIR = "fixtures/ffi";
 const FIXTURE_LIBRARY = join(
@@ -108,6 +109,47 @@ const TEST_SOURCE = `describe("FFI callback slots", () => {
     } finally {
       closeAll(callbacks);
     }
+  });
+
+  // On 32-bit Windows the caller expects its arguments gone from the stack, and
+  // a float result in the FPU, even when nothing runs. The first caller answers
+  // -1 when its stack has moved.
+  test("a closed stdcall callback returns zero and keeps the caller's stack in place", () => {
+    const DigitsCallback = FFI.callback({
+      args: ["i32", "i32", "i32"],
+      returns: "i32",
+      stdcall: true,
+    });
+    const keep = lib.bind("ffi_stdcall_keep_digits", { args: [DigitsCallback], returns: "void" });
+    const repeatKept = lib.bind("ffi_stdcall_repeat_kept_digits", { args: ["i32"], returns: "i32" });
+    const callback = DigitsCallback.create((a, b, c) => a + b + c);
+
+    try {
+      keep(callback);
+      expect(repeatKept(2)).toBe(11);
+    } finally {
+      callback.close();
+    }
+    expect(repeatKept(1000)).toBe(0);
+  });
+
+  test("a closed callback returns zero for a floating-point result", () => {
+    const ScaleCallback = FFI.callback({
+      args: ["f64", "i32"],
+      returns: "f64",
+      stdcall: true,
+    });
+    const keep = lib.bind("ffi_stdcall_keep_scale", { args: [ScaleCallback], returns: "void" });
+    const repeatKept = lib.bind("ffi_stdcall_repeat_kept_scale", { args: ["i32"], returns: "f64" });
+    const callback = ScaleCallback.create((value, factor) => value * factor);
+
+    try {
+      keep(callback);
+      expect(repeatKept(3)).toBe(1.5);
+    } finally {
+      callback.close();
+    }
+    expect(repeatKept(1000)).toBe(0);
   });
 });
 `;

@@ -12,7 +12,7 @@ const
   GeneratedIntlDataVersion = '49.0.0';
   GeneratedIntlDataResourceName = 'GOCCIA_CLDR';
   GeneratedIntlDataSectionCount = 175;
-  GeneratedIntlDataBlobByteCount = 1122823;
+  GeneratedIntlDataBlobByteCount = 1113324;
 
 implementation
 

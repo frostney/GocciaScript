@@ -558,7 +558,7 @@ var
     else
     begin
       Inc(I);
-      if I > ParamCount then
+      if I > LocaleParamCount then
         raise TCLIUsageError.Create(AName + ' requires a value');
       Result := ArgumentText(I);
     end;
@@ -611,7 +611,7 @@ var
 
 begin
   I := 1;
-  while I <= ParamCount do
+  while I <= LocaleParamCount do
   begin
     Argument := ArgumentText(I);
     RejectUnsupportedSettingArgument(Argument, TEST262_PROGRAM_NAME,
@@ -626,7 +626,7 @@ begin
     if (Argument = '--help') or (Argument = '-h') then
     begin
       PrintUsage;
-      Halt(0);
+      Halt(StandardStreamsExitCode(0));
     end
     else if (Argument = '--verbose') or (Argument = '-v') then
       FOptions.Verbose := True
@@ -2388,22 +2388,15 @@ begin
           a failure of the run itself, such as a report it could not write,
           and exits 1. }
         on E: TCLIUsageError do
-        begin
-          WriteLn(ErrOutput, 'Error: ', E.Message);
-          ExitCode := EXIT_CODE_USAGE;
-        end;
+          ExitCode := ReportEndingError(E, EXIT_CODE_USAGE);
         on E: TParseError do
-        begin
-          WriteLn(ErrOutput, 'Error: ', E.Message);
-          ExitCode := 1;
-        end;
+          ExitCode := ReportEndingError(E, 1);
         on E: Exception do
         begin
           { a fault outside every case's run (a case's own is graded as its crash outcome): ADR 0201 }
           if IsEngineFault(E) then
             AbortOnEngineFault('GocciaTest262Runner', E);
-          WriteLn(ErrOutput, 'Error: ', E.Message);
-          ExitCode := 1;
+          ExitCode := ReportEndingError(E, 1);
         end;
       end;
     finally
@@ -2417,4 +2410,6 @@ begin
       raise;
     end;
   end;
+  { a standard stream that could not be written fails the run (Goccia.ConsoleStreams) }
+  ExitCode := StandardStreamsExitCode(ExitCode);
 end.

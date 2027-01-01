@@ -57,6 +57,7 @@ import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE } from "./test-cli/host-paths"
 import { checkModuleReload, DATA_MODULES } from "./lib/check-module-reload";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
+import { type AbortRound, judgeAbortRound, PauseWatch } from "./test-cli/pauses";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
 import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCollidingModuleNamesStayLinear, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyModuleRecordLookupBound, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
@@ -528,6 +529,7 @@ await section("Runners: a module read from stdin is named <stdin> in every repor
       line: 2,
       column: 6,
       fileName: "<stdin>",
+      feature: null,
     };
     for (const sourceType of [[], ["--source-type=module"]]) {
       const text = run(RUNNER, throwing, ["-", ...sourceType]);
@@ -7638,6 +7640,116 @@ await section("Runner sandbox mode: under --virtual-timers a nested run shares i
   }
 });
 
+await section("Runner: under --virtual-timers a failed hook's timers move no clock, and captured contexts keep their timers...", async () => {
+  const tmp = makeTmp();
+  try {
+    const run = (name: string, lines: string[]): { exitCode: number | null; output: string; stderr: string } => {
+      const file = join(tmp, name);
+      writeFileSync(file, `${lines.join("\n")}\n`);
+      const proc = spawnSync([RUNNER, file, "--virtual-timers", "--deterministic"], { stdout: "pipe", stderr: "pipe" });
+      const output = normalizeLineEndings(proc.stdout.toString()).split("Running script")[0].trim();
+      return { exitCode: proc.exitCode, output, stderr: proc.stderr.toString() };
+    };
+    const expectOutput = (label: string, name: string, lines: string[], expected: string): void => {
+      const { exitCode, output, stderr } = run(name, lines);
+      if (exitCode !== 0 || output !== expected)
+        throw new Error(`${label}: expected ${expected}, got exit ${exitCode}: ${output}\n${stderr}`);
+    };
+    const start = [
+      'import { afterAll, beforeAll, describe, runTests, test } from "goccia:test";',
+      "const log = [];",
+      'const at = (what) => log.push(what + "@" + Date.now());',
+      "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));",
+    ];
+    // The program waits a second after its tests, so its clock shows what they waited.
+    const end = [
+      "const { passed, suiteErrors } = runTests({ showTestResults: false });",
+      "await sleep(1000);",
+      'console.log(log.join(" "), passed, suiteErrors, Date.now());',
+    ];
+
+    // With no teardown the failed hook's timers go at once: none fires, none moves the clock, and the timers of the
+    // hook before it and of the next suite fire in the order they are due.
+    expectOutput("a failed hook without a teardown", "drop.mjs", [
+      ...start,
+      'describe("fails", () => {',
+      '  beforeAll(() => { setTimeout(() => at("kept"), 30); });',
+      "  beforeAll(async () => {",
+      '    setTimeout(() => at("dropped"), 40);',
+      '    setTimeout(() => at("dropped"), 5000);',
+      '    setInterval(() => at("dropped"), 15);',
+      "    await sleep(10);",
+      '    throw new Error("broken");',
+      "  });",
+      '  test("does not run", () => {});',
+      "});",
+      'describe("next", () => {',
+      '  test("waits", async () => {',
+      '    setTimeout(() => at("second"), 20);',
+      '    setTimeout(() => at("third"), 20);',
+      '    setTimeout(() => at("first"), 5);',
+      "    await sleep(100);",
+      '    at("next");',
+      "  });",
+      "});",
+      ...end,
+    ], "first@15 kept@30 second@30 third@30 next@110 1 1 1110");
+
+    // A teardown that waits for an earlier hook's timer finds the time that timer took.
+    expectOutput("a teardown that waits after a failed hook", "teardown.mjs", [
+      ...start,
+      'describe("fails", () => {',
+      "  let ready;",
+      '  beforeAll(() => { ready = new Promise((resolve) => setTimeout(() => { at("ready"); resolve(); }, 5000)); });',
+      '  beforeAll(() => { setInterval(() => at("tick"), 2000); throw new Error("broken"); });',
+      '  afterAll(async () => { await ready; at("teardown"); });',
+      '  test("does not run", () => {});',
+      "});",
+      'test("next", async () => { await sleep(4000); at("next"); });',
+      ...end,
+    ], "tick@2000 tick@4000 ready@5000 teardown@5000 next@9000 1 1 10000");
+
+    // A program without tests: a timer started in a captured context keeps that context and its place in the order,
+    // and goccia:timers mocks the clock on top of the one the timers moved.
+    expectOutput("captured contexts in a program without tests", "contexts.mjs", [
+      'import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";',
+      'import { advanceTimersByTime, useFakeTimers, useRealTimers } from "goccia:timers";',
+      "const storage = new AsyncLocalStorage();",
+      "const log = [];",
+      'const at = (what) => log.push(what + ":" + storage.getStore() + "@" + Date.now());',
+      'const snapshot = storage.run("one", () => AsyncLocalStorage.snapshot());',
+      'const resource = storage.run("two", () => new AsyncResource("Resource"));',
+      'const bound = storage.run("three", () => AsyncLocalStorage.bind(() => setTimeout(() => at("bound"), 10)));',
+      'storage.run("caller", () => {',
+      '  snapshot(() => setTimeout(() => at("snapshot"), 10));',
+      '  resource.runInAsyncScope(() => setTimeout(() => at("resource"), 5));',
+      "  bound();",
+      '  setTimeout(() => at("own"), 10);',
+      "});",
+      "await new Promise((resolve) => setTimeout(resolve, 1000));",
+      "useFakeTimers();",
+      'snapshot(() => setTimeout(() => at("fake"), 10));',
+      "advanceTimersByTime(20);",
+      "useRealTimers();",
+      'at("end");',
+      'console.log(log.join(" "));',
+    ], "resource:two@5 snapshot:one@10 bound:three@10 own:caller@10 fake:one@1010 end:undefined@1000");
+
+    // Once its tests have run, a timer callback that throws still ends the program.
+    const { exitCode, output } = run("throws.mjs", [
+      'import { runTests, test } from "goccia:test";',
+      'test("passes", () => {});',
+      "console.log(runTests({ showTestResults: false }).passed);",
+      'setTimeout(() => { throw new Error("from a timer"); }, 1000);',
+      'setTimeout(() => console.log("not reached"), 2000);',
+    ]);
+    if (exitCode !== 1 || !output.startsWith("1\nError: from a timer\n") || containsLine(output, "not reached"))
+      throw new Error(`A timer that throws after the tests should end the program, got exit ${exitCode}: ${output}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: an unhandled promise rejection fails the run...", async () => {
   const tmp = makeTmp();
   try {
@@ -11801,6 +11913,622 @@ test("passes", async () => { await new Promise((resolve) => setTimeout(resolve, 
   }
 });
 
+await section("TestRunner: what a cleanup that a beforeAll or beforeEach hook returned does is reported as its own...", async () => {
+  // The counts and the order are compared with Vitest in
+  // scripts/differential/f-lifecycle.test.js. Here: the messages, what a
+  // cleanup leaves behind, and the tests that end in ways only this runner
+  // reports (#3842, #3843).
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "cleanups.test.js");
+    writeFileSync(
+      file,
+      `
+const seen = [];
+const says = (text) => () => { seen.push(text); };
+const boom = (text) => () => { seen.push(text); throw new Error(text); };
+const timer = (text) => () => { seen.push(text); setTimeout(() => { seen.push(text + " timer"); throw new Error(text); }, 5); };
+describe("throws", () => { beforeAll(() => boom("suite cleanup")); beforeEach(() => boom("test cleanup")); afterAll(says("afterAll")); test("one", () => {}); });
+describe("timers", () => { beforeAll(() => timer("suite timer")); beforeEach(() => timer("test timer")); test("two", () => {}); });
+describe("rejects", () => { beforeEach(() => () => { Promise.reject(new Error("left by a cleanup")); }); test("three", () => {}); });
+describe("rejection", () => { beforeAll(() => { Promise.reject(new Error("left by beforeAll")); return says("returned all the same"); }); test("four", () => { seen.push("no"); }); });
+describe("stuck body", () => { beforeEach(() => says("cleanup of a stuck test")); test("five", () => new Promise(() => {})); });
+describe("stuck hook", () => { beforeEach(() => says("no")); beforeEach(() => new Promise(() => {})); beforeEach(says("no")); test("six", () => { seen.push("no"); }); });
+describe("mixed", () => { beforeAll(() => () => { Promise.reject(new Error("left by one of them")); }); afterAll(() => {}); test("seven", () => {}); });
+test("log", () => { expect(seen).toEqual(["test cleanup", "afterAll", "suite cleanup", "test timer", "test timer timer", "suite timer", "suite timer timer", "returned all the same", "cleanup of a stuck test"]); });
+`,
+    );
+    const run = (path: string, args: string[] = []) => {
+      const proc = spawnSync([resolve(TESTRUNNER), "-P", path, "--no-progress", "--output=json", ...args], {
+        stdout: "pipe", stderr: "pipe", timeout: 60_000,
+      });
+      const result = JSON.parse(proc.stdout.toString()).files[0];
+      return { passed: result.passed, failed: result.failed, skipped: result.skipped, suiteErrors: result.suiteErrors, failures: result.failedTests };
+    };
+    const observed = run(file);
+    const expected = {
+      passed: 2,
+      failed: 5,
+      skipped: 1,
+      suiteErrors: 4,
+      failures: [
+        'Test "one" in suite "throws": Callback threw an exception: Error: test cleanup',
+        'Hook "beforeAll cleanup" in suite "throws" failed: Callback threw an exception: Error: suite cleanup',
+        'Test "two" in suite "timers": uncaught exception in a timer callback: Error: test timer',
+        'Hook "beforeAll cleanup" in suite "timers" failed: Uncaught exception in a timer callback: Error: suite timer',
+        'Test "three" in suite "rejects": unhandled promise rejection: Error: left by a cleanup',
+        'Hook "beforeAll" in suite "rejection" failed: Unhandled promise rejection: Error: left by beforeAll',
+        'Test "five" in suite "stuck body": Test did not finish: it waits on work that never comes',
+        'Test "six" in suite "stuck hook": Test did not finish: it waits on work that never comes',
+        'Hook "afterAll or beforeAll cleanup" in suite "mixed" failed: Unhandled promise rejection: Error: left by one of them',
+      ],
+    };
+    if (JSON.stringify(observed) !== JSON.stringify(expected))
+      throw new Error(`TestRunner should report each cleanup as its own, got ${JSON.stringify(observed, null, 2)}`);
+
+    // a test that --test-timeout ended has its cleanups called, unless a
+    // beforeEach hook was what took the time
+    const late = join(tmp, "late.test.js");
+    writeFileSync(
+      late,
+      `
+const seen = [];
+const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };
+const spin = () => { for (const _ of endless); };
+describe("body", () => { beforeEach(() => () => { seen.push("cleanup"); }); test("never ends", spin); });
+describe("hook", () => { beforeEach(() => () => { seen.push("no"); }); beforeEach(spin); test("never starts", () => { seen.push("no"); }); });
+test("log", () => { expect(seen).toEqual(["cleanup"]); });
+`,
+    );
+    const ended = run(late, ["--test-timeout=300"]);
+    if (ended.passed !== 1 || ended.failed !== 2 || ended.suiteErrors !== 0)
+      throw new Error(`TestRunner should call the cleanups of a test that timed out in its body, got ${JSON.stringify(ended, null, 2)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a test that its context skips or that has onTestFailed callbacks, where Vitest reports it otherwise or not at all...", async () => {
+  // The rest is compared with Vitest in scripts/differential/t-context.test.js
+  // (#3844). Here: the console line, a skipped test's snapshots and what it
+  // leaves behind, tests that a deadline or a wait nothing can settle ended,
+  // and --max-stack with the context as the argument.
+  const tmp = makeTmp();
+  try {
+    const run = (name: string, source: string, args: string[] = []) => {
+      const file = join(tmp, name), report = join(tmp, `${name}.json`);
+      writeFileSync(file, source);
+      const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", `--output=${report}`, ...args], {
+        stdout: "pipe", stderr: "pipe", timeout: 60_000,
+      });
+      const { passed, failed, skipped, suiteErrors, failedTests } = JSON.parse(readFileSync(report, "utf-8")).files[0];
+      rmSync(report);
+      // each failure without its stack
+      return { exit: proc.exitCode, counts: [passed, failed, skipped, suiteErrors], failures: failedTests.map((text: string) => text.split("\n")[0]), console: proc.stdout.toString() };
+    };
+    const check = (what: string, observed: { exit: number | null; counts: number[]; failures: string[]; console: string }, exit: number, counts: number[], failures: string[]) => {
+      if (observed.exit !== exit || observed.counts.join() !== counts.join() || observed.failures.join("\n") !== failures.join("\n"))
+        throw new Error(`TestRunner (${what}) should exit ${exit} with ${counts.join()} and ${JSON.stringify(failures)}, got ${JSON.stringify(observed, null, 2)}`);
+    };
+
+    // a run whose one test is skipped passes, and names the test
+    const only = run("only.test.js", 'describe("s", () => { test("a", ({ skip }) => { skip("a note"); }); });\n');
+    check("a skipped test alone", only, 0, [0, 0, 1, 0], []);
+    if (!only.console.includes("a in s: SKIPPED"))
+      throw new Error(`TestRunner should print the test its context skipped, got ${only.console}`);
+
+    // what a skipped test left fails the file, as no test has a failure to add it to
+    check("what a skipped test left", run("left.test.js", `
+test("rejection", ({ skip }) => { Promise.reject(new Error("left by a skipped test")); skip(); });
+test("next", () => {});
+test("timer", ({ skip }) => { setTimeout(() => { throw new Error("left by a timer"); }, 1); skip(); });
+test("before the skip", (context) => { setTimeout(() => { throw new Error("left before the skip"); }, 1); context.onTestFinished(() => { context.skip(); }); });
+test("a callback's timer", ({ onTestFinished, skip }) => { onTestFinished(() => { setTimeout(() => { throw new Error("left by a callback"); }, 1); }); skip(); });
+test("job", ({ skip }) => { queueMicrotask(() => { throw new Error("left by a job"); }); skip(); });
+`), 1, [1, 0, 5, 5], ["a skipped test", "a timer", "before the skip", "a callback", "a job"].map((by) => `Uncaught exception outside a test: Error: left ${by.startsWith("before") ? by : `by ${by}`}`));
+
+    // skip's own error is no failure wherever it ends up: a promise nobody waits for, a timer, a job, a suite's hook,
+    // or a test that a deadline ended while the next one runs
+    check("skips nobody waits for", run("unawaited.test.js", `
+let kept;
+test("keeps", (context) => { kept = context; });
+test("promise", ({ skip }) => { Promise.resolve().then(() => skip()); });
+test("async function", ({ skip }) => { (async () => { await null; skip(); })(); });
+test("timer", ({ skip }) => { setTimeout(skip, 1); });
+test("job", ({ skip }) => { queueMicrotask(() => skip()); });
+test("beside a failure", ({ skip }) => { Promise.resolve().then(() => skip()); Promise.reject(new Error("a real one")); });
+describe("beforeAll", () => { beforeAll(() => kept.skip()); afterAll(() => {}); test("skipped with it", () => { throw new Error("no"); }); });
+describe("afterAll", () => { afterAll(() => kept.skip()); test("passes", () => {}); });
+`), 1, [2, 0, 6, 1], ["Uncaught exception outside a test: Error: a real one"]);
+    // Nor does an error lose or gain that mark at a memory refusal, which counts in the same flags of its error how
+    // many refusals ago it was (#3965): however many follow, a refusal nobody caught fails the file and a skip does not.
+    for (const after of [0, 1, 2, 3]) {
+      check(`a skip and a refusal, ${after} refusals later`, run("refusals.test.js", `
+const keep = Array.from({ length: 40 }, () => new ArrayBuffer(262144));
+const refusal = () => { try { return new Uint8Array(12000000); } catch (error) { return error; } };
+const errors = [];
+test("skips", ({ skip }) => { try { skip(); } catch (error) { errors.push(error); throw error; } });
+test("refused", () => {
+  errors.push(refusal());
+  for (const _ of Array(${after})) expect(refusal()).toBeInstanceOf(RangeError);
+  for (const error of errors) Promise.reject(error);
+});
+`, ["--max-memory=16777216"]), 1, [0, 1, 1, 0], ["Test \"refused\": unhandled promise rejection: RangeError: Array buffer allocation of 12000000 bytes exceeds the memory limit of 16777216 bytes"]);
+    }
+    // nor after the last test: a promise or a job that takes any number of turns, what the file's afterAll left in a
+    // timeout or interval; a real error after it still fails the file
+    const turns = (count: number) => `
+let kept;
+test("first", (context) => { kept = context; });
+test("last", ({ skip }) => {
+  const after = (turns, call) => { queueMicrotask(turns === 0 ? call : () => after(turns - 1, call)); };
+  (async () => { for (const turn of Array.from({ length: ${count} })) await turn; skip(); })();
+  after(${count}, () => skip());
+});
+afterAll(() => { setTimeout(() => kept.skip(), 1); setInterval(() => kept.skip(), 1); });
+`;
+    for (const count of [10, 40, 400]) {
+      const late = run("turns.test.js", turns(count));
+      if (late.exit !== 0 || late.failures.length > 0)
+        throw new Error(`TestRunner should end a file whose last test skips ${count} turns late without a failure, got ${JSON.stringify(late, null, 2)}`);
+    }
+    for (const [by, code] of [
+      ["a timer", 'afterAll(() => { setTimeout(() => { throw new Error("real"); }, 5); });'],
+      ["a job", 'afterAll(() => { setTimeout(() => { queueMicrotask(() => kept.skip()); queueMicrotask(() => { throw new Error("real"); }); }, 5); });'],
+      ["a rejection", 'afterAll(() => { setTimeout(() => { Promise.reject(new Error("real")); }, 5); });'],
+    ]) {
+      const late = run("real.test.js", turns(20) + code);
+      if (late.exit !== 1 || late.failures.length !== 1 || !late.failures[0].endsWith("Error: real"))
+        throw new Error(`TestRunner should report the error of ${by} after a late skip, got ${JSON.stringify(late, null, 2)}`);
+    }
+    check("a skip after the deadline", run("overdue.test.js", `
+const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };
+let resume;
+test("overdue", async ({ skip }) => { await new Promise((resolve) => { resume = resolve; Promise.resolve().then(() => { for (const _ of endless); }); }); skip(); });
+test("healthy", async () => { resume(); await null; await null; });
+`, ["--test-timeout=300"]), 1, [1, 1, 0, 0], ['Test "overdue": TIMEOUT after 300ms']);
+
+    // a context kept from an ended test cannot silence that test's later failure
+    check("a late skip and a late failure", run("silenced.test.js", `
+let kept, soft;
+test("ended", (context) => { kept = context; soft = expect.soft(1); });
+test("later", () => { try { kept.skip(); } catch {} soft.toBe(2); });
+`), 1, [1, 1, 0, 0], ['Test "ended": Expected 1 to be 2']);
+    // nor does skip hide what a soft assertion of its test finds later (Vitest reports that only when it has not sent
+    // the test's result yet)
+    check("a late failure of a skipped test", run("late-soft.test.js", `
+let soft, settle;
+test("skipped", ({ skip }) => { soft = expect.soft(1); expect.soft(new Promise((resolve) => { settle = resolve; })).resolves.toBe(4); skip(); });
+test("later", async () => { soft.toBe(2); settle(3); });
+`), 1, [1, 1, 0, 0], ['Test "skipped": Expected 1 to be 2', 'Test "skipped": Expected 3 to be 4']);
+
+    // the snapshots of a test that is skipped this time are not obsolete
+    const snapshots = (skips: boolean) => `
+test("kept", ({ skip }) => { ${skips ? "skip();" : ""} expect("value").toMatchSnapshot(); });
+test("other", () => { expect(1).toMatchSnapshot(); });
+`;
+    check("snapshots written", run("snap.test.js", snapshots(false), ["--update-snapshots"]), 0, [2, 0, 0, 0], []);
+    const stored = join(tmp, "__snapshots__", "snap.test.js.snap"), before = readFileSync(stored, "utf-8");
+    check("snapshots of a skipped test", run("snap.test.js", snapshots(true), ["--update-snapshots"]), 0, [1, 0, 1, 0], []);
+    if (!before.includes("kept 1") || readFileSync(stored, "utf-8") !== before)
+      throw new Error(`TestRunner should keep the snapshots of a test its context skipped, got ${readFileSync(stored, "utf-8")} from ${before}`);
+
+    // a deadline and a wait nothing can settle fail a test: its onTestFailed callbacks run, and one can still skip it
+    const spin = "const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };\nconst spin = () => { for (const _ of endless); };";
+    check("tests that did not end", run("late.test.js", `
+const seen = [];
+${spin}
+test("deadline", ({ onTestFailed }) => { onTestFailed(({ task }) => { seen.push(task.name + " " + task.result.errors.length); }); spin(); });
+test("stuck", async ({ onTestFailed }) => { onTestFailed(({ task }) => { seen.push(task.name + " " + task.result.errors.length); }); await new Promise(() => {}); });
+test("skipped", ({ onTestFailed, skip }) => { onTestFailed(() => skip()); spin(); });
+test("log", () => { expect(seen).toEqual(["deadline 1", "stuck 1"]); });
+`, ["--test-timeout=300"]), 1, [1, 2, 1, 0], [
+      'Test "deadline": TIMEOUT after 300ms',
+      'Test "stuck": Test did not finish: it waits on work that never comes',
+    ]);
+
+    // what such a test left before the deadline or in a callback fails the file when it is skipped, and the error that
+    // the deadline ended its async functions with does not
+    check("skipped tests that did not end", run("late-left.test.js", `
+${spin}
+const skipped = (name, body) => test(name, async (context) => { context.onTestFailed(() => context.skip()); await body(context); });
+skipped("rejection", () => { Promise.reject(new Error("left before the deadline")); spin(); });
+skipped("timer", () => new Promise(() => { setTimeout(() => { throw new Error("thrown before the deadline"); }, 1); setTimeout(spin, 2); }));
+skipped("callback", ({ onTestFailed }) => { onTestFailed(() => { Promise.reject(new Error("left by a callback")); }); spin(); });
+skipped("stuck", () => { Promise.reject(new Error("left before the wait")); return new Promise(() => {}); });
+skipped("awaited", async () => { await null; spin(); });
+skipped("not awaited", () => { (async () => { await null; spin(); })(); return new Promise(() => {}); });
+skipped("job", () => { Promise.resolve().then(spin); return new Promise(() => {}); });
+test("next", () => {});
+`, ["--test-timeout=200"]), 1, [1, 0, 7, 4], ["left before the deadline", "thrown before the deadline", "left by a callback", "left before the wait"].map((text) => `Uncaught exception outside a test: Error: ${text}`));
+    // (the timeout stays the failure of a test that is not skipped)
+    check("a test that left an error and did not end", run("late-failed.test.js", `
+${spin}
+test("both", () => { Promise.reject(new Error("left")); spin(); });
+test("next", () => {});
+`, ["--test-timeout=200"]), 1, [1, 1, 0, 0], ['Test "both": TIMEOUT after 200ms']);
+
+    // onTestFailed runs for a test that only what it left failed
+    check("a failure after the test", run("after.test.js", `
+const seen = [];
+test("timer", ({ onTestFailed }) => { onTestFailed(() => { seen.push("timer"); }); setTimeout(() => { throw new Error("late"); }, 1); });
+test("rejection", ({ onTestFailed }) => { onTestFailed(() => { seen.push("rejection"); }); Promise.reject(new Error("left")); });
+test("passes", ({ onTestFailed }) => { onTestFailed(() => { seen.push("no"); }); });
+test("log", () => { expect(seen).toEqual(["timer", "rejection"]); });
+`), 1, [2, 2, 0, 0], [
+      'Test "timer": uncaught exception in a timer callback: Error: late',
+      'Test "rejection": unhandled promise rejection: Error: left',
+    ]);
+
+    // what such callbacks leave is their test's too, not the next one's
+    check("what a late callback left", run("after-left.test.js", `
+const late = (name, callback) => test(name, ({ onTestFailed }) => { onTestFailed(callback); Promise.reject(new Error("left by " + name)); });
+late("job", () => { queueMicrotask(() => { throw new Error("no"); }); });
+test("innocent", () => {});
+late("rejection", () => { Promise.reject(new Error("no")); });
+test("innocent too", () => {});
+late("skip", (context) => { Promise.reject(new Error("left by its callback")); context.skip(); });
+test("innocent as well", () => {});
+`), 1, [3, 2, 1, 2], [
+      'Test "job": unhandled promise rejection: Error: left by job',
+      'Test "rejection": unhandled promise rejection: Error: left by rejection',
+      "Uncaught exception outside a test: Error: left by skip",
+      "Uncaught exception outside a test: Error: left by its callback",
+    ]);
+
+    // what a test does to its context or task changes no other's report
+    check("a context its test broke", run("broken.test.js", `
+const seen = [];
+const says = ({ onTestFinished, onTestFailed }, name) => { onTestFinished(() => { seen.push(name + " finished"); }); onTestFailed(() => { seen.push(name + " failed"); }); };
+test("frozen", (context) => { says(context, "frozen"); [context, context.task, context.task.result].forEach(Object.freeze); throw new Error("frozen boom"); });
+test("replaced", (context) => { says(context, "replaced"); context.task.result = null; context.task = 1; context.onTestFinished = 2; throw new Error("replaced boom"); });
+test("errors", (context) => { says(context, "errors"); expect.soft(1).toBe(2); Object.freeze(context.task.result.errors); throw new Error("errors boom"); });
+test("state", (context) => { says(context, "state"); context.task.result.state = "fail"; });
+test("log", () => { expect(seen).toEqual(["frozen finished", "frozen failed", "replaced finished", "replaced failed", "errors finished", "errors failed", "state finished"]); });
+`), 1, [2, 3, 0, 0], [
+      'Test "frozen": Error: frozen boom',
+      'Test "replaced": Error: replaced boom',
+      'Test "errors": Expected 1 to be 2',
+      'Test "errors": Error: errors boom',
+    ]);
+
+    // the context takes nothing from the calls a test can make
+    const depth = (args: string[]) => run("depth.test.js", `
+const calls = () => { let n = 0; const recurse = () => { n++; recurse(); }; try { recurse(); } catch {} return n; };
+let without;
+test("no parameter", () => { without = calls(); });
+test("its context", (context) => { const own = calls(); expect(typeof context.skip).toBe("function"); expect(own).toBe(without); });
+`, args);
+    check("nested calls", depth([]), 0, [2, 0, 0, 0], []);
+    check("nested calls under --max-stack", depth(["--max-stack=1000"]), 0, [2, 0, 0, 0], []);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a teardown has the work pending when a hook failed, and one nothing can settle fails alone...", async () => {
+  // ADR 0418. What the same files do in Vitest is compared in
+  // scripts/differential/f-lifecycle.test.js, but for the waits nothing can
+  // settle, which Vitest ends at its timeout.
+  const tmp = makeTmp();
+  try {
+    const run = (name: string, source: string, args: string[] = []) => {
+      const file = join(tmp, name);
+      writeFileSync(file, source);
+      const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", ...args], {
+        stdout: "pipe", stderr: "pipe", timeout: 60_000,
+      });
+      const result = JSON.parse(proc.stdout.toString()).files[0];
+      return { error: result.errorMessage, passed: result.passed, failed: result.failed, skipped: result.skipped, suiteErrors: result.suiteErrors, failures: result.failedTests };
+    };
+    const check = (what: string, observed: unknown, expected: unknown) => {
+      if (JSON.stringify(observed) !== JSON.stringify(expected))
+        throw new Error(`TestRunner (${what}) should report ${JSON.stringify(expected, null, 2)}, got ${JSON.stringify(observed, null, 2)}`);
+    };
+    const never = "Callback threw an exception: Error: Hook did not finish: it waits on work that never comes";
+    check("hooks nothing can settle", run("stuck.test.js", `
+const seen = [];
+const says = (text) => () => { seen.push(text); };
+const never = (text) => () => { seen.push(text); return new Promise(() => {}); };
+describe("beforeAll", () => { beforeAll(never("ba")); beforeAll(says("no")); afterAll(says("aa")); test("a", () => {}); });
+describe("afterAll", () => { beforeAll(() => says("no")); afterAll(says("no")); afterAll(never("aa stuck")); test("b", () => {}); });
+describe("cleanup", () => { beforeAll(() => never("suite cleanup")); beforeEach(() => never("test cleanup")); test("c", () => {}); });
+describe("afterEach", () => { afterEach(says("no")); afterEach(never("ae")); test("d", () => { onTestFinished(says("fin")); }); });
+describe("onTestFinished", () => { test("e", () => { onTestFinished(says("fin 1")); onTestFinished(never("fin 2")); }); });
+test("log", () => { expect(seen).toEqual(["ba", "aa", "aa stuck", "test cleanup", "suite cleanup", "ae", "fin", "fin 2", "fin 1"]); });
+afterAll(never("the file's"));
+`), {
+      error: "",
+      passed: 2,
+      failed: 3,
+      skipped: 1,
+      suiteErrors: 4,
+      failures: [
+        `Hook "beforeAll" in suite "beforeAll" failed: ${never}`,
+        `Hook "afterAll" in suite "afterAll" failed: ${never}`,
+        `Test "c" in suite "cleanup": ${never}`,
+        `Hook "beforeAll cleanup" in suite "cleanup" failed: ${never}`,
+        `Test "d" in suite "afterEach": ${never}`,
+        `Test "e" in suite "onTestFinished": ${never}`,
+        `Hook "afterAll" in suite "" failed: ${never}`,
+      ],
+    });
+
+    // an interval keeps the loop busy: the wait spends the timer limit, and
+    // what follows has a budget again
+    const interval = run("interval.test.js", `
+const seen = [];
+const ticks = () => { setInterval(() => {}, 1); return new Promise(() => {}); };
+const later = (text) => async () => { await new Promise((r) => setTimeout(r, 5)); seen.push(text); };
+describe("beforeAll", () => { beforeAll(ticks); afterAll(later("afterAll")); test("a", () => {}); });
+describe("afterEach", () => { afterEach(ticks); test("b", () => { onTestFinished(later("finished")); }); });
+test("log", async () => { await later("log")(); expect(seen).toEqual(["afterAll", "finished", "log"]); });
+`);
+    check("hooks that spend the timer limit",
+      { ...interval, failures: interval.failures.map((line: string) => line.replace(/(Timer limit reached): .*/s, "$1")) }, {
+        error: "",
+        passed: 1,
+        failed: 1,
+        skipped: 1,
+        suiteErrors: 1,
+        failures: [
+          'Hook "beforeAll" in suite "beforeAll" failed: Callback threw an exception: Error: Timer limit reached',
+          'Test "b" in suite "afterEach": Callback threw an exception: Error: Timer limit reached',
+        ],
+      });
+
+    // the deadline drops the timer the cleanup awaits
+    check("a cleanup that awaits what --test-timeout dropped", run("dropped.test.js", `
+const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };
+let ready;
+describe("s", () => {
+  beforeEach(() => { ready = new Promise((r) => setTimeout(r, 5000)); return async () => { await ready; }; });
+  test("never ends", () => { for (const _ of endless); });
+});
+test("next", () => {});
+`, ["--test-timeout=300"]), {
+      error: "",
+      passed: 1,
+      failed: 1,
+      skipped: 0,
+      suiteErrors: 0,
+      failures: ['Test "never ends" in suite "s": TIMEOUT after 300ms'],
+    });
+
+    // what a failed hook left runs no longer than its teardown, whether that
+    // waits, passes or throws, and an exception of it is told apart
+    check("what is left after the teardown", run("left.test.js", `
+const seen = [];
+const says = (text) => () => { seen.push(text); };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+describe("suite", () => {
+  beforeAll(() => { setInterval(says("tick"), 10); setTimeout(() => { throw new Error("of the failed hook"); }, 1); throw new Error("beforeAll"); });
+  afterAll(async () => { await wait(25); seen.push("afterAll"); });
+  test("a", () => {});
+});
+describe("test", () => {
+  beforeEach(() => { setInterval(says("each tick"), 10); throw new Error("beforeEach"); });
+  afterEach(async () => { await wait(25); seen.push("afterEach"); throw new Error("afterEach"); });
+  test("b", () => { seen.push("no"); });
+});
+describe("no teardown", () => {
+  beforeAll(() => { setTimeout(says("no"), 1); queueMicrotask(says("no")); throw new Error("alone"); });
+  test("c", () => {});
+});
+test("log", async () => { await wait(50); expect(seen).toEqual(["tick", "tick", "afterAll", "each tick", "each tick", "afterEach"]); });
+`), {
+      error: "",
+      passed: 1,
+      failed: 1,
+      skipped: 2,
+      suiteErrors: 3,
+      failures: [
+        'Hook "beforeAll" in suite "suite" failed: Callback threw an exception: Error: beforeAll',
+        'Test "b" in suite "test": Callback threw an exception: Error: beforeEach',
+        'Hook "beforeAll" in suite "no teardown" failed: Callback threw an exception: Error: alone',
+        "Uncaught exception outside a test: Error: of the failed hook",
+      ],
+    });
+
+    // a hook or test that fails gives up nothing that an outer suite's hook, or a
+    // passing hook of its teardown, started: a timer, a queued job, a data: URL's
+    // fetch task
+    check("a nested failure and the outer suite's work", run("outer.test.js", `
+const seen = [];
+const says = (text) => () => { seen.push(text); };
+let timer, job, fetched, later, laterFetched;
+describe("outer", () => {
+  beforeAll(() => {
+    timer = new Promise((r) => setTimeout(r, 5));
+    fetched = fetch("data:,a").then((r) => r.text());
+  });
+  describe("inner", () => {
+    beforeAll(() => { setTimeout(says("no timer"), 1); fetch("data:,b").then(says("no fetch")); queueMicrotask(says("no job")); throw new Error("inner"); });
+    test("a", () => {});
+  });
+  afterAll(async () => { await timer; seen.push("timer"); seen.push(await fetched); });
+});
+describe("sync", () => {
+  afterAll(() => { queueMicrotask(says("no job")); throw new Error("inner afterAll"); });
+  afterAll(() => { job = Promise.resolve().then(says("job")); });
+  test("b", () => {});
+});
+describe("teardown", () => {
+  beforeAll(() => { setInterval(says("no interval"), 1); throw new Error("beforeAll"); });
+  afterAll(() => { throw new Error("last afterAll"); });
+  afterAll(() => {
+    later = new Promise((r) => setTimeout(r, 5)).then(says("later"));
+    laterFetched = fetch("data:,c").then((r) => r.text());
+  });
+  test("c", () => {});
+});
+describe("failing test", () => {
+  let steps;
+  beforeAll(() => { steps = (async () => { for (const step of Array(60).fill(null)) await step; return "steps"; })(); });
+  test("d", () => { Promise.reject(new Error("left by d")); });
+  afterAll(async () => { seen.push(await steps); });
+});
+test("log", async () => {
+  await job;
+  await later;
+  seen.push(await laterFetched);
+  expect(seen).toEqual(["timer", "a", "job", "later", "steps", "c"]);
+});
+`), {
+      error: "",
+      passed: 2,
+      failed: 1,
+      skipped: 2,
+      suiteErrors: 4,
+      failures: [
+        'Hook "beforeAll" in suite "outer > inner" failed: Callback threw an exception: Error: inner',
+        'Hook "afterAll" in suite "sync" failed: Callback threw an exception: Error: inner afterAll',
+        'Hook "beforeAll" in suite "teardown" failed: Callback threw an exception: Error: beforeAll',
+        'Hook "afterAll" in suite "teardown" failed: Callback threw an exception: Error: last afterAll',
+        'Test "d" in suite "failing test": unhandled promise rejection: Error: left by d',
+      ],
+    });
+
+    // a hook whose wait spends the timer limit fails as one that threw: what the
+    // hooks before it started goes on for the teardown, whichever of them spent
+    // the limit, and its own timers go after the teardown
+    const limited = (observed: { failures: string[] }) =>
+      ({ ...observed, failures: observed.failures.map((line) => line.replace(/(Timer limit reached): .*/s, "$1")) });
+    const limit = "Error: Timer limit reached";
+    const ticker = `
+const seen = [];
+const ticker = () => {
+  const waiting = [];
+  setInterval(() => { for (const tell of waiting.splice(0)) tell(); }, 10);
+  return () => new Promise((resolve) => { waiting.push(resolve); });
+};
+const nothing = () => new Promise(() => {});
+let tick;
+`;
+    check("the timers of the hooks before one that spends the limit", limited(run("before-the-limit.test.js", `${ticker}
+describe("beforeAll", () => { beforeAll(() => { tick = ticker(); }); beforeAll(nothing); afterAll(async () => { await tick(); seen.push("afterAll"); }); test("a", () => {}); });
+describe("beforeEach", () => { beforeEach(() => { tick = ticker(); }); beforeEach(nothing); afterEach(async () => { await tick(); seen.push("afterEach"); }); test("b", () => { seen.push("no"); onTestFinished(() => {}); }); });
+describe("afterEach", () => { afterEach(nothing); afterEach(() => { tick = ticker(); }); test("c", () => { onTestFinished(async () => { await tick(); seen.push("finished"); }); }); });
+describe("its own", () => { beforeAll(() => { tick = ticker(); return nothing(); }); afterAll(async () => { await tick(); seen.push("own"); }); test("d", () => {}); });
+describe("its own, each", () => { beforeEach(() => { tick = ticker(); return nothing(); }); afterEach(async () => { await tick(); seen.push("own each"); }); test("e", () => {}); });
+describe("given up", () => { beforeAll(() => { setInterval(() => { seen.push("no"); }, 10000); return nothing(); }); test("f", () => {}); });
+test("log", async () => { seen.length = 5; await new Promise((resolve) => setTimeout(resolve, 20000)); expect(seen).toEqual(["afterAll", "afterEach", "finished", "own", "own each"]); });
+`)), {
+      error: "",
+      passed: 1,
+      failed: 3,
+      skipped: 3,
+      suiteErrors: 3,
+      failures: [
+        `Hook "beforeAll" in suite "beforeAll" failed: Callback threw an exception: ${limit}`,
+        `Test "b" in suite "beforeEach": ${limit}`,
+        `Test "c" in suite "afterEach": Callback threw an exception: ${limit}`,
+        `Hook "beforeAll" in suite "its own" failed: Callback threw an exception: ${limit}`,
+        `Test "e" in suite "its own, each": ${limit}`,
+        `Hook "beforeAll" in suite "given up" failed: Callback threw an exception: ${limit}`,
+      ],
+    });
+
+    // each hook after it that waits on nothing spends a limit of its own, so the
+    // run ends all the same; an exception a timer of the test threw before the
+    // limit is its first failure, the one the report lists
+    check("hooks that wait on nothing after one that spent the limit", limited(run("each-its-limit.test.js", `${ticker}
+describe("suite", () => { beforeAll(() => { ticker(); }); beforeAll(nothing); afterAll(nothing); test("a", () => {}); });
+describe("test", () => {
+  beforeEach(() => { ticker(); setTimeout(() => { throw new Error("of the first hook"); }, 1); });
+  beforeEach(nothing);
+  afterEach(nothing);
+  test("b", () => {});
+});
+describe("finished", () => { afterEach(() => { ticker(); }); test("c", () => { for (const _ of [1, 2, 3]) onTestFinished(nothing); }); });
+test("log", async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+`)), {
+      error: "",
+      passed: 1,
+      failed: 2,
+      skipped: 1,
+      suiteErrors: 2,
+      failures: [
+        `Hook "beforeAll" in suite "suite" failed: Callback threw an exception: ${limit}`,
+        `Hook "afterAll" in suite "suite" failed: Callback threw an exception: ${limit}`,
+        'Test "b" in suite "test": uncaught exception in a timer callback: Error: of the first hook',
+        `Test "c" in suite "finished": Callback threw an exception: ${limit}`,
+      ],
+    });
+
+    // a function a hook runs in a context captured elsewhere starts timers of
+    // that hook, not of nobody or of the hook that captured the context, and
+    // sees the captured AsyncLocalStorage values
+    check("timers started in a captured async context", run("captured.test.js", `
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+const store = new AsyncLocalStorage(), other = new AsyncLocalStorage();
+const forms = () => {
+  const resource = new AsyncResource("captured");
+  const snapshot = AsyncLocalStorage.snapshot();
+  return {
+    runInAsyncScope: (f) => resource.runInAsyncScope(f),
+    resourceBind: resource.bind((f) => f()),
+    staticBind: AsyncResource.bind((f) => f()),
+    storageBind: AsyncLocalStorage.bind((f) => f()),
+    snapshot: (f) => snapshot(f),
+    nested: (f) => snapshot(() => other.run("inner", () => resource.runInAsyncScope(f))),
+    afterAwait: (f) => { snapshot(async () => { await null; f(); }); },
+    run: (f) => other.run("other", f),
+    exit: (f) => other.exit(f),
+    enterWith: (f) => { other.enterWith("entered"); f(); },
+  };
+};
+const captured = (all) => Object.keys(all).slice(0, 7);
+const fired = [], values = [];
+const outside = store.run("outside", forms);
+let inside, ready;
+describe("failed", () => {
+  beforeAll(async () => {
+    for (const name of Object.keys(outside)) outside[name](() => { values.push(store.getStore()); setTimeout(() => { fired.push(name); }, 5); });
+    inside = store.run("inside", forms);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    throw new Error("set-up");
+  });
+  test("a", () => {});
+});
+describe("failed each", () => {
+  beforeEach(() => {
+    for (const name of Object.keys(outside)) outside[name](() => setTimeout(() => { fired.push("each " + name); }, 5));
+    throw new Error("set-up");
+  });
+  test("b", () => {});
+});
+describe("later", () => {
+  beforeAll(() => {
+    ready = Promise.all(captured(inside).map((name) => new Promise((resolve) => {
+      inside[name](() => { const value = store.getStore(); setTimeout(() => resolve([name, value, store.getStore()]), 5); });
+    })));
+  });
+  describe("nested", () => { beforeAll(() => { throw new Error("nested"); }); test("c", () => {}); });
+  afterAll(async () => { fired.push(await ready); });
+});
+test("log", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(fired).toEqual([captured(inside).map((name) => [name, "inside", "inside"])]);
+  expect(values.sort()).toEqual([...Array(7).fill("outside"), undefined, undefined, undefined]);
+});
+`), {
+      error: "",
+      passed: 1,
+      failed: 1,
+      skipped: 2,
+      suiteErrors: 2,
+      failures: [
+        'Hook "beforeAll" in suite "failed" failed: Callback threw an exception: Error: set-up',
+        'Test "b" in suite "failed each": Callback threw an exception: Error: set-up',
+        'Hook "beforeAll" in suite "later > nested" failed: Callback threw an exception: Error: nested',
+      ],
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a file in which no test ran is still told what failed it...", async () => {
   const tmp = makeTmp();
   try {
@@ -11986,15 +12714,15 @@ await section("TestRunner: a file that fails with work still queued does not rea
         throw new Error(`TestRunner (${failedHook.name} hook) should drop the timer a failed async hook left, got exit ${proc.exitCode}: ${output.slice(-600)}`);
     }
 
-    // Only the hook that failed loses its timer: one that succeeds after it
-    // keeps the timer it scheduled, which runs at the end of the next test.
+    // Only the hook that failed loses its timer: one that passed before it
+    // keeps the timer it scheduled, which runs at the end of the test.
     const keptTimer = join(tmp, "kept-timer.test.js");
     writeFileSync(
       keptTimer,
       [
         'describe("hooks", () => {',
-        '  beforeEach(() => { setTimeout(() => console.log("leaked " + "timer ran"), 0); expect("hook value").toBe("expected"); });',
         '  beforeEach(() => { setTimeout(() => console.log("kept " + "timer ran"), 0); });',
+        '  beforeEach(() => { setTimeout(() => console.log("leaked " + "timer ran"), 0); expect("hook value").toBe("expected"); });',
         '  test("runs", async () => {',
         "    await new Promise((resolve) => setTimeout(resolve, 30));",
         "  });",
@@ -12625,6 +13353,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
             line: null,
             column: null,
             fileName: c.relPath,
+            feature: null,
           },
           expectedErrorMessage: c.expectedErrorMessage,
         });
@@ -14411,29 +15140,41 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   // 4-processor Windows runners with 12 busy processes the answer took up to
   // 3.3 s and the connections closed after at most 0.6 s; slots held for less
   // than the 1.5 s do not make the answer late on their own.
+  //
+  // This process has the servers and sees the closes, so it sees them late when
+  // it stands still itself (#4056): such a round is repeated too (PauseWatch).
   const ANSWER_LIMIT_MS = 2000;
   const HELD_LIMIT_MS = 1500;
   const ROUNDS = 3;
   const seen = new Map<object, { closed?: number }>();
   let awaitsHandshake = false;
   let signalled = false;
-  /** When the last of the round's connections closed, in ms after `since`. */
-  const closedAfter = async (since: number): Promise<number> => {
+  const watch = new PauseWatch();
+  type Closes = { first: number; closed: number; paused: number; pausedInAll: number };
+  /** When the first and the last of the round's connections closed, in ms after `since`, and how long this process stood still until then and until now. */
+  const closesAfter = async (since: number): Promise<Closes> => {
     // The program has ended, so what is still open here has only its close event outstanding.
     for (let i = 0; i < 100 && [...seen.values()].some((c) => c.closed === undefined); i++) await Bun.sleep(10);
-    return Math.max(...[...seen.values()].map((c) => (c.closed ?? Infinity) - since));
+    const times = [...seen.values()].map((c) => (c.closed ?? Infinity) - since);
+    const closed = Math.max(...times);
+    return { first: Math.min(...times), closed, paused: watch.between(since, since + closed), pausedInAll: watch.between(since, Date.now()) };
   };
-  /** Runs rounds of `attempt`, which gives both times of one in ms from the aborts, until the limits have decided. */
-  const decide = async (label: string, attempt: () => Promise<{ closed: number; answered: number }>) => {
+  /** Runs rounds of `attempt`, which gives the times of one in ms from the aborts, until the limits have decided. */
+  const decide = async (label: string, attempt: () => Promise<AbortRound & Closes>) => {
     for (let round = 1; ; round++) {
       seen.clear();
       signalled = false;
-      const { closed, answered } = await attempt();
-      const times = `answered after ${answered} ms, the last connection closed ${closed} ms after the aborts (round ${round})`;
-      if (closed > HELD_LIMIT_MS) throw new Error(`${label}: the aborted requests should end at once: ${times}`);
-      if (answered < ANSWER_LIMIT_MS) return;
-      if (round === ROUNDS) throw new Error(`${label}: the request after the aborted ones should be answered at once: ${times}`);
-      console.log(`  ${label}: ${times}: only the answer was late, so once more`);
+      const result = await attempt();
+      const { first, closed, answered, paused, pausedInAll } = result;
+      // Closes that come late together point to something all the requests share, a late one among them to that request.
+      const times = `answered after ${answered} ms, the connections closed ${first} to ${closed} ms after the aborts, and this check's process stood still for ${paused} ms until then and ${pausedInAll} ms in all (round ${round})`;
+      const verdict = judgeAbortRound(result, HELD_LIMIT_MS, ANSWER_LIMIT_MS);
+      if (verdict === "passed") return;
+      const missed = closed > HELD_LIMIT_MS ? "the aborted requests should end at once" : "the request after the aborted ones should be answered at once";
+      if (verdict === "held") throw new Error(`${label}: ${missed}: ${times}`);
+      const late = closed > HELD_LIMIT_MS ? "this process may have seen the closes late" : "only the answer was late";
+      if (round === ROUNDS) throw new Error(`${label}: ${missed}: ${times}: ${late}, in the last of ${ROUNDS} rounds`);
+      console.log(`  ${label}: ${times}: ${late}, so once more`);
     }
   };
   const tmp = makeNativeTmp();
@@ -14525,15 +15266,15 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
         if (lines[0] === "not connected")
           throw new Error(`${label}: ${shared ? "a handshake should have begun" : "16 connections should have been open"} within 15 s before the aborts: ${seen.size} connections ${err}`);
         const waited = Date.now() - Number(lines[0]);
-        const closed = await closedAfter(Number(lines[0]));
+        const closes = await closesAfter(Number(lines[0]));
         const answer = lines[2]?.match(/^200 (\d+)$/);
         if (lines[1] !== "true" || !answer)
-          throw new Error(`${label}: the aborted requests should reject and the one after them be answered: got ${JSON.stringify(lines)} in ${waited} ms after the aborts, the last connection closed ${closed} ms after them ${err}`);
+          throw new Error(`${label}: the aborted requests should reject and the one after them be answered: got ${JSON.stringify(lines)} in ${waited} ms after the aborts, the last connection closed ${closes.closed} ms after them ${err}`);
         // Requests that waited for the first one's handshake may connect once it
         // is aborted, so only the other cases have a fixed number.
         if (!shared && seen.size !== 16)
           throw new Error(`${label}: sixteen requests should have run and the waiting four never connected: ${seen.size} connections`);
-        return { closed, answered: Number(answer[1]) };
+        return { ...closes, answered: Number(answer[1]) };
       });
     }
 
@@ -14573,20 +15314,21 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
         recordSpawned(command, tests, suiteStdout, suiteStderr);
         const timedOut = Number(suiteStdout.match(/times out at (\d+)/)?.[1]);
         const waited = Date.now() - timedOut;
-        const closed = await closedAfter(timedOut);
+        const closes = await closesAfter(timedOut);
         const answer = suiteStdout.match(/then 200 (\d+)/);
         if (!answer)
-          throw new Error(`a test timed out on a silent server should leave the request after it a slot: no answer in ${waited} ms after the timeout, the last connection closed ${closed} ms after it\n${suiteStdout}${suiteStderr}`);
+          throw new Error(`a test timed out on a silent server should leave the request after it a slot: no answer in ${waited} ms after the timeout, the last connection closed ${closes.closed} ms after it\n${suiteStdout}${suiteStderr}`);
         const report = JSON.parse(readFileSync(reportPath, "utf-8"));
         if (report.failed !== 1 || report.passed !== 0)
           throw new Error(`the test on a silent server should time out, got ${report.passed}/${report.failed}:\n${suiteStdout}`);
-        if (seen.size === 16) return { closed, answered: Number(answer[1]) };
+        if (seen.size === 16) return { ...closes, answered: Number(answer[1]) };
         if (testTimeoutMs >= 15_000)
           throw new Error(`a timed-out test: 16 connections should have been open within ${testTimeoutMs} ms: ${seen.size} connections`);
         seen.clear();
       }
     });
   } finally {
+    watch.stop();
     for (const silent of silents) silent.stop(true);
     answering?.stop(true);
     clean(tmp);
@@ -16647,6 +17389,39 @@ await section("Loader: --deterministic makes en-US the default locale...", async
   }
 });
 
+// #4050: a machine's locale names no script, so its default digits are those of the script its region implies. Windows
+// takes the locale from a setting of the user's.
+await section("Loader: a machine set to pa-PK, uz-AF or sd-IN formats with the digits of that region's script...", async () => {
+  if (process.platform === "win32") return;
+  const tmp = makeNativeTmp();
+  try {
+    const file = join(tmp, "digits.js");
+    writeFileSync(
+      file,
+      "const { locale, numberingSystem } = new Intl.NumberFormat().resolvedOptions();\n" +
+        '[locale, numberingSystem, new Intl.NumberFormat().format(1)].join(" ")',
+    );
+    for (const [machine, expected] of [
+      ["pa_PK.UTF-8", "pa-PK arabext \u06f1"],
+      ["uz_AF.UTF-8", "uz-AF arabext \u06f1"],
+      ["sd_IN.UTF-8", "sd-IN latn 1"],
+      ["uz_UZ.UTF-8", "uz-UZ latn 1"],
+    ]) {
+      const proc = spawnSync([RUNNER, "--print", file], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, LC_ALL: machine },
+      });
+      // after the lines about the run that --print writes
+      const output = proc.stdout.toString().trim().split(/\r?\n/).at(-1);
+      if (proc.exitCode !== 0 || output !== expected)
+        throw new Error(`LC_ALL=${machine} should print ${expected}, got ${output}: ${proc.stderr.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 // Ten unrelated uniform numbers all fall within 0.1 of each other with probability about 1e-8; ten engines created back
 // to back from a time-based seed without mixing printed first values within 0.016 of each other (#2272).
 await section("Runner sandbox mode: nested engines created back to back get unrelated Math.random streams...", async () => {
@@ -17961,6 +18736,30 @@ await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
           'catch (error) { printError("promise", error); }',
           'try { fs.renameSync("/missing.txt", "/destination.txt"); }',
           'catch (error) { printError("rename", error); }',
+          // Every call that takes a path, in all three forms: a path below a file is ENOTDIR, as in Node on
+          // Linux and macOS, and one below nothing ENOENT.
+          'fs.writeFileSync("/file.txt", "kept");',
+          'const calls = { readFile: [], readdir: [], stat: [], rm: [], mkdir: [], writeFile: ["text"], appendFile: ["text"], rename: ["/new.txt"], copyFile: ["/new.txt"] };',
+          'const run = (form, name, args) => form === "sync" ? fs[name + "Sync"](...args)',
+          '  : form === "promise" ? fs.promises[name](...args)',
+          '  : new Promise((resolve, reject) => fs[name](...args, (error) => error ? reject(error) : resolve()));',
+          'const codeOf = async (form, name, args) => {',
+          '  try { await run(form, name, args); return "ok"; } catch (error) { return `${error.code}${error.path === args[0] ? "" : " " + error.path}`; }',
+          '};',
+          'for (const path of ["/file.txt/below", "/file.txt/deep/below", "/missing/below"]) {',
+          '  const codes = new Set();',
+          '  for (const form of ["sync", "promise", "callback"])',
+          '    for (const name of Object.keys(calls)) codes.add(await codeOf(form, name, [path, ...calls[name]]));',
+          '  console.log(path + "|" + [...codes].join(",") + "|" + fs.existsSync(path));',
+          '}',
+          'const more = [];',
+          'for (const form of ["sync", "promise", "callback"])',
+          '  for (const [name, ...args] of [["rename", "/file.txt", "/file.txt/below"], ["copyFile", "/file.txt", "/file.txt/below"],',
+          '    ["mkdir", "/file.txt/below", { recursive: true }], ["rm", "/file.txt/below", { recursive: true }], ["mkdir", "/file.txt", { recursive: true }]])',
+          '    more.push(await codeOf(form, name, args));',
+          'console.log(more.join(",") + "|" + fs.readFileSync("/file.txt", "utf8") + "|" + fs.existsSync("/new.txt"));',
+          'try { fs.readFileSync("/file.txt/below"); }',
+          'catch (error) { printError("below a file", error); }',
         ].join("\n"),
       },
     ]);
@@ -17969,6 +18768,11 @@ await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
       "sync|true|true|Error|ENOENT|true|readFile|/missing.txt|undefined|ENOENT: no such file or directory, readFile '/missing.txt'",
       "promise|true|true|Error|ENOENT|true|readFile|/missing.txt|undefined|ENOENT: no such file or directory, readFile '/missing.txt'",
       "rename|true|true|Error|ENOENT|true|rename|/missing.txt|string|ENOENT: no such file or directory, rename '/missing.txt' -> '/destination.txt'",
+      "/file.txt/below|ENOTDIR|false",
+      "/file.txt/deep/below|ENOTDIR|false",
+      "/missing/below|ENOENT|false",
+      `${Array(3).fill("ENOTDIR,ENOTDIR,ENOTDIR,ENOTDIR,EEXIST").join(",")}|kept|false`,
+      "below a file|true|true|Error|ENOTDIR|true|readFile|/file.txt/below|undefined|ENOTDIR: not a directory, readFile '/file.txt/below'",
     ];
     const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
@@ -17980,6 +18784,94 @@ await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
     const actual = stdout.split("\n");
     if (JSON.stringify(actual) !== JSON.stringify(expected))
       throw new Error(`Sandbox mode fs errors should be Node-shaped, got: ${stdout}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: fs resolves, renames and deletes as Node on Linux, and $ as a shell...", async () => {
+  // Each row was read off Node 26 on Linux: the call, what comes of it, and the files after it when they changed. Every
+  // row runs in the sync, promise and callback form, and one says where Node's forms differ. Left out is where Node and the sandbox differ on purpose (ADR 0443).
+  const before = "a.txt=a dir{in.txt=in} e1{} e2{} f.txt=f";
+  const rows: [string, unknown[], string, string?][] = [
+    ["readFile", ["f.txt/"], "ENOTDIR"], ["readFile", ["f.txt/../a.txt"], "ENOTDIR"], ["readFile", ["no/../a.txt"], "ENOENT"],
+    ["readFile", [""], "ENOENT"], ["readdir", ["f.txt/.."], "ENOTDIR"], ["readdir", [""], "ENOENT"],
+    ["stat", ["f.txt/."], "ENOTDIR"], ["stat", ["dir/../a.txt"], "ok"], ["exists", ["f.txt/../a.txt"], "false"],
+    ["exists", [""], "false"], ["exists", ["dir/"], "true"],
+    ["writeFile", ["f.txt/", "x"], "EISDIR"], ["writeFile", ["no/", "x"], "EISDIR"], ["writeFile", ["f.txt/../a.txt", "x"], "ENOTDIR"],
+    ["appendFile", ["no/../a.txt", "x"], "ENOENT"], ["appendFile", ["dir/../a.txt", "x"], "ok", "a.txt=ax dir{in.txt=in} e1{} e2{} f.txt=f"],
+    ["mkdir", ["f.txt/../new"], "ENOTDIR"], ["mkdir", ["no/../new"], "ENOENT"], ["mkdir", [""], "ENOENT"],
+    ["mkdir", ["new/"], "ok", "a.txt=a dir{in.txt=in} e1{} e2{} f.txt=f new{}"],
+    ["mkdir", ["f.txt/../new", { recursive: true }], "ENOTDIR"], ["mkdir", ["f.txt", { recursive: true }], "EEXIST"],
+    ["mkdir", ["", { recursive: true }], "ENOENT"], ["mkdir", ["dir", { recursive: true }], "ok"],
+    ["mkdir", ["new/../e1/x", { recursive: true }], "made new", "a.txt=a dir{in.txt=in} e1{x{}} e2{} f.txt=f new{}"],
+    ["mkdir", ["e1/x/y", { recursive: true }], "made e1/x", "a.txt=a dir{in.txt=in} e1{x{y{}}} e2{} f.txt=f"],
+    ["rm", ["e1"], "ERR_FS_EISDIR"], ["rm", ["dir"], "ERR_FS_EISDIR"], ["rm", ["f.txt/"], "ENOTDIR"], ["rm", [""], "ENOENT"],
+    ["rm", ["f.txt/..", { recursive: true }], "ENOTDIR"], ["rm", ["", { recursive: true }], "ENOENT"],
+    ["rm", ["dir/", { recursive: true }], "ok", "a.txt=a e1{} e2{} f.txt=f"], ["rm", ["f.txt"], "ok", "a.txt=a dir{in.txt=in} e1{} e2{}"],
+    // rmSync's result: Node's other two forms stop once dir is gone and leave the files after it
+    ["rm", ["e1/../dir/..", { recursive: true }], "ok", ""],
+    ["rename", ["f.txt", "dir/../"], "EBUSY"], ["rename", ["f.txt", "e1/./"], "EBUSY"],
+    ["rename", ["dir/../dir", "e1/."], "EBUSY"], ["rename", ["dir/.", "new"], "EBUSY"], ["rename", ["e1/..", "new"], "EBUSY"],
+    ["rename", ["dir/.", "no/new"], "ENOENT"], ["rename", ["f.txt/.", "new"], "ENOTDIR"], ["rename", ["dir/in.txt", "dir"], "ENOTEMPTY"],
+    ["rename", ["f.txt", "dir"], "EISDIR"], ["rename", ["f.txt", "e1"], "EISDIR"], ["rename", ["f.txt", "new/"], "ENOTDIR"],
+    ["rename", ["dir", "f.txt"], "ENOTDIR"], ["rename", ["e1", "dir"], "ENOTEMPTY"], ["rename", ["dir", "dir"], "ok"],
+    ["rename", ["dir", "dir/new"], "EINVAL"], ["rename", ["no", "f.txt/new"], "ENOTDIR"], ["rename", ["no", "dir"], "ENOENT"],
+    ["rename", ["dir", "e1"], "ok", "a.txt=a e1{in.txt=in} e2{} f.txt=f"], ["rename", ["f.txt", "a.txt"], "ok", "a.txt=f dir{in.txt=in} e1{} e2{}"],
+    ["copyFile", ["f.txt", "dir"], "EISDIR"], ["copyFile", ["f.txt", "new/"], "EISDIR"], ["copyFile", ["no", "dir"], "ENOENT"],
+    ["copyFile", ["dir", "new/x"], "ENOENT"], ["copyFile", ["f.txt", "a.txt"], "ok", "a.txt=f dir{in.txt=in} e1{} e2{} f.txt=f"],
+  ];
+  const script = `
+import fs from "fs";
+import { $ } from "goccia";
+const rows = ${JSON.stringify(rows)};
+const tree = (path) => fs.readdirSync(path).map((name) => fs.statSync(path + "/" + name).isDirectory()
+  ? name + "{" + tree(path + "/" + name) + "}" : name + "=" + fs.readFileSync(path + "/" + name, "utf8")).join(" ");
+const fresh = () => {
+  if (fs.existsSync("/t")) fs.rmSync("/t", { recursive: true });
+  for (const name of ["dir", "e1", "e2"]) fs.mkdirSync("/t/" + name, { recursive: true });
+  for (const [name, text] of [["a.txt", "a"], ["f.txt", "f"], ["dir/in.txt", "in"]]) fs.writeFileSync("/t/" + name, text);
+};
+const forms = {
+  sync: (name, args) => fs[name + "Sync"](...args),
+  promise: (name, args) => fs.promises[name](...args),
+  callback: (name, args) => new Promise((resolve, reject) => name === "exists" ? fs.exists(...args, resolve)
+    : fs[name](...args, (error, value) => error ? reject(error) : resolve(value))),
+};
+for (const [name, args, result, after] of rows)
+  for (const form of name === "exists" ? ["sync", "callback"] : Object.keys(forms)) {
+    fresh();
+    const paths = args.map((arg, index) => typeof arg === "string" && arg !== "" && (index === 0 || name === "rename" || name === "copyFile") ? "/t/" + arg : arg);
+    let got;
+    try {
+      const value = await forms[form](name, paths);
+      got = name === "exists" ? String(value) : name === "mkdir" && value !== undefined ? "made " + value.slice(3) : "ok";
+    } catch (error) { got = error.code ?? String(error); }
+    const left = tree("/t");
+    if (got !== result || left !== (after ?? ${JSON.stringify(before)})) console.log("wrong: " + form + " " + name + " " + JSON.stringify(args) + ": " + got + " | " + left);
+  }
+fresh();
+const cwd = [fs.mkdirSync("t/e1/x/y", { recursive: true }), fs.mkdirSync("./t/e1/x/z/", { recursive: true }), fs.mkdirSync("./t/e1/x/z/a/b/", { recursive: true })];
+fs.rmSync("t/e1/x", { recursive: true });
+try { fs.renameSync("/", "/t/new"); } catch (error) { console.log(cwd.join(), error.code); }
+try { fs.rmSync("/t/e1"); } catch (error) { console.log(error.message, error.errno < 0, error.syscall); }
+await $\`cd /t && mv f.txt dir && cp a.txt dir && mv e1 e2 && cp -r e2 dir && cp -r e2 dir\`;
+console.log(tree("/t"));
+console.log("done");
+`;
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "main.js"), script);
+    const proc = spawnSync([RUNNER, "--sandbox", join(tmp, "main.js")], { stdout: "pipe", stderr: "pipe" });
+    const actual = normalizeLineEndings(proc.stdout.toString()).split("\n").filter((line) => !/^Running script|^  Lex: /.test(line)).join("\n").trim();
+    const expected = [
+      "t/e1/x,./t/e1/x/z/,./t/e1/x/z/a EBUSY",
+      "ERR_FS_EISDIR: path is a directory, rm '/t/e1' true rm",
+      "a.txt=a dir{a.txt=a e2{e1{}} f.txt=f in.txt=in} e2{e1{}}",
+      "done",
+    ].join("\n");
+    if (proc.exitCode !== 0 || actual !== expected)
+      throw new Error(`fs against Node's results: exit ${proc.exitCode}, ${actual}\n${proc.stderr.toString()}`);
   } finally {
     clean(tmp);
   }
@@ -21242,6 +22134,16 @@ await section("Runner: an invalid config max-fs-* is ignored in host mode and re
     if (sandbox.exitCode !== 1 || sandbox.stdout !== "" ||
         !sandbox.stderr.includes(`Error: Invalid value for "max-fs-bytes" in ${join(tmp, "goccia.json")}: lots`))
       throw new Error(`Sandbox mode should reject an invalid config max-fs-bytes, got (exit ${sandbox.exitCode}):\n${sandbox.stdout}${sandbox.stderr}`);
+    // Neither is one without a value of its own passed over, which would leave the default limit in force.
+    for (const key of ["max-fs-bytes", "max-fs-nodes"]) {
+      for (const value of [null, {}, { "": 1 }, { a: 1 }, []]) {
+        const config = JSON.stringify({ [key]: value });
+        writeFileSync(join(tmp, "goccia.json"), config);
+        const refused = runSandboxCli(["main.js", "--sandbox"], { cwd: tmp });
+        if (refused.exitCode !== 1 || refused.stdout !== "" || !refused.stderr.includes(`"${key}" must be a single value`))
+          throw new Error(`Sandbox mode should reject ${config}, got (exit ${refused.exitCode}):\n${refused.stdout}${refused.stderr}`);
+      }
+    }
   } finally {
     clean(tmp);
   }
@@ -24752,7 +25654,7 @@ await section("Loader: goccia:test is importable and injects no globals...", asy
         "",
         "// Importing the module must not publish anything globally.",
         'for (const name of ["describe", "test", "it", "expect", "mock", "spyOn",',
-        '  "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished",',
+        '  "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished", "onTestFailed",',
         '  "runTests", "__gocciaTest262Describe", "__gocciaTest262Test"]) {',
         "  if (globalThis[name] !== undefined)",
         '    throw new Error("leaked testing global: " + name);',
@@ -24975,7 +25877,7 @@ await section("TestRunner: globals stay injected and share the imported registry
         'describe("runner globals", () => {',
         '  test("the whole API is global", () => {',
         '    for (const name of ["describe", "test", "it", "expect", "mock", "spyOn",',
-        '      "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished",',
+        '      "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished", "onTestFailed",',
         '      "runTests", "__gocciaTest262Describe", "__gocciaTest262Test"]) {',
         '      expect(typeof globalThis[name]).toBe("function");',
         "    }",
@@ -25494,10 +26396,9 @@ await section("Memory budget: a string result is reserved before it is made (#28
 // tens of thousands of collections and gigabytes of copies; these runs allocate
 // under 9 times the limit. How many minor collections they take depends on the
 // room the last buffer leaves, which a few bytes of the heap decide: the
-// nursery takes no more than that room, but never less than 64 KiB
-// (NURSERY_MIN_ROOM). The
-// same btoa run makes 34 collections at 15,104 KiB and over 300 at 15,040 KiB,
-// at most one of them major, for about the same bytes. So a collection for each
+// nursery takes no more than a little under half that room, but never less than
+// 64 KiB (NURSERY_MIN_ROOM). The same btoa run makes a few dozen collections at one limit and hundreds at
+// another 64 KiB away, for about the same bytes. So a collection for each
 // 64 KiB allocated is expected work, and 200 more are allowed. The string
 // reaches at least 40% of the limit (45% to 48% here), so a rule that refuses
 // early fails too, and the peak stays within the limit. 9 MiB and 24 MiB took
@@ -25588,12 +26489,13 @@ await section("Memory budget: appends near the limit regrow a few times, not at 
 // prepended strings of 50,000 run within 32 MiB, as on main.
 // Under 9 MiB and 24 MiB a loop of prepends, and one of prepends and appends,
 // runs until the limit refuses a step. That ends in the script's catch block
-// with the peak within the limit, after at most 200 collections and under 24
-// times the limit allocated, with the string at 40% of the limit or more, and
+// with the peak within the limit, after at most a
+// collection for each 64 KiB allocated and 200 more (as the appends above) and under
+// 24 times the limit allocated, with the string at 40% of the limit or more, and
 // the refused step leaves the string it was given as it was. Near the limit
 // each new buffer takes a quarter of the room left, as an append's does, so the
-// string reaches the limit in a few dozen copies: 3.5 to 3.9 times the limit
-// allocated for prepends, 13 to 14 times for prepends and appends, measured.
+// string reaches the limit in a few dozen copies: 3 to 5 times the limit
+// allocated for prepends, 12 to 14 times for prepends and appends, measured.
 await section("Memory budget: a run of prepends writes in place, not a copy per prepend (#3616)...", async () => {
   const tmp = makeTmp();
   try {
@@ -25678,8 +26580,8 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
       }
       if (gc.peakLiveBytes > gc.limitBytes)
         failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
-      if (gc.collections > 200)
-        failures.push(`${label}: ${gc.collections} collections, more than 200: the string is copied at every prepend`);
+      if (gc.collections > 200 + gc.allocatedDuringRunBytes / 65536)
+        failures.push(`${label}: ${gc.collections} collections for ${gc.allocatedDuringRunBytes} bytes allocated, more than one for each 64 KiB and 200 more`);
       if (gc.allocatedDuringRunBytes > 24 * gc.limitBytes)
         failures.push(`${label}: ${gc.allocatedDuringRunBytes} bytes allocated, more than 24 times the limit`);
       if (Number.isFinite(len) && len * 2 < 0.4 * gc.limitBytes)
@@ -25759,9 +26661,9 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
 // a Set or Map of 400,000 at 24.5 MB, a Set or Map an endless iterator fills
 // a fifth past a 33 MiB limit (the entries and the index grow together), and
 // under 4 MiB Intl.ListFormat's parts of 20,000 items at 7.9 MB. Each now
-// peaks within a tenth past the limit. Promise.race of more values, and a
-// script's own loop that grows one array, are held to the limit itself in the
-// sections below (#3669, #3655).
+// peaks within the limit. Promise.race of more values, and a
+// script's own loop that grows one array, are in the sections below (#3669,
+// #3655).
 await section("Memory budget: a native loop that fills a list stays within the limit (#3580)...", async () => {
   const tmp = makeTmp();
   try {
@@ -25861,8 +26763,8 @@ await section("Memory budget: a native loop that fills a list stays within the l
         failures.push(`${label}: the report has no memory.gc`);
         continue;
       }
-      if (gc.peakLiveBytes > 1.1 * gc.limitBytes)
-        failures.push(`${label}: the live heap should stay within a tenth past the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+      if (gc.peakLiveBytes > gc.limitBytes)
+        failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
     }
     if (failures.length > 0) throw new Error(failures.join("\n"));
   } finally {
@@ -25981,14 +26883,13 @@ await section("Memory budget: a read of a key no object holds keeps nothing (#36
 // those, a spread into a new array and a longer length run until the limit
 // refuses a step: a longer length passed 56 MiB by 0.29 MB, and one spread of
 // an endless iterable into a literal 28 MiB by 0.86 MB. Each ends in the
-// script's catch block with a RangeError and the peak within the limit, or
-// within the 64 KiB of the nursery's used part that the collector's
-// documentation allows. A refused push of many values pushes none of them.
+// script's catch block with a RangeError and the peak within the limit. (The
+// charged bytes, which the peak leaves out, are more than the collector may
+// pass the limit by, #3812.) A refused push of many values pushes none of them.
 await section("Memory budget: a script's loop that grows one array stays within the limit (#3655)...", async () => {
   const tmp = makeTmp();
   try {
     const failures: string[] = [];
-    const NURSERY_SLACK = 64 * 1024;
     // label, the loop's step, the limits, or a whole script that prints what the loop's catch block does
     const loops: [label: string, step: string, limits: string[], source?: string][] = [
       ["a.push(n)", "a.push(n);", ["20MiB", "28MiB", "56MiB"]],
@@ -26032,7 +26933,7 @@ await section("Memory budget: a script's loop that grows one array stays within 
         failures.push(`${label} at ${limit}: the report has no memory.gc`);
         continue;
       }
-      if (gc.peakLiveBytes > gc.limitBytes + NURSERY_SLACK)
+      if (gc.peakLiveBytes > gc.limitBytes)
         failures.push(`${label} at ${limit}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
     }
     // a refused push of many values pushes none of them: the length and the
@@ -26073,8 +26974,8 @@ await section("Memory budget: a script's loop that grows one array stays within 
 // promise under 24 MiB and an await in each async call under 32 MiB by
 // nearly a tenth. Every reaction, `then`, await and callback shares the
 // queue, so each of those runs until the limit refuses a step: within the
-// limit, or the nursery's 64 KiB past it, with the refusal reaching the script
-// as a RangeError, a rejection of the combinator's promise or its catch block.
+// limit, with the refusal reaching the script as a RangeError, a rejection of
+// the combinator's promise or its catch block.
 // A refusal leaves the queue whole: the jobs queued before it still run. A
 // promise settled with many reactions queues one entry for all of them, so the
 // settling allocates nothing in proportion: before, 150,000 reactions on one
@@ -26088,7 +26989,6 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
   const tmp = makeTmp();
   try {
     const failures: string[] = [];
-    const NURSERY_SLACK = 64 * 1024;
     const combinator = (call: string) =>
       `try { ${call}.then(() => console.log("resolved"), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }`;
     // label, the script, what it should print (the error's type when it prints nothing), the limit, a module
@@ -26158,8 +27058,215 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
         failures.push(`${label}: the report has no memory.gc`);
         continue;
       }
-      if (gc.peakLiveBytes > gc.limitBytes + NURSERY_SLACK)
+      if (gc.peakLiveBytes > gc.limitBytes)
         failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A spread copies an array in pieces, and still charges one instruction unit
+// for each value and each hole, once (#3712), so the limit ends it as it would
+// a loop that reads them one by one. The exact counts are in
+// scripts/engine/embedding-instruction-counts-test.pas.
+await section("Instruction budget: a spread charges each value and each hole of an array once (#3712)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const failures: string[] = [];
+    const file = join(tmp, "spread.js");
+    // the units that are too few, and enough; `fill` spends 10,000 of its own
+    const cases: [string, string, number, number][] = [
+      ["holes", "const a = Array(10000);", 9000, 11000],
+      ["a value among holes", "const a = Array(10000); a[5000] = 1;", 9000, 11000],
+      ["values", "const a = Array(10000).fill(7);", 19000, 22000],
+    ];
+    for (const [label, setup, tooFew, enough] of cases) for (const jit of ["0", "1"]) {
+      writeFileSync(file, `${setup}\nconsole.log([...a].length);\n`);
+      const env = { ...process.env, GOCCIA_JIT: jit, GOCCIA_JIT_HOT: "1" };
+      for (const [limit, passes] of [[enough, true], [tooFew, false]] as const) {
+        const run = spawnSync([RUNNER, `--max-instructions=${limit}`, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000, env });
+        const json = JSON.parse(run.stdout.toString());
+        const got = json.ok ? json.stdout.trim() : json.error?.type;
+        if (got !== (passes ? "10000" : "InstructionLimitError"))
+          failures.push(`a spread of 10,000 ${label} with ${limit} units, GOCCIA_JIT=${jit}: got ${JSON.stringify(got)}`);
+      }
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// The lists the engine keeps for a script stay within the limit too (#3715,
+// #3712). Before, each was copied into twice its room with the old copy still
+// live, and a copy that did not fit after the collections was made all the
+// same: one Object.defineProperty of a long array's next index peaked at 1.61
+// times a 10 MiB limit, `then` on one pending promise 0.43 MB past 18 MiB,
+// `new WeakRef` 0.50 MB past 28 MiB, Promise.reject() with no handler 0.74 MB
+// past it. A list whose owner can throw has its growth reserved first, so the
+// refusal leaves the array as it was; one whose owner cannot, such as a
+// promise's reactions, grows by a small segment and copies nothing. The same
+// holds for an async generator's waiting requests, the array a rest parameter
+// collects, the slots of a mapped arguments object, the two arrays a typed
+// array is sorted through, and what JSON.parse, split and a typed array's
+// filter and from collect.
+// Each case runs interpreted and compiled. Where the script still has the list
+// after its refusal, it says that what was added before is all there. The
+// rows for `await` and for a rejection handled at once stayed within the
+// limit before too, and guard the paths they take now.
+// Lists of small cells run at many limits: how full the nursery is when the
+// limit comes near decides how far its cells, rounded up to their size classes
+// in old space, could take the heap past it (#3812: arrays of 130 elements
+// ended 5.6 MB past 24 MiB). The peak counts the heap's cells, and the limit
+// the charged bytes too. The first refusal comes at most 128 KiB past it with
+// both counted, and the engine alone is charged more than that, so the cells
+// stay within it. scripts/engine/promoted-cells-limit-test.pas counts both.
+await section("Memory budget: the lists the engine grows for a script stay within the limit (#3715, #3712)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const failures: string[] = [];
+    // one definition of the next index of a full array, which the refusal leaves as it was
+    const define = (call: string) => [
+      "const a = new Array(1000000).fill(7);",
+      "const data = { value: 1, writable: true, enumerable: true, configurable: true };",
+      `try { ${call} console.log("defined " + a.length); } catch (e) {`,
+      '  console.log(e.name + " " + a.length + " " + (1000000 in a) + " " + a[999999] + " " + Object.isExtensible(a));',
+      "}",
+    ].join("\n");
+    const refusedDefine = /^RangeError 1000000 false 7 true$/;
+    // a loop that runs until the limit refuses a step; `after` says what the list holds then
+    const loop = (setup: string, step: string, after: string) => [
+      setup,
+      "let n = 0;",
+      `try { while (true) { ${step} n++; } } catch (e) { console.log(e.name); }`,
+      after,
+    ].join("\n");
+    const caught = /^RangeError$/;
+    const allRan = /^RangeError\nall ran$/;
+    const manyLimits = Array.from({ length: 12 }, (_, i) => `${12288 + i * 1733}KiB`);
+    // label, the script, what it should print, the limits, a module, the exit code, and more flags
+    const cases: { label: string; source: string; expected: RegExp; limits: string[]; module?: boolean; fails?: true | "either"; flags?: string[] }[] = [
+      { label: "Object.defineProperty at the next index", source: define("Object.defineProperty(a, a.length, data);"), expected: refusedDefine, limits: ["10MiB", "16MiB"] },
+      { label: "Object.defineProperties at the next index", source: define("Object.defineProperties(a, { [a.length]: data });"), expected: refusedDefine, limits: ["10MiB"] },
+      { label: "Reflect.defineProperty past the next index", source: define("Reflect.defineProperty(a, a.length + 20, data);"), expected: refusedDefine, limits: ["10MiB"] },
+      { label: "a getter defined at the next index", source: define("Object.defineProperty(a, a.length, { get: () => 1, configurable: true });"), expected: refusedDefine, limits: ["10MiB"] },
+      {
+        label: "then on one pending promise, which is then resolved",
+        source: loop("let resolve, ran = 0; const p = new Promise((r) => { resolve = r; }); const f = () => { ran++; };", "p.then(f);",
+          'resolve(1); p.then(() => console.log(ran >= n && ran <= n + 1 ? "all ran" : ran + " of " + n + " ran"));'),
+        expected: allRan,
+        limits: manyLimits,
+      },
+      {
+        label: "catch on one pending promise, which is then rejected",
+        source: loop("let reject, ran = 0; const p = new Promise((_, r) => { reject = r; }); const f = () => { ran++; };", "p.catch(f);",
+          'reject(1); p.catch(() => console.log(ran >= n && ran <= n + 1 ? "all ran" : ran + " of " + n + " ran"));'),
+        expected: allRan,
+        limits: manyLimits,
+      },
+      {
+        label: "an await of one pending promise in each async call",
+        // a refusal inside f rejects its promise, which nothing handles: the loop stops there, as at one it catches
+        source: loop("let started = 0; const p = new Promise(() => {}); const f = async () => { started++; await p; };",
+          'f(); if (started !== n + 1) throw new RangeError("refused in the call");', ""),
+        expected: caught,
+        limits: manyLimits,
+        module: true,
+        fails: "either",
+      },
+      { label: "arrays of 130 elements in a list", source: loop("let kept = null;", "kept = { kept, values: new Array(130).fill(0) };", ""), expected: caught, limits: manyLimits },
+      { label: "new WeakRef", source: loop("", "new WeakRef({ n });", ""), expected: caught, limits: ["16MiB", "18MiB", "28MiB"] },
+      { label: "deref of one WeakRef", source: loop("const target = {}; const r = new WeakRef(target);", "r.deref();", ""), expected: caught, limits: ["28MiB"] },
+      {
+        label: "Promise.reject with no handler",
+        source: loop("const e = new Error('unhandled');", "Promise.reject(e);", ""),
+        expected: caught,
+        limits: ["16MiB", "28MiB"],
+        fails: true,
+      },
+      {
+        label: "Promise.reject handled at once",
+        source: loop("const f = () => {}; const kept = [];", "const p = Promise.reject(n); p.catch(f); kept.push(p);", ""),
+        expected: caught,
+        limits: ["16MiB", "28MiB"],
+      },
+      {
+        label: "next on an async generator that waits",
+        source: loop("const it = { async *g() { yield 1; } }.g();", "it.next();", ""),
+        expected: caught,
+        limits: ["16MiB", "28MiB"],
+      },
+      {
+        label: "a rest parameter of 900,000 arguments",
+        source: loop("const list = new Array(900000).fill(0); const kept = []; const f = (...rest) => rest;", "kept.push(f.apply(null, list));", "console.log(kept.every((k) => k.length === 900000));"),
+        expected: /^RangeError\ntrue$/,
+        limits: ["10MiB", "16MiB", "18MiB"],
+      },
+      {
+        label: "a mapped arguments object of 900,000 arguments",
+        source: loop("const list = new Array(900000).fill(0); const kept = []; function f(x) { return arguments; }", "kept.push(f.apply(null, list));", ""),
+        expected: caught,
+        // a pointer is 4 bytes on 32-bit, where the slots and names take 25 MiB with the two lists, not 28
+        limits: ["16MiB", "22MiB"],
+        flags: ["--compat-function", "--compat-arguments-object", "--compat-non-strict-mode"],
+      },
+      {
+        label: "a typed array sorted with a comparison function",
+        source: "const a = new Float64Array(1000000); a[0] = 5; try { a.sort((x, y) => x - y); console.log('sorted'); } catch (e) { console.log(e.name + ' ' + a[0]); }",
+        expected: /^RangeError 5$/,
+        limits: ["10MiB", "18MiB"],
+      },
+      {
+        label: "a typed array from an endless iterable",
+        source: "try { Float64Array.from({ *[Symbol.iterator]() { while (true) yield 0; } }); } catch (e) { console.log(e.name); }",
+        expected: caught,
+        limits: ["28MiB"],
+      },
+      {
+        label: "JSON.parse of a long array",
+        source: "const s = '[' + '0,'.repeat(3000000) + '0]'; try { JSON.parse(s); console.log('parsed'); } catch (e) { console.log(e.name); }",
+        expected: caught,
+        limits: ["28MiB", "40MiB"],
+      },
+      {
+        label: "split of a long string into its characters",
+        source: "const s = 'ab'.repeat(2000000); try { s.split(''); console.log('split'); } catch (e) { console.log(e.name + ' ' + s.length); }",
+        expected: /^RangeError 4000000$/,
+        limits: ["40MiB"],
+      },
+      {
+        label: "filter of a long typed array",
+        source: "const a = new Uint8Array(3000000); try { a.filter(() => true); console.log('filtered'); } catch (e) { console.log(e.name + ' ' + a.length); }",
+        expected: /^RangeError 3000000$/,
+        limits: ["28MiB", "40MiB"],
+      },
+    ];
+    for (const { label, source, expected, limits, module, fails, flags = [] } of cases) for (const limit of limits) for (const jit of ["interpreted", "compiled"]) {
+      const at = `${label} at ${limit} (${jit})`;
+      const file = join(tmp, module ? "lists.mjs" : "lists.js");
+      writeFileSync(file, source + "\n");
+      const env = jit === "compiled" ? { ...process.env, GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" } : { ...process.env, GOCCIA_JIT: "0" };
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, "--compat-while-loops", ...flags, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 120_000, env });
+      let json: any = null;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${at}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${run.stdout.toString()}${run.stderr.toString()}`);
+        continue;
+      }
+      // Windows ends console lines with \r\n
+      const said = (json.stdout ?? "").replace(/\r\n/g, "\n").trim();
+      if (!expected.test(said)) failures.push(`${at}: expected ${expected}, got ${JSON.stringify(json.stdout)} ${JSON.stringify(json.error)}`);
+      if (fails !== "either" && (run.exitCode !== 0) !== (fails === true)) failures.push(`${at}: exit ${run.exitCode}, ${JSON.stringify(json.error)}`);
+      const gc = json.memory?.gc;
+      if (typeof gc?.limitBytes !== "number") {
+        failures.push(`${at}: the report has no memory.gc`);
+        continue;
+      }
+      if (gc.peakLiveBytes > gc.limitBytes)
+        failures.push(`${at}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
     }
     if (failures.length > 0) throw new Error(failures.join("\n"));
   } finally {
@@ -29362,7 +30469,12 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       writeFileSync(join(project, "b.js"), "console.log(2);\n");
       writeFileSync(join(many, "heap.test.js"), 'test("kept", () => { expect({ a: 1 }).toEqual({ a: 1 }); });\n');
       writeFileSync(join(many, "nested.js"), 'import { runScript } from "goccia"; console.log(typeof runScript);\n');
+      const mapped = join(project, "mapped");
+      mkdirSync(mapped);
+      writeFileSync(join(mapped, "goccia.json"), '{"import-map": "../in-pipe.json"}\n');
       const refusals: [string, string, string, string[]][] = [
+        ["a root config's import map", "--import-map", many,
+          [resolve(RUNNER), "--config=project/mapped/goccia.json", "project/b.js", "nested.js"]],
         // the root config's manifest beside the command line's: each file's engine reads both
         ["a root config's manifest beside --modules", "--modules", project,
           [resolve(RUNNER), "--modules=../regular.json", "a.js", "b.js"]],
@@ -30058,7 +31170,7 @@ await section("Runner, TestRunner, BenchmarkRunner and REPL: an error in a globa
       return JSON.parse(stdout).files[0].error;
     };
     const place = (name: string, type: string, message: string, line: number | null, column: number | null) =>
-      ({ type, message, line, column, fileName: join(tmp, name) });
+      ({ type, message, line, column, fileName: join(tmp, name), feature: null });
     const wanted: Array<[string, unknown]> = [
       ["--globals=syntax.js", place("syntax.js", "SyntaxError", "Expected expression", 2, 22)],
       ["--globals=throws.js", place("throws.js", "Error", "from the module", 2, 7)],
@@ -30149,8 +31261,8 @@ await section("Runner, TestRunner, BenchmarkRunner and REPL: a globals or manife
     for (const [option, message] of [["--globals=bad.toml", globals("bad.toml")], ["--modules=bad.toml", manifest("bad.toml")]]) {
       const place = { line: null, column: null };
       for (const [app, entry, expected] of [
-        [RUNNER, "main.js", { type: "SyntaxError", message: message.slice("SyntaxError: ".length, -1), ...place, fileName: "main.js" }],
-        [TESTRUNNER, "main.test.js", { type: "", message: message.slice(0, -1), ...place, fileName: null }],
+        [RUNNER, "main.js", { type: "SyntaxError", message: message.slice("SyntaxError: ".length, -1), ...place, fileName: "main.js", feature: null }],
+        [TESTRUNNER, "main.test.js", { type: "", message: message.slice(0, -1), ...place, fileName: null, feature: null }],
       ] as const) {
         const got = JSON.parse(run([app, entry, option, "--output=json"]).stdout).files[0].error;
         if (!isDeepStrictEqual(got, expected))
@@ -30348,23 +31460,29 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
         throw new Error(`${label} --max-stack=100: expected the RangeError at ${file}, got exit ${exitCode}:\n${out}`);
     }
 
-    // a data file the host parses: a refusal no script can catch ends the step as the spent memory limit, at the file
+    // a data file the host parses: a refusal no script can catch ends the step as the spent memory limit, at the file.
+    // One long array is refused before it grows; many short ones take the live heap past the limit
     const dataDir = join(tmp, "data");
     mkdirSync(dataDir);
     for (const [name, source] of Object.entries(common)) writeFileSync(join(dataDir, name), source);
     const big = `{"big": [${Array(3_000_000).fill("0").join(",")}]}`;
     writeFileSync(join(dataDir, "big.json"), big);
     writeFileSync(join(dataDir, "bigman.json"), `{"host:big": {"type": "json", "content": ${big}}}`);
-    for (const [label, args, file] of [
-      ["Runner --globals data", [RUNNER, "--max-memory=16777216", "--globals=big.json", "main.js"], "big.json"],
-      ["Runner --modules data", [RUNNER, "--max-memory=16777216", "--modules=bigman.json", "main.js"], "bigman.json"],
-      ["TestRunner --globals data", [TESTRUNNER, "--no-progress", "--max-memory=16777216", "--globals=big.json", "main.test.js"], "big.json"],
-      ["BenchmarkRunner --modules data", [BENCHRUNNER, "--no-progress", "--max-memory=16777216", "--modules=bigman.json", "main.bench.js"], "bigman.json"],
+    writeFileSync(join(dataDir, "arrays.json"), `{"many": [${Array(300_000).fill("[0]").join(",")}]}`);
+    const grown = /Fatal error: An allocation of (\d+) bytes does not fit under the memory limit of 16777216 bytes\n/;
+    const live = /Fatal error: Live heap of (\d+) bytes exceeds the memory limit of 16777216 bytes\n/;
+    for (const [label, args, file, ending] of [
+      ["Runner --globals data", [RUNNER, "--max-memory=16777216", "--globals=big.json", "main.js"], "big.json", grown],
+      ["Runner --globals many arrays", [RUNNER, "--max-memory=16777216", "--globals=arrays.json", "main.js"], "arrays.json", live],
+      ["Runner --modules data", [RUNNER, "--max-memory=16777216", "--modules=bigman.json", "main.js"], "bigman.json", grown],
+      ["TestRunner --globals data", [TESTRUNNER, "--no-progress", "--max-memory=16777216", "--globals=big.json", "main.test.js"], "big.json", grown],
+      ["BenchmarkRunner --modules data", [BENCHRUNNER, "--no-progress", "--max-memory=16777216", "--modules=bigman.json", "main.bench.js"], "bigman.json", grown],
     ] as const) {
       const { exitCode, stdout, stderr } = run([...args], dataDir);
       const out = stdout + stderr;
-      const live = /Fatal error: Live heap of (\d+) bytes exceeds the memory limit of 16777216 bytes\n/.exec(out);
-      if (exitCode !== 1 || !live || Number(live[1]) <= 16777216 ||
+      const bytes = Number(ending.exec(out)?.[1]);
+      // a refused growth is smaller than the limit it does not fit under; a live heap past it is larger
+      if (exitCode !== 1 || !(ending === live ? bytes > 16777216 : bytes > 0 && bytes < 16777216) ||
           !out.includes(`  --> ${join(dataDir, file)}\n`) || out.includes("ENTRY RAN"))
         throw new Error(`${label} --max-memory: expected the spent memory limit at ${file}, got exit ${exitCode}:\n${out}`);
     }
@@ -30428,7 +31546,7 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     writeFileSync(join(configDataDir, "goccia.json"), JSON.stringify({ modules: "./bigman.json" }));
     const configData = run([RUNNER, "--max-memory=16777216", "main.js"], configDataDir);
     if (configData.exitCode !== 1 || !configData.stdout.includes(`  --> ${join(configDataDir, "bigman.json")}\n`) ||
-        !configData.stdout.includes("Fatal error: Live heap of "))
+        !grown.test(configData.stdout))
       throw new Error(`Runner, a config's data manifest under --max-memory: expected the spent limit at bigman.json, got exit ${configData.exitCode}:\n${configData.stdout}${configData.stderr}`);
     // a config that a config extends, whose own parse spends the limit, is named, not the config that extends it
     const extendsDir = join(dataDir, "extends");
@@ -30438,7 +31556,7 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     writeFileSync(join(extendsDir, "goccia.json"), JSON.stringify({ extends: "./base.json" }));
     const extended = run([RUNNER, "--max-memory=16777216", "main.js"], extendsDir);
     if (extended.exitCode !== 1 || !extended.stdout.includes(`  --> ${join(extendsDir, "base.json")}\n`) ||
-        !extended.stdout.includes("Fatal error: Live heap of "))
+        !grown.test(extended.stdout))
       throw new Error(`Runner, an extended config under --max-memory: expected the spent limit at base.json, got exit ${extended.exitCode}:\n${extended.stdout}${extended.stderr}`);
 
     // a small set-up that fits under a small limit still runs: what it keeps stays counted, and leaves room
@@ -30501,6 +31619,127 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
       const reason = /Fatal error: \S.*/.exec(audit.stderr)?.[0] ?? "";
       if (audit.exitCode !== 1 || reason === "" || !audit.stdout.includes(`ERROR: ${reason}`))
         throw new Error(`BenchmarkRunner with an audit log it cannot write: expected its reason, got exit ${audit.exitCode}:\n${audit.stdout}${audit.stderr}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+// SIGPIPE is ignored, as GitHub's runners leave it to a command: the write to the closed pipe then fails instead of
+// ending the program (#4018). On Windows a write to a closed pipe always fails.
+await section("Runner, TestRunner, BenchmarkRunner, Bundler, Bare and REPL: a reader that has gone is no error, and a full disk is one...", async () => {
+  const tmp = makeTmp();
+  try {
+    // it is still running when its reader has gone, and prints more than a text file's 256-byte buffer holds
+    const wait = "const start = Date.now();\nwhile (Date.now() - start < 700) {}\n";
+    writeFileSync(join(tmp, "wait.js"), wait);
+    writeFileSync(join(tmp, "two.js"), 'import "./wait.js";\nconsole.log("one");\nconsole.log("two");\n"x".repeat(2000);\n');
+    writeFileSync(join(tmp, "short.js"), "1 + 1;\n");
+    // Bare has no console
+    writeFileSync(join(tmp, "value.js"), 'Array.from({ length: 300_000 }, (_, i) => i).length;\n"x".repeat(2000);\n');
+    writeFileSync(join(tmp, "throws.js"), 'import "./wait.js";\nthrow new Error("x".repeat(2000));\n');
+    writeFileSync(join(tmp, "pass.test.js"), 'import "./wait.js";\ntest("a", () => { expect(1).toBe(1); });\n');
+    writeFileSync(join(tmp, "fail.test.js"), 'import "./wait.js";\ntest("a", () => { expect("x".repeat(2000)).toBe("y"); });\n');
+    writeFileSync(join(tmp, "one.bench.js"), 'import "./wait.js";\nimport { bench, group } from "goccia:microbench";\ngroup("g", () => { bench("b", () => 1 + 1); });\n');
+    mkdirSync(join(tmp, "many"));
+    for (const name of ["a", "b", "c"]) writeFileSync(join(tmp, "many", `${name}.js`), `${wait}console.log("line");\n`);
+    const [runner, bare, testRunner, benchRunner, bundler, repl] = [RUNNER, BARE, TESTRUNNER, BENCHRUNNER, BUNDLER, REPL].map(path => resolve(path));
+    const bundled = `--output=${join(tmp, "two.gbc")}`;
+    const flags = ["--compat-while-loops"];
+    const cases: readonly (readonly [label: string, command: readonly string[], exitCode: number])[] = [
+      ["Runner", [runner, "two.js", "--print", ...flags], 0],
+      ["Runner, a script that throws", [runner, "throws.js", ...flags], 1],
+      ["Runner --output=json", [runner, "two.js", "--output=json", ...flags], 0],
+      ["Runner with two workers", [runner, "many", "--jobs=2", ...flags], 0],
+      ["Runner, an unknown option", [runner, "--no-such-option"], 1],
+      ["Runner, a usage error", [runner, "--print=false"], 2],
+      ["TestRunner", [testRunner, "pass.test.js", ...flags], 0],
+      ["TestRunner, a test that fails", [testRunner, "fail.test.js", ...flags], 1],
+      ["TestRunner --output=json", [testRunner, "pass.test.js", "--output=json", ...flags], 0],
+      ["BenchmarkRunner", [benchRunner, "one.bench.js", ...flags], 0],
+      ["Bundler", [bundler, "two.js", bundled, ...flags], 0],
+      ["Bare", [bare, "value.js", "--print"], 0],
+      ["Bare, a usage error", [bare, "--print=false"], 2],
+      ["REPL", [repl], 0],
+    ];
+    const env = { ...process.env, GOCCIA_BENCH_CALIBRATION_MS: "10", GOCCIA_BENCH_ROUNDS: "3" };
+    const crashed = /unhandled exception|EInOutError|Disk Full/i;
+    // a result longer than a text file's buffer, and one after it
+    const replInput = '"x".repeat(2000)\n1 + 1\n';
+
+    /** Runs `command` with the reader of `stream` gone and answers its exit code and what the other stream held, nothing for both. */
+    const withoutReader = async (command: readonly string[], stream: "stdout" | "stderr" | "both") => {
+      const other = join(tmp, "other");
+      writeFileSync(other, "");
+      if (process.platform === "win32") {
+        const child = Bun.spawn([...command], { cwd: tmp, env, stdin: new TextEncoder().encode(replInput), stdout: stream === "stderr" ? Bun.file(other) : "pipe", stderr: stream === "stdout" ? Bun.file(other) : "pipe" });
+        for (const output of [child.stdout, child.stderr])
+          if (output instanceof ReadableStream) await output.cancel();
+        await child.exited;
+        const text = readFileSync(other, "utf8");
+        recordSpawned([...command], child, stream === "stderr" ? text : "", stream === "stdout" ? text : "");
+        return { exitCode: child.exitCode, text };
+      }
+      const status = join(tmp, "status");
+      // the reader (`:`) reads nothing and ends at once; the program starts later
+      const redirect = { stdout: '2>"$OTHER"', stderr: '2>&1 >"$OTHER"', both: "2>&1" }[stream];
+      spawnSync(["sh", "-c", `trap '' PIPE; { sleep 0.1; "$@" ${redirect}; echo "$?" >"$STATUS"; } | :`, "sh", ...command],
+        { cwd: tmp, env: { ...env, OTHER: other, STATUS: status }, stdin: new TextEncoder().encode(replInput) });
+      return { exitCode: Number(readFileSync(status, "utf8")), text: readFileSync(other, "utf8") };
+    };
+
+    for (const [label, command, exitCode] of cases)
+      for (const stream of ["stdout", "stderr", "both"] as const) {
+        const gone = await withoutReader(command, stream);
+        if (gone.exitCode !== exitCode || crashed.test(gone.text) || gone.text.includes("cannot write to"))
+          throw new Error(`${label} with the reader of ${stream} gone: expected exit ${exitCode} and no word of it, got exit ${gone.exitCode}:\n${gone.text}`);
+      }
+
+    // SIGPIPE at its default still ends the program, as it ends others; a shell that got it ignored can't reset it
+    if (process.platform !== "win32") {
+      const status = join(tmp, "status");
+      const expected = spawnSync(["bash", "-c", "trap - PIPE; bash -c 'kill -PIPE $$'; echo $?"], { cwd: tmp, env }).stdout.toString().trim();
+      for (const [command, redirect] of [[[runner, "two.js", "--print", ...flags], ""], [[bare, "--print=false"], "2>&1"]] as const) {
+        spawnSync(["bash", "-c", `trap - PIPE; { sleep 0.1; exec "$@" ${redirect}; } | :; echo "\${PIPESTATUS[0]}" >"$STATUS"`, "bash", ...command],
+          { cwd: tmp, env: { ...env, STATUS: status } });
+        const code = readFileSync(status, "utf8").trim();
+        if (code !== (expected === "141" ? "141" : command[0] === bare ? "2" : "0"))
+          throw new Error(`${command.join(" ")} with SIGPIPE at its default and no reader: a program that raises it ends with ${expected}, this one with ${code}`);
+      }
+    }
+
+    // every write to /dev/full fails with ENOSPC; a few bytes, such as a version's, are written only as the program ends
+    if (process.platform === "linux") {
+      const runFull = (command: readonly string[], stream: "stdout" | "stderr" | "both") => {
+        const redirect = { stdout: ">/dev/full", stderr: "2>/dev/full", both: ">/dev/full 2>&1" }[stream];
+        const { exitCode, stdout, stderr } = spawnSync(["sh", "-c", `"$@" ${redirect}`, "sh", ...command], { cwd: tmp, env, stdin: new TextEncoder().encode(replInput) });
+        return { exitCode, text: stdout.toString() + stderr.toString() };
+      };
+      const message = "Error: cannot write to standard output: No space left on device";
+      const helps = ([["Runner", runner], ["Bare", bare], ["Test262Runner", resolve(TEST262RUNNER)]] as const).map(([label, program]) => [`${label} --help`, [program, "--help"]] as const);
+      const short = ["Bare, a short result", [bare, "short.js", "--print"]] as const;
+      const harness = ["FuzzHarness", [resolve(FUZZHARNESS), "--grammar", "--print-program", "-"]] as const;
+      for (const [label, command] of [...cases, ...helps, short, harness]) {
+        if (label.includes("usage error")) continue;
+        const full = runFull(command, "stdout");
+        if (full.exitCode !== 1 || !full.text.includes(message) || crashed.test(full.text))
+          throw new Error(`${label} with standard output on a full device: expected exit 1 and ${JSON.stringify(message)}, got exit ${full.exitCode}:\n${full.text}`);
+        const both = runFull(command, "both");
+        if (both.exitCode !== 1)
+          throw new Error(`${label} with both streams on a full device should exit 1, got exit ${both.exitCode}`);
+      }
+      // an error that standard output did not take is told on standard error
+      const thrown = runFull([runner, "no-such-file.js"], "stdout");
+      if (thrown.exitCode !== 1 || !thrown.text.includes("no-such-file.js"))
+        throw new Error(`Runner on a full device should still name the file it cannot find, got exit ${thrown.exitCode}:\n${thrown.text}`);
+      const verbose = runFull([resolve(FUZZHARNESS), "--verbose", "no-such-file.js"], "stderr");
+      if (verbose.exitCode !== 1)
+        throw new Error(`FuzzHarness whose report a full device refuses should exit 1, got exit ${verbose.exitCode}`);
+      for (const program of [runner, bare]) {
+        const usage = runFull([program, "--print=false"], "stderr");
+        if (usage.exitCode !== 2 || crashed.test(usage.text))
+          throw new Error(`${program} --print=false with standard error on a full device should exit 2, got exit ${usage.exitCode}:\n${usage.text}`);
+      }
     }
   } finally {
     clean(tmp);
