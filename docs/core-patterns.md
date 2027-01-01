@@ -47,7 +47,7 @@ Every native is a `TNativeFn` (`Goccia.Core`):
 TNativeFn = function(Args: PValue; Argc: Integer; var Result: TValue): Boolean;
 ```
 
-`Args[0]` is `this` and `Args[1..Argc]` are the arguments. Each built-in unit declares a small inline `Arg(Args, Argc, I)` that returns `VUndefined` past `Argc`, which is the ECMAScript rule for missing arguments (ES2026 §18: a built-in given fewer arguments than it requires behaves as if the rest were `undefined`). A native that throws sets `Pending` and returns `False`; the helpers it calls (`CallValue`, `Construct`, `GetV`, `SetV`, `ToStringV`, `ToNumberV`, ...) follow the same convention, so a failed step returns at once:
+`Args[0]` is `this` and `Args[1..Argc]` are the arguments. `Arg(Args, Argc, I)` (`Goccia.NativeArguments`, with the [other readers](adding-built-in-types.md#arguments-and-bytes)) returns `VUndefined` past `Argc`, which is the ECMAScript rule for missing arguments (ES2026 §18: a built-in given fewer arguments than it requires behaves as if the rest were `undefined`). A native that throws sets `Pending` and returns `False`; the helpers it calls (`CallValue`, `Construct`, `GetV`, `SetV`, `ToStringV`, `ToNumberV`, ...) follow the same convention, so a failed step returns at once:
 
 ```pascal
 { Goccia.Atomics }

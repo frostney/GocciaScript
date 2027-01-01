@@ -34,9 +34,9 @@ function RealmArrayBufferProto: TValue;
 function ExternalArrayBuffer(const Bytes: TBytes; out V: TValue): Boolean;
 { a new ArrayBuffer, or typed array of Kind (Goccia.Typed taUint8 and the others), of the running realm with a copy of
   the Len bytes at Bytes, which are the elements as the machine stores them. The prototype is the realm's own, whatever
-  a script made of the global. The memory is reserved before it is made: False with the RangeError `new ArrayBuffer`
-  throws pending past MAX_BUFFER_BYTES or when it does not fit the memory limit, and for a Len that is not a whole
-  number of elements. They can collect: Bytes is memory outside the heap, never a pointer into another buffer
+  a script made of the global. The memory is reserved before it is made: False with a RangeError pending when it does
+  not fit the memory limit or is past MAX_BUFFER_BYTES, as `new ArrayBuffer(n)` and `new Uint8Array(n)` throw it, and
+  for a Len that is not a whole number of elements. They can collect: Bytes is memory outside the heap, never a pointer into another buffer
   (CopyBytesOf takes one's bytes out), and the caller's values are rooted }
 function NewArrayBufferOf(Bytes: PByte; Len: Int64; out V: TValue): Boolean;
 function NewTypedArrayOf(Kind: Integer; Bytes: PByte; Len: Int64; out V: TValue): Boolean;

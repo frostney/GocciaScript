@@ -124,7 +124,7 @@ Create `source/engine/prelude/checksum.js`:
 
 **Build a large module on its first import.** A module that makes classes or tables puts them in `n.lazy.group(() => …)` and gets them with `n.lazy.force(group)` in the function it registers. A script that never imports it then does not pay for it. `jsonl.js` is short enough to copy from.
 
-Not every module needs a native. `goccia:jsonl` has none. Nor does every module need a file: `goccia:ast` is a few lines in `host.js`, beside the other things that file installs.
+Not every module needs natives of its own. `goccia:jsonl` has none. Nor does every module need a file: `goccia:ast` is a few lines in `host.js`, beside the other things that file installs.
 
 ## Install the Prelude
 
@@ -159,6 +159,7 @@ Call it in `InstallHostGlobals`, in the same unit. The chain that starts with `C
 A script gets the module with a command-line option, or with the same key in a `goccia.json`:
 
 ```bash
+lwpt build runner
 ./build/GocciaRunner checksum.js --experimental-checksum
 ```
 
@@ -183,7 +184,7 @@ The option is one object in `source/app/Goccia.CLI.Options.pas`. `ExperimentalAS
   Add(AEngineOptions.ExperimentalChecksum);
 ```
 
-GocciaRunner, its sandbox mode included, GocciaTestRunner, GocciaBenchmarkRunner and GocciaREPL now take the option and list it in `--help`. A program that [embeds the engine](embedding.md#runtime-extensions) has no options. It sets the configuration itself:
+GocciaRunner, its sandbox mode included, GocciaTestRunner, GocciaBenchmarkRunner and GocciaREPL now take the option and list it in `--help`. GocciaBundler, which runs no script, lists it too and ignores it. A program that [embeds the engine](embedding.md#runtime-extensions) has no options. It sets the configuration itself:
 
 ```pascal
 Engine.ConfigJson := '{"experimental-checksum": "true"}';
@@ -270,7 +271,7 @@ python3 scripts/engine/gcstress-tests.py build/GocciaTestRunner 8 tests/built-in
 
 ### The Tripwire Test
 
-Every prelude file has a test that it looks up nothing a script can replace. `scripts/check-test-structure.ts` fails without one. Add the switch to `tests/built-ins/prelude-intrinsics/goccia.json`, and create `checksum.js` beside it:
+A prelude that GocciaTestRunner installs has a test that it looks up nothing a script can replace. `scripts/check-test-structure.ts` fails without one. Add the switch to `tests/built-ins/prelude-intrinsics/goccia.json`, and create `checksum.js` beside it:
 
 ```javascript
 /*---
@@ -298,7 +299,7 @@ bun run scripts/check-test-structure.ts
 
 ## Document It
 
-- **The exports** get a section in [Built-in Objects](built-ins.md), or a page of their own when they need more than a table, as [AST Built-ins](built-ins-ast.md) is.
+- **The exports** get a section in [Built-in Objects](built-ins.md), or a page of their own when they need more than a table, as [AST Built-ins](built-ins-ast.md) is. A new page also needs its place in the site's menu, `website/src/lib/docs-groups.ts`.
 - **The module's name** goes into the list in [Runtime Extensions](embedding.md#runtime-extensions), with its `ConfigJson` key while it has a switch.
 - **A decision** about the module's shape that a later change should not undo is an [architecture decision record](adr/README.md).
 

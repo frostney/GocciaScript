@@ -242,6 +242,7 @@ begin
   { the memory limit, and the largest buffer there is }
   Expect(AEngine, UnicodeString(Format('[-1, %d].map((kind) => { try { makeOfBytes(kind, %d); return "made"; } catch (e) { return e.name; } }).join();',
     [taUint8, PAST_THE_MEMORY_LIMIT])), 'RangeError,RangeError');
+  Check(HeapPeakBytes < MEMORY_LIMIT, 'the bytes were made before their memory was reserved');
   if SizeOf(Pointer) > 4 then
     Expect(AEngine, UnicodeString(Format('[-1, %d].map((kind) => { try { makeOfBytes(kind, %d); return "made"; } catch (e) { return e.name; } }).join();',
       [taUint8, PAST_THE_LARGEST_BUFFER])), 'RangeError,RangeError');

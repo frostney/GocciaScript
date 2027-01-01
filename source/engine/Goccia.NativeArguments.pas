@@ -9,7 +9,8 @@ unit Goccia.NativeArguments;
   run no script, make no cell and never fail: an argument of another type, or one left out, is 0, '' or False.
 
   A native whose argument needs another rule (a RangeError for a fraction, a clamp) reads it with Arg and applies the
-  rule itself. }
+  rule itself. The two that read an array of strings a prelude made stay in Goccia.Intl and Goccia.Sandbox: each gives
+  the array type its own library declares, and the sandbox's tests a failing allocation. }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 {$MINFPCONSTPREC 64}
@@ -31,7 +32,8 @@ function NumArg(Args: PValue; Argc, I: Integer; var D: Double): Boolean; inline;
 function IntArgWithNaN(Args: PValue; Argc, I: Integer; Default, NaNVal: Int64; var R: Int64): Boolean;
 function IntArg(Args: PValue; Argc, I: Integer; Default: Int64; var R: Int64): Boolean; inline;
 { 7.1.17 ToString; 'undefined' when it was left out. The heap string takes the argument's place in Args, which roots
-  it: S is right until the next collection, StrOf(Args[I]) after it }
+  it: S is right until the next collection, StrOf(Args[I]) after it. One left out has no place there; its S is an atom,
+  which stays }
 function StrArg(Args: PValue; Argc, I: Integer; var S: PStr): Boolean; overload; inline;
 { the same as a native string, which no collection moves }
 function StrArg(Args: PValue; Argc, I: Integer; var S: UnicodeString): Boolean; overload;
@@ -46,7 +48,7 @@ function ArgFlag(Args: PValue; Argc, I: Integer): Boolean;
 implementation
 
 uses
-  Math, Goccia.VM, Goccia.NumberBits;
+  Math, Goccia.VM;
 
 function Arg(Args: PValue; Argc, I: Integer): TValue; inline;
 begin

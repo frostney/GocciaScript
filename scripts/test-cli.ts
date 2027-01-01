@@ -2846,6 +2846,27 @@ console.log("--max-memory (memory outside the heap is charged; sized allocations
   }
 }
 
+console.log("--max-memory (a file imported as bytes is refused before its array is made)...");
+{
+  const BYTES = 24_000_000;
+  const directory = mkdtemp("goccia-bytes-import-");
+  try {
+    writeFileSync(join(directory, "large.bin"), Buffer.alloc(BYTES));
+    const entry = join(directory, "entry.js");
+    writeFileSync(entry, `import("./large.bin", { with: { type: "bytes" } }).then((m) => console.log("made", m.default.length), (e) => console.log(e.name, e.message));\n`);
+    for (const [limit, expected] of [
+      ["10MiB", `RangeError Array buffer allocation of ${BYTES} bytes exceeds the memory limit of ${10 * 1024 * 1024} bytes`],
+      ["64MiB", `made ${BYTES}`],
+    ]) {
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, "--timeout=10000", entry], { stdout: "pipe", stderr: "pipe" });
+      const printed = run.stdout.toString() + run.stderr.toString();
+      if (!printed.includes(expected)) throw new Error(`A bytes import under ${limit} should print "${expected}": ${printed}`);
+    }
+  } finally {
+    clean(directory);
+  }
+}
+
 console.log("--max-memory (Blob bytes are charged and given back)...");
 {
   // A Blob holds its bytes natively, reserved against the limit for its life
