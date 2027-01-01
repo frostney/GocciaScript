@@ -5912,13 +5912,38 @@ begin
   Result := True;
 end;
 
-{ work.discard(): the queued jobs, waiting imports and fetch tasks dropped (what a failed unit left must not run in the next one) }
+{ work.point(): where the queued jobs, fetch tasks and waiting imports stand now, for a work.discard before any of them
+  runs }
+function Work_Point(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  PushRoot(MkPtr(NewArray(0, 3)));
+  ArrayPush(ObjOf(RootAt(TempTop - 1)), MkInt(PendingJobCount));
+  ArrayPush(ObjOf(RootAt(TempTop - 1)), MkNumber(FetchTaskMark));
+  ArrayPush(ObjOf(RootAt(TempTop - 1)), MkNumber(ImportMark));
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
+  Result := True;
+end;
+
+{ work.discard(...point): the jobs, fetch tasks and waiting imports made since the point dropped (what a hook that threw
+  queued must not run in the next one); those before it stay. Without a point, all of them (a benchmark that failed) }
 function Work_Discard(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  DiscardJobs;
-  DropWaitingImports;
-  DiscardFetchTasks;
   Res := VUndefined;
+  if Argc = 0 then
+  begin
+    DiscardJobs;
+    DropWaitingImports;
+    DiscardFetchTasks;
+    Exit(True);
+  end;
+  if (Argc < 3) or not IsNumber(Args[1]) or not IsNumber(Args[2]) or not IsNumber(Args[3]) then
+    Exit(ThrowTypeError('discard needs a point'));
+  DiscardJobsAfter(Trunc(NumOf(Args[1])));
+  DiscardFetchTasksFrom(Trunc(NumOf(Args[2])));
+  DiscardWaitingImportsFrom(Trunc(NumOf(Args[3])));
+  { no import waits: nor does a module that came for one }
+  if not ImportsWaiting then DropWaitingImports;
   Result := True;
 end;
 
@@ -6007,7 +6032,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'rejectionsPending', Work_RejectionsPending, 0);
   DefineNative(RootAt(TempTop - 1), 'unhandled', Work_Unhandled, 1);
   DefineNative(RootAt(TempTop - 1), 'jobError', Work_JobError, 1);
-  DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);
+  DefineNative(RootAt(TempTop - 1), 'point', Work_Point, 0);
+  DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 3);
   DefineNative(RootAt(TempTop - 1), 'collected', Work_Collected, 0);
   DefineNative(RootAt(TempTop - 1), 'stalled', Work_Stalled, 1);
   DefineOwn(SharedV, AtomOf('work'), RootAt(TempTop - 1), pfDefault);

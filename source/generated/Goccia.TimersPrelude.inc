@@ -593,6 +593,31 @@ const
     '    discard();'#10 +
     '    hostTasks.length = 0;'#10 +
     '  }'#10 +
+    '  // the test runner''s hooks: fn called with owner in the async context, which what fn starts keeps, whenever it starts it'#10 +
+    '  // (Goccia.Promise). A context that fn entered (enterWith) stays, without the owner'#10 +
+    '  const OWNER = {};'#10 +
+    '  function without(ctx) {'#10 +
+    '    const next = new Map();'#10 +
+    '    MapPrototypeForEach(ctx, (v, k) => { if (k !== OWNER) MapPrototypeSet(next, k, v); });'#10 +
+    '    return next;'#10 +
+    '  }'#10 +
+    '  function callOwned(owner, fn) {'#10 +
+    '    const saved = n.asyncGet();'#10 +
+    '    const own = saved === undefined ? new Map() : without(saved);'#10 +
+    '    MapPrototypeSet(own, OWNER, owner);'#10 +
+    '    n.asyncSet(own);'#10 +
+    '    try { return fn(); } finally {'#10 +
+    '      const left = n.asyncGet();'#10 +
+    '      n.asyncSet(left === own ? saved : left === undefined ? left : without(left));'#10 +
+    '    }'#10 +
+    '  }'#10 +
+    '  // the test runner, after hooks that failed: the real timers that an owner marked failed started do not run'#10 +
+    '  function abandonFailed() {'#10 +
+    '    MapPrototypeForEach(queue, (t) => {'#10 +
+    '      const owner = t.ctx === undefined ? undefined : MapPrototypeGet(t.ctx, OWNER);'#10 +
+    '      if (owner !== undefined && owner.failed && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id);'#10 +
+    '    });'#10 +
+    '  }'#10 +
     '  // the test runner, after a unit (a test, a suite''s callback) whose wait it ended: the real timers the unit started, and'#10 +
     '  // those their callbacks started, go with what waited for a turn, so none of it fires in the next unit''s time or spends'#10 +
     '  // its limit; the timers of the units before it, an interval the file''s own code started among them, stay'#10 +
@@ -618,7 +643,7 @@ const
     '  }'#10 +
     '  // the host, after a limit or a stop request ended an entry, whose timers it dropped'#10 +
     '  function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }'#10 +
-    '  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, passed, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
+    '  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, passed, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, callOwned, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
     '    queue, oneShots, intervals, hostTasks, rearmed, settle };'#10 +
     '  if (exposed) shared.runtimeGlobals.push(''setTimeout'', ''setInterval'', ''clearTimeout'', ''clearInterval'');'#10 +
     '})'#10;

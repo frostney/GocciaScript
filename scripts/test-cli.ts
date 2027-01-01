@@ -4046,7 +4046,8 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       ["a few entries in a rejection's callback, for larger ones", "for (const _ of Array(20).keys()) await Promise.resolve().then(text2).then((s) => { keep.push(s); }, () => { caught++; for (const _ of Array(9).keys()) keep.shift(); RECOVER });"],
       ["a cache's oldest small shared buffer", "if (round === 0) keep.length -= 40; for (const _ of Array(10).keys()) { try { shared.push(new SharedArrayBuffer(200000)); } catch (e) { caught++; shared.shift(); RECOVER } }"],
       ["a cache's oldest shared buffers", "if (round === 0) keep.length -= 40; try { for (const _ of Array(100).keys()) shared.push(new SharedArrayBuffer(1500000)); } catch (e) { caught++; shared.shift(); shared.shift(); RECOVER }"],
-      ["a cache's oldest entry in a rejection's callback", "for (const _ of Array(20).keys()) await Promise.resolve().then(entry).then((bytes) => { keep.push(bytes); }, () => { caught++; keep.shift(); RECOVER });"],
+      // (The callback takes a refusal of the push too: at some fill levels it is the list's own growth that is refused.)
+      ["a cache's oldest entry in a rejection's callback", "for (const _ of Array(20).keys()) await Promise.resolve().then(entry).then((bytes) => { keep.push(bytes); }).catch(() => { caught++; keep.shift(); RECOVER });"],
     ];
     for (const [name, round, own = `${setup} const text2 = big.repeat.bind(big, 2);`] of goesOn) {
       for (const recover of ["", "Goccia.gc();"]) {
