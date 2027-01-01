@@ -35,7 +35,8 @@ never give a character back and for lazy loops.
   costs far less, so `/^(?:(?:a.*?c)?a)*$/` on 10,000 characters stopped at the step limit after 5 ms, where ordinary
   steps take about 65 ms to reach it. The scan back looks at the deadline and the host's abort every 1,048,576 code
   units, and a lazy loop's scan at the matcher's next look, which is now at most as far. The scan over a greedy run has
-  no look, as the loop it replaces had none.
+  no look, as the loop it replaces had none. Each time a greedy loop goes back counts one step more, so that many short
+  loops in a row, none with a place left to go back to, look at the limits too.
 
 ## Consequences
 

@@ -69,7 +69,7 @@ search the positions that cannot start a match (under `m`, `^` goes from line to
 the characters that what follows it cannot start with, a lazy `[^;]*?` forward and a greedy `.*` on its way back from
 the end of its run ([ADR 0447](../adr/0447-a-regular-expression-search-scans-for-its-next-start-and-a-lazy-loop-for.md),
 [ADR 0448](../adr/0448-a-greedy-loop-goes-back-to-where-what-follows-it-can-start.md)). What a loop passes that way
-counts one step of the matcher per 16 code units. The skip to the next start position and the way back of a greedy loop
+counts one step of the matcher per 16 code units, and each time such a greedy loop goes back counts one more. The skip to the next start position and the way back of a greedy loop
 look at the limits every 1,048,576 code units, and a lazy loop's scan at the matcher's next look. The scan over a greedy
 loop's run has no look.
 

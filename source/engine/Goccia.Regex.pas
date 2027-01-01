@@ -2873,8 +2873,9 @@ LAttempt:
         J := InputPos;
         InputPos := LastExit(FLoopExits[GIVES_BACK - FPossBody[PC]], J, Stk[H + 1]);
         if FErr <> 0 then Exit(False);
-        Inc(StepCount, (J - InputPos) shr SCAN_STEP_SHIFT);
-        { this can go from frame to frame without an instruction between, so it looks at the limits itself }
+        { this can go from frame to frame without an instruction between, so each frame counts a step, and it looks at
+          the limits itself }
+        Inc(StepCount, 1 + (J - InputPos) shr SCAN_STEP_SHIFT);
         if StepCount > StepLimit then begin FErr := 1; Exit(False); end;
         if StepCount >= NextPoll then
         begin
