@@ -104,4 +104,11 @@ group("String integration with RegExp", () => {
       const parts = input.split(/[;,]/);
     };
   } }).setup);
+
+  bench("split() of a text into lines", ({ *setup() {
+    const input = (() => "  const value = compute(input, options);\r\n".repeat(500))();
+    yield () => {
+      const lines = input.split(/\r?\n/);
+    };
+  } }).setup);
 });

@@ -474,7 +474,8 @@ const
   MaskSearch = MK_Exec or MK_Search;
   MaskReplace = MK_Exec or MK_Flags or MK_Replace;
   MaskReplaceAll = MK_Exec or MK_Flags or MK_Match or MK_Replace;
-  MaskSplit = MK_Exec or MK_Flags or MK_Split or MK_Ctor;
+  { the splitter's constructor asks IsRegExp, which reads @@match }
+  MaskSplit = MK_Exec or MK_Flags or MK_Match or MK_Split or MK_Ctor;
   { String.prototype.matchAll and RegExp.prototype[@@matchAll] up to the iterator: IsRegExp (@@match), the flags,
     GetMethod(@@matchAll), SpeciesConstructor (constructor) and the RegExp constructor's IsRegExp; the iterator's
     next reads exec, and checks it on every step }
@@ -1516,11 +1517,16 @@ begin
   Result := DoubleToUint32Mod(D);
 end;
 
-{ 22.2.6.14 for an unmodified RegExp (and RegExp's own species): the sticky splitter is unobservable }
+{ 22.1.3.23 String.prototype.split. A string split by a RegExp as it was made (FastRe: no property of its own beside
+  lastIndex, the prototype RegExp.prototype), while RegExp.prototype has its original exec, flags, flag getters,
+  constructor, @@match and @@split, RegExp its original @@species, and the limit is undefined or a number: no script
+  code can see the splitter that 22.2.6.14 makes, nor its tries. That one tries the pattern at each position of the
+  text. The first at which it matches is what a search from there finds, so this searches. Everything else runs the
+  steps as written, in the prelude }
 function Str_Split(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, St, En, G, SLen: Integer;
+var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, En, G, SLen: Integer;
   PollLeft, Owed, Weight: Integer;
-  Lim: Int64; V: TValue;
+  Lim, Parts: Int64; V: TValue;
 begin
   if not IsObject(Arg(Args, Argc, 1)) then Exit(TNativeFn(ObjOf(StrSplitOrig)^.Native)(Args, Argc, Res));
   if not (FastStrRe(Args, Argc, MaskSplit) and ((Argc < 2) or (Args[2] = VUndefined) or IsNumber(Args[2])) and SpeciesIntact) then
@@ -1546,44 +1552,47 @@ begin
     Exit(True);
   end;
   P := 0; Q := 0;
+  Parts := 0;
   PollLeft := MATCH_LOOP_POLL_STEPS;
   Owed := 0;
-  { each part pushes all of the pattern's captures: a pattern of many groups looks sooner, by a position per 8
+  { each part pushes all of the pattern's captures: a pattern of many groups looks sooner, by a search per 8
     groups }
   Weight := 1 + C^.M.CaptureCount shr 3;
   while Q < SLen do
   begin
-    { a look at the run's limits every MATCH_LOOP_POLL_STEPS positions tried, each part split off one instruction
-      unit }
+    { a look at the run's limits every MATCH_LOOP_POLL_STEPS searches, each part split off one instruction unit }
     Dec(PollLeft, Weight);
     if (PollLeft <= 0) and not PollMatchLoop(PollLeft, Owed) then begin PopRoots(1); Exit(False); end;
     S := StrOf(Args[0]);
     Sc := C^.M;
-    Ok := ExecMatch(C, Args[1], S, Q, True);
+    Ok := ExecMatch(C, Args[1], S, Q, False);
     if Sc.Failed then begin PopRoots(1); Exit(MatchFailed(Sc)); end;
-    if not Ok then begin Q := NextIndex(S, Q, C^.Unicode); Continue; end;
+    if not Ok then Break;
+    Sc.TryGetGroup(0, Q, En);
+    { 22.2.6.14 tries no match at the text's end }
+    if Q >= SLen then Break;
     RecordLegacy(RegExpProto, Sc, StrOf(Args[0]));
-    Sc.TryGetGroup(0, St, En);
-    if En > SLen then En := SLen;
     if En = P then begin Q := NextIndex(S, Q, C^.Unicode); Continue; end;
     if not SubStringValue(S, P, Q - P, V) then begin PopRoots(1); Exit(False); end;
     if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin PopRoots(1); Exit(False); end;
     Inc(Owed);
-    if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then Break;
+    Inc(Parts);
+    if Parts >= Lim then Break;
     for G := 1 to Sc.CaptureCount do
     begin
       S := StrOf(Args[0]);
       if not CaptureValue(Sc, G, S, V) then begin PopRoots(1); Exit(False); end;
       if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin PopRoots(1); Exit(False); end;
-      if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then Break;
+      Inc(Parts);
+      if Parts >= Lim then Break;
     end;
-    if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then Break;
+    if Parts >= Lim then Break;
     P := En;
     Q := P;
   end;
   { the parts split off since the last look }
   if (Owed > 0) and not PollMatchLoop(PollLeft, Owed) then begin PopRoots(1); Exit(False); end;
-  if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
+  if Parts >= Lim then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
   S := StrOf(Args[0]);
   if not SubStringValue(S, P, SLen - P, V) then begin PopRoots(1); Exit(False); end;
   if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin PopRoots(1); Exit(False); end;

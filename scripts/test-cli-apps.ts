@@ -15189,6 +15189,8 @@ const REGEXP_DEADLINE_CASES: {
     call: 'text.replace(/(?:a|aa)*b/g, "c").length',
   },
   { name: "A split at a pattern", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.split(/a/).length" },
+  // a split whose pattern never matches is one search over the whole text
+  { name: "A split at a pattern that never matches", build: (scale) => `("a".repeat(5000) + "c").repeat(${2 * scale})`, call: "text.split(/(?:a|x)*b/).length" },
   // a split into 900 parts, below one look of the loop, that pushes every group of a pattern whose groups grow with
   // the scale, each search below one look of the matcher and without a choice point: only the groups bring a look of
   // the loop before its end. At the largest size the parts' 21,600,900 strings fit a 32-bit build's 700 MB

@@ -300,8 +300,9 @@ groups looks as often as one of a few. The skip to the next start position that 
 start position, and `Maximum regular expression step count exceeded` comes for the same patterns and inputs as before.
 
 The native loops over a search's matches look at all the limits every 1,024 matches, behind a countdown. These are
-`match` with a global pattern, `replace` and `replaceAll` with a pattern or a string, and `split` with a pattern. A
-`split` pushes all of a pattern's groups for each part, so it looks sooner by one position per 8 groups. The searches
+`match` with a global pattern, `replace` and `replaceAll` with a pattern or a string, and `split` with a pattern, which
+searches for each separator where no script code can tell that from the specification's try at every position. A `split`
+pushes all of a pattern's groups for each part, so it looks sooner by one search per 8 groups. The searches
 between two looks of the loop share the matcher's countdown, so together they take at most 65,536 steps without a look.
 Each match, or each part a `split` makes, costs one step of an instruction limit, as each part of a `split` with a
 string does; a `replace` of one match costs its one step. The matcher's own steps cost nothing: a search is one call, as
