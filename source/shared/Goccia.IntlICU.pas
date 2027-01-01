@@ -109,9 +109,12 @@ function TryICUGetDefaultLocale(out ALocale: string): Boolean;
 function TryICUNormalize(const AForm, AStr: string; out AResult: string): Boolean;
 
 // The zero digit of a numbering system with contiguous decimal digits (UTF-16,
-// one code point), '' when there is none. Lets a caller map ASCII digits when
-// the host ICU predates the numbering system.
+// one code point). Lets a caller write the digits of a numbering system that the
+// host ICU predates (ICUHasNumberingSystem).
 function DateTimeZeroDigit(const ANumberingSystem: string): string;
+// Whether the loaded ICU has the numbering system. One newer than its data
+// fails every formatter that is opened with it. True when ICU cannot be asked.
+function ICUHasNumberingSystem(const ANumberingSystem: string): Boolean;
 
 type
   // Temporal's date in a Chinese or Dangi calendar (ACalendar) for an ISO
@@ -402,6 +405,11 @@ end;
 function DateTimeZeroDigit(const ANumberingSystem: string): string;
 begin
   Result := '';
+end;
+
+function ICUHasNumberingSystem(const ANumberingSystem: string): Boolean;
+begin
+  Result := True;
 end;
 
 {$ELSE}
@@ -917,6 +925,7 @@ type
   TIndexArray = array of Integer;
   TSortKeyArray = array of Int64;
   TICUFieldTypeMapper = function(AField: Integer): string;
+  TICUClose = procedure(AHandle: Pointer); cdecl;
 
 var
   IntlFunctions: TIntlICUFunctions;
@@ -947,10 +956,28 @@ threadvar
     TCachedDateTimeFormatter;
   { thread-owned: DateTimeFormatterCache's next slot }
   DateTimeFormatterCacheNext: Integer;
+  { thread-owned: the last numbering system ICUHasNumberingSystem was asked for;
+    cleared with the cache above }
+  LastNumberingSystem: string;
+  { thread-owned: the answer for LastNumberingSystem }
+  LastNumberingSystemKnown: Boolean;
 
 function ICUSucceeded(const AStatus: TICUErrorCode): Boolean;
 begin
   Result := AStatus <= ICU_SUCCESS;
+end;
+
+{ Whether ICU opened AHandle. ICU can return an object together with an error,
+  as unumf_openForSkeletonAndLocale does: that object is closed here. }
+function ICUOpened(const AStatus: TICUErrorCode; var AHandle: Pointer;
+  const AClose: TICUClose): Boolean;
+begin
+  Result := ICUSucceeded(AStatus) and Assigned(AHandle);
+  if not Result and Assigned(AHandle) then
+  begin
+    AClose(AHandle);
+    AHandle := nil;
+  end;
 end;
 
 function TryEncodeASCIIBytes(const AText: string;
@@ -2641,7 +2668,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
     Length(Skeleton), BytePointer(LocaleBytes), Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumfClose) then
     Exit;
 
   try
@@ -2701,7 +2728,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
     Length(Skeleton), BytePointer(LocaleBytes), Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumfClose) then
     Exit;
 
   try
@@ -2757,7 +2784,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumOpen(ICUStyle, nil, 0,
     BytePointer(LocaleBytes), nil, Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumClose) then
     Exit;
 
   try
@@ -2831,7 +2858,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
     Length(Skeleton), BytePointer(LocaleBytes), Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumfClose) then
     Exit;
 
   try
@@ -2888,7 +2915,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
     Length(Skeleton), BytePointer(LocaleBytes), Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumfClose) then
     Exit;
 
   try
@@ -2947,7 +2974,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumOpen(ICUStyle, nil, 0,
     BytePointer(LocaleBytes), nil, Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumClose) then
     Exit;
 
   try
@@ -3040,7 +3067,7 @@ begin
     PWideChar(Skeleton), Length(Skeleton), UNUM_RANGE_COLLAPSE_AUTO,
     UNUM_IDENTITY_FALLBACK_APPROXIMATELY, BytePointer(LocaleBytes), nil,
     Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumrfClose) then
     Exit;
 
   try
@@ -3329,6 +3356,34 @@ begin
   Result := Goccia.TextEncoding.CodePointToUTF16(CodePoint);
 end;
 
+function ICUHasNumberingSystem(const ANumberingSystem: string): Boolean;
+var
+  Status: TICUErrorCode;
+  Formatter: Pointer;
+  LocaleBytes: TBytes;
+  Skeleton: string;
+begin
+  Result := True;
+  if (ANumberingSystem = '') or (ANumberingSystem = 'latn') then
+    Exit;
+  if ANumberingSystem = LastNumberingSystem then
+    Exit(LastNumberingSystemKnown);
+  if not EnsureLoaded or
+     not Assigned(IntlFunctions.UnumfOpenForSkeletonAndLocale) or
+     not Assigned(IntlFunctions.UnumfClose) or
+     not TryEncodeASCIIBytes('en', LocaleBytes) then
+    Exit;
+  Skeleton := 'numbering-system/' + ANumberingSystem;
+  Status := ICU_SUCCESS;
+  Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
+    Length(Skeleton), BytePointer(LocaleBytes), Status);
+  Result := ICUOpened(Status, Formatter, IntlFunctions.UnumfClose);
+  if Result then
+    IntlFunctions.UnumfClose(Formatter);
+  LastNumberingSystem := ANumberingSystem;
+  LastNumberingSystemKnown := Result;
+end;
+
 function PadTwoDigitHourFormatted(const AFormatted: string;
   const AOptions: TIntlDateTimeFormatOptions): string;
 var
@@ -3513,7 +3568,7 @@ begin
   Formatter := IntlFunctions.UdatOpen(UDAT_PATTERN, UDAT_PATTERN,
     BytePointer(LocaleBytes), PWideChar(TzUnicode), Length(TzUnicode),
     PWideChar(PatternUnicode), Length(PatternUnicode), Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UdatClose) then
     Exit;
   try
     Status := ICU_SUCCESS;
@@ -3713,7 +3768,7 @@ begin
   AFormatter := IntlFunctions.UdatOpen(ICUTimeStyle, ICUDateStyle,
     BytePointer(LocaleBytes), TzPtr, TzLen, PWideChar(Pattern),
     Length(Pattern), Status);
-  Result := ICUSucceeded(Status) and Assigned(AFormatter);
+  Result := ICUOpened(Status, AFormatter, IntlFunctions.UdatClose);
   if Result then
     MakeProlepticGregorian(AFormatter);
 end;
@@ -3807,6 +3862,7 @@ begin
     DateTimeFormatterCache[Index].Key := '';
   end;
   DateTimeFormatterCacheNext := 0;
+  LastNumberingSystem := '';
 end;
 
 { Era names where ICU's calendars and current CLDR differ. ICU's Islamic
@@ -4489,7 +4545,7 @@ begin
   Status := ICU_SUCCESS;
   AFormatter := IntlFunctions.UdtitvfmtOpen(BytePointer(LocaleBytes),
     PWideChar(SkeletonUnicode), Length(SkeletonUnicode), TzPtr, TzLen, Status);
-  Result := ICUSucceeded(Status) and Assigned(AFormatter);
+  Result := ICUOpened(Status, AFormatter, IntlFunctions.UdtitvfmtClose);
 end;
 
 // A calendar of ALocale's calendar type in the options' time zone at AMillis,
@@ -4779,7 +4835,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
     Length(Skeleton), BytePointer(LocaleBytes), Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumfClose) then
     Exit;
   Formatted := nil;
   Rules := nil;
@@ -5070,7 +5126,7 @@ begin
   Status := ICU_SUCCESS;
   Listfmt := IntlFunctions.UlistfmtOpenForType(BytePointer(LocaleBytes),
     ListTypeToICU(AListType), ListStyleToICU(AListStyle), Status);
-  if not ICUSucceeded(Status) or not Assigned(Listfmt) then
+  if not ICUOpened(Status, Listfmt, IntlFunctions.UlistfmtClose) then
     Exit;
 
   try
@@ -5138,7 +5194,7 @@ begin
   Status := ICU_SUCCESS;
   Listfmt := IntlFunctions.UlistfmtOpenForType(BytePointer(LocaleBytes),
     ListTypeToICU(AListType), ListStyleToICU(AListStyle), Status);
-  if not ICUSucceeded(Status) or not Assigned(Listfmt) then
+  if not ICUOpened(Status, Listfmt, IntlFunctions.UlistfmtClose) then
     Exit;
 
   try
@@ -5243,7 +5299,7 @@ begin
   Status := ICU_SUCCESS;
   Reldatefmt := IntlFunctions.UreldatefmtOpen(BytePointer(LocaleBytes),
     nil, RelativeTimeStyleToICU(AStyle), 0, Status);
-  if not ICUSucceeded(Status) or not Assigned(Reldatefmt) then
+  if not ICUOpened(Status, Reldatefmt, IntlFunctions.UreldatefmtClose) then
     Exit;
 
   try
@@ -5299,7 +5355,7 @@ begin
   Status := ICU_SUCCESS;
   Reldatefmt := IntlFunctions.UreldatefmtOpen(BytePointer(LocaleBytes),
     nil, RelativeTimeStyleToICU(AStyle), 0, Status);
-  if not ICUSucceeded(Status) or not Assigned(Reldatefmt) then
+  if not ICUOpened(Status, Reldatefmt, IntlFunctions.UreldatefmtClose) then
     Exit;
 
   try

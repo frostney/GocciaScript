@@ -104,6 +104,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Intl/requested-numbering-system.js",
+    {
+      reason:
+        "one contract that every formatter writes each numbering system of Intl.supportedValuesOf, also one that ICU lacks",
+    },
+  ],
+  [
     "tests/built-ins/Intl/default-numbering-system.js",
     {
       reason:
