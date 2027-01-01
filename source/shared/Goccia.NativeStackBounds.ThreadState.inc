@@ -2,6 +2,6 @@
   what each kind is for }
 ThreadStateAddContext(GNativeStackLimit, SizeOf(GNativeStackLimit), 'Goccia.NativeStackBounds.GNativeStackLimit');
 ThreadStateAddContext(GNativeStackIsSmall, SizeOf(GNativeStackIsSmall), 'Goccia.NativeStackBounds.GNativeStackIsSmall');
-ThreadStateAddOwned(GNativeStackLow, SizeOf(GNativeStackLow), 'Goccia.NativeStackBounds.GNativeStackLow');
-ThreadStateAddOwned(GNativeStackSize, SizeOf(GNativeStackSize), 'Goccia.NativeStackBounds.GNativeStackSize');
+ThreadStateAddContext(GNativeStackBottom, SizeOf(GNativeStackBottom), 'Goccia.NativeStackBounds.GNativeStackBottom');
+ThreadStateAddContext(GNativeStackSize, SizeOf(GNativeStackSize), 'Goccia.NativeStackBounds.GNativeStackSize');
 ThreadStateAddContext(GNativeStackLimitFound, SizeOf(GNativeStackLimitFound), 'Goccia.NativeStackBounds.GNativeStackLimitFound');

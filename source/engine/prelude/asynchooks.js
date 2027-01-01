@@ -18,6 +18,9 @@
   const current = () => { const c = n.asyncGet(); return c === undefined ? EMPTY : c; };
   const enter = (c) => { n.asyncSet(c === EMPTY ? undefined : c); };
   const isCallable = (f) => typeof f === 'function';
+  // (timers.js) a captured context, with the owner of the code that runs now: what a function run in it starts under a
+  // test runner is the hook's that runs it, not the hook's that captured it
+  const restored = shared.timers.restored;
   const toStringTag = Symbol.toStringTag, lazyGroup = n.lazy.group, force = n.lazy.force;
   // The rest builds the module on its first import (deferred set-up, ADR 0266): the build reads only the captures
   // above.
@@ -40,7 +43,7 @@
     // call site's receiver in place
     function boundTo(ctx, fn, thisArg) {
       const bound = {
-        bound(...args) { return runIn(ctx, fn, thisArg === undefined ? this : thisArg, args); }
+        bound(...args) { return runIn(restored(ctx), fn, thisArg === undefined ? this : thisArg, args); }
       }.bound;
       defineProperty(bound, 'length', { __proto__: null, value: fn.length, configurable: true });
       return bound;
@@ -69,7 +72,7 @@
           // the receiver of the runner is not forwarded: fn runs with undefined this
           snapshot(fn, ...args) {
             if (!isCallable(fn)) throw new TypeError('The "fn" argument must be of type function');
-            return runIn(ctx, fn, undefined, args);
+            return runIn(restored(ctx), fn, undefined, args);
           }
         }.snapshot;
         defineProperty(runner, 'name', { __proto__: null, value: 'bound', configurable: true });
@@ -126,7 +129,7 @@
       runInAsyncScope(fn, thisArg = undefined, ...args) {
         AsyncResource.#check(this, 'runInAsyncScope');
         if (!isCallable(fn)) throw new TypeError('The "fn" argument must be of type function');
-        return runIn(this.#ctx, fn, thisArg, args);
+        return runIn(restored(this.#ctx), fn, thisArg, args);
       }
       bind(fn, thisArg = undefined) {
         AsyncResource.#check(this, 'bind');

@@ -164,6 +164,10 @@ const USE: DocsGroup[] = [
         text: "Add your own checks to `expect`.",
       },
       {
+        path: "docs/testing-context.md",
+        text: "Give a test its fixtures, or skip it while it runs.",
+      },
+      {
         path: "docs/testing.md",
         section: "snapshot-testing",
         title: "Snapshot tests",
@@ -360,6 +364,10 @@ const WORK: DocsGroup[] = [
       {
         path: "docs/engine/design.md",
         text: "Get a short overview of the values, the heap, the bytecode and the interpreter.",
+      },
+      {
+        path: "docs/engine/limits-in-built-ins.md",
+        text: "See how a built-in that runs for long still stops at a time limit.",
       },
       {
         path: "docs/bytecode-vm.md",

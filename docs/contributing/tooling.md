@@ -357,7 +357,7 @@ locale's code page, from the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is
 set and not empty: ASCII for `C`, `POSIX` or an ASCII codeset, ISO-8859-1 or -15
 for those codesets, and UTF-8 otherwise. The command line and the environment
 are in that code page too, which `ParamStr` and `GetEnvironmentVariable` miss:
-read text with `Goccia.CLI.Arguments`, `LocaleParamStr` and `LocaleEnvironmentVariable`,
+read text with `Goccia.CLI.Arguments`, `LocaleParamStr`, `LocaleParamCount` and `LocaleEnvironmentVariable`,
 and a path from its own bytes as UTF-8 with `Goccia.CLI.Arguments` (`NamesHostPath`,
 `ModuleNameBeforeEquals`, positionals), `ParamHostPath`, `EnvironmentHostPath` or
 `HostTempDirectory`. `TChildProcess` gives a child its program, directory,

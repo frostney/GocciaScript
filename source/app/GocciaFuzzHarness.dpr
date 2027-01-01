@@ -1107,7 +1107,7 @@ begin
   SandboxShellMode := False;
   SeedDirectory := '';
   I := 1;
-  while I <= ParamCount do
+  while I <= LocaleParamCount do
   begin
     Arg := LocaleParamStr(I);
     if (Arg = '--verbose') or (Arg = '-v') then
@@ -1126,7 +1126,7 @@ begin
       SandboxShellMode := True
     else if Arg = '--write-heap-snapshot-seeds' then
     begin
-      if I < ParamCount then
+      if I < LocaleParamCount then
       begin
         Inc(I);
         SeedDirectory := LocaleParamStr(I);

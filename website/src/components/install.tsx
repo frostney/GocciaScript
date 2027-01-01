@@ -1,3 +1,4 @@
+import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
@@ -20,6 +21,7 @@ import {
   TextLink,
 } from "@/components/page-section";
 import type { ReleaseInfo } from "@/lib/github";
+import { NPM_INSTALL } from "@/lib/install-commands";
 import {
   DOWNLOADS,
   downloads,
@@ -106,6 +108,13 @@ export function Install({ release }: { release: ReleaseInfo | null }) {
         <VStack gap={6}>
           <SectionHeading id="webassembly">{WASM.title}</SectionHeading>
           <Prose>{WASM.text}</Prose>
+          <Prose>{WASM.npm}</Prose>
+          <CodeBlock
+            code={NPM_INSTALL}
+            language="bash"
+            hasLanguageLabel={false}
+            width="fit-content"
+          />
         </VStack>
         <SystemCommands samples={WASM.samples(release)} />
       </Section>

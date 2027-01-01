@@ -39,4 +39,14 @@ describe("non-null assertion line restriction", () => {
     expect(length).toBe(3);
     expect(ran).toBe(true);
   });
+
+  test("leading-! after a constructor without arguments starts a new statement", () => {
+    let ran = false
+    const holder = { Item: class { kind = "item" } }
+    const made = new holder.Item
+    !(() => { ran = true; })()
+
+    expect(made.kind).toBe("item");
+    expect(ran).toBe(true);
+  });
 });

@@ -59,6 +59,7 @@ const CHECKS: Check[] = [
   bunScript("test-cli-embedded-resources.ts", [runner]),
   bunScript("test-cli-ffi-callback-slots.ts", [testRunner]),
   bunScript("test-cli-ffi-libraries.ts", [runner]),
+  bunScript("test-cli-ffi-library-unload.ts", [runner]),
   bunScript("test-cli-intl-taint.ts", [bare]),
   bunScript("test-cli-apps-selection.ts", []),
   bunScript("test-cli-assertions.ts", []),
