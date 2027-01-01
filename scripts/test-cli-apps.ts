@@ -7640,7 +7640,7 @@ await section("Runner sandbox mode: under --virtual-timers a nested run shares i
   }
 });
 
-await section("Runner: under --virtual-timers a failed hook's timers move no clock, and captured contexts keep their timers...", async () => {
+await section("Runner: under --virtual-timers a failed hook's timers move no clock, early or late, and captured contexts keep their timers...", async () => {
   const tmp = makeTmp();
   try {
     const run = (name: string, lines: string[]): { exitCode: number | null; output: string; stderr: string } => {
@@ -7708,6 +7708,38 @@ await section("Runner: under --virtual-timers a failed hook's timers move no clo
       'test("next", async () => { await sleep(4000); at("next"); });',
       ...end,
     ], "tick@2000 tick@4000 ready@5000 teardown@5000 next@9000 1 1 10000");
+
+    // Code that a failed hook or cleanup left behind goes on once a later test lets it, and a timer it starts then is
+    // given up as those before (#4121). The code of a hook that passed starts its timer.
+    const late = (fails: boolean): string =>
+      `{ gate.then(() => { at("on"); setTimeout(() => at("late"), 5); });${fails ? ' throw new Error("broken");' : ""} }`;
+    const leftBehind: Record<string, [suite: string[], expected: string]> = {
+      "beforeAll": [[`  beforeAll(() => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 1 1 1100"],
+      "beforeAll, with a teardown": [[`  beforeAll(() => ${late(true)});`, "  afterAll(() => {});", '  test("a", () => {});'],
+        "on@0 later@100 1 1 1100"],
+      "beforeAll's cleanup": [[`  beforeAll(() => () => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 2 1 1100"],
+      "afterAll": [[`  afterAll(() => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 2 1 1100"],
+      "beforeEach": [[`  beforeEach(() => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 1 0 1100"],
+      "beforeEach, with a teardown": [[`  beforeEach(() => ${late(true)});`, "  afterEach(() => {});", '  test("a", () => {});'],
+        "on@0 later@100 1 0 1100"],
+      "afterEach": [[`  afterEach(() => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 1 0 1100"],
+      "onTestFinished": [[`  test("a", () => { onTestFinished(() => ${late(true)}); });`], "on@0 later@100 1 0 1100"],
+      "a beforeAll that passed": [[`  beforeAll(() => ${late(false)});`, '  test("a", () => {});'],
+        "on@0 late@5 later@100 2 0 1100"],
+    };
+    for (const [label, [suite, expected]] of Object.entries(leftBehind)) {
+      expectOutput(`a timer that ${label} left behind for later`, "late.mjs", [
+        'import { afterAll, afterEach, beforeAll, beforeEach, describe, onTestFinished, runTests, test } from "goccia:test";',
+        ...start.slice(1),
+        "let open;",
+        "const gate = new Promise((resolve) => { open = resolve; });",
+        'describe("suite", () => {',
+        ...suite,
+        "});",
+        'test("later", async () => { open(); await sleep(100); at("later"); });',
+        ...end,
+      ], expected);
+    }
 
     // A program without tests: a timer started in a captured context keeps that context and its place in the order,
     // and goccia:timers mocks the clock on top of the one the timers moved.
