@@ -76,6 +76,20 @@ Two rules hold for every signature. A struct is passed by value to the library, 
 function: no function returns a struct, and no callback takes one, because the languages that call C differ most there.
 An enum is an `int32_t` with constants, because C leaves the size of its own enums to the compiler.
 
+## The Pages for Host Programs
+
+Three pages are for the people who use the library: [the tutorial](../libgoccia-tutorial.md),
+[the guide](../libgoccia.md) and [the reference](../libgoccia-reference.md). The reference is generated. A script checks
+the other two:
+
+```bash
+scripts/library/guide-test.py build/library/package-test/libgoccia-test-linux-x64   # after package-test.sh
+scripts/library/guide-test.py --code
+```
+
+- **With a package** it follows both pages as a reader does. It runs their commands from top to bottom with the unpacked package, the first that fails ends the page, and it compares the output with the page. The command that downloads the library is left out. CI does this on every system but 32-bit Windows.
+- **With `--code`**, in CI's documentation checks, it fails for a block of C, Rust, C# or Nim that doesn't stand word for word in one of the programs in [`examples/libgoccia`](../../examples/libgoccia).
+
 ## Numbers
 
 The interface has a number of its own, apart from GocciaScript's version. It is at the top of the definition. Until
