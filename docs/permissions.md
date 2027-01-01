@@ -802,8 +802,8 @@ never reachable from the guest.
   (exit 2). The rule is not only sandbox mode's: it holds for every program
   built on `Goccia.CLI.Application`, for `GocciaScriptLoaderBare` and for the
   `goccia` binary ([Build System](build-system.md#executive-summary)), while
-  the development tools that read `ParamStr` themselves, the test262 runner
-  among them, read their arguments as ADR 0340 describes.
+  the development tools, the test262 runner among them, read their arguments
+  as ADR 0340 describes.
 - A config path is read as written there.
 - The default target is `/<basename>`, for files and directories alike, so
   `--copy src` lands at `/src`. `dir=/x` copies the directory's contents into

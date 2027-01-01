@@ -77,6 +77,13 @@ function EnvironmentVariableBytes(const AName: string): RawByteString;
   argument. }
 function ParamBytes(const AIndex: Integer): RawByteString;
 
+{ How many arguments follow the program's name on the command line: the last
+  AIndex of LocaleParamStr and ParamBytes. On Windows the system splits the
+  line (CommandLineToArgvW). ParamStr and ParamCount come from the RTL's own
+  splitter, which takes an apostrophe for a quote character, a backslash
+  before a quote for an ordinary character and `""` for a quote. }
+function LocaleParamCount: Integer;
+
 { The environment variable AName's value as text ('' when it is not set): on
   Linux and macOS its bytes are in the locale's code page (TextFromLocaleBytes),
   where SysUtils.GetEnvironmentVariable would read them as UTF-8. The
@@ -90,9 +97,11 @@ function LocaleEnvironmentVariable(const AName: string): string;
   that is not UTF-8 names a file that is not there. }
 function EnvironmentHostPath(const AName: string): string;
 
-{ ParamStr(AIndex) as text: on Linux and macOS the argument's bytes are in the
+{ The command-line argument AIndex as text ('' above LocaleParamCount), and for
+  0 the program's own path: on Linux and macOS the argument's bytes are in the
   locale's code page (TextFromLocaleBytes), where ParamStr would read them as
-  UTF-8. }
+  UTF-8. On Windows the argument's UTF-16 as the system gave it, an unpaired
+  surrogate included. }
 function LocaleParamStr(const AIndex: Integer): string;
 
 implementation
@@ -233,9 +242,51 @@ begin
   Result := SysUtils.GetEnvironmentVariable(AName);
 end;
 
+type
+  PWideCharPointer = ^PWideChar;
+
+function CommandLineToArgvW(ACommandLine: PWideChar;
+  AArgumentCount: PInteger): PWideCharPointer; stdcall;
+  external 'shell32' name 'CommandLineToArgvW';
+
+var
+  { The command line as CommandLineToArgvW splits it, the program's name
+    first; empty until the first argument is asked for }
+  GArguments: array of string;
+
+procedure ReadArguments;
+var
+  Arguments, Argument: PWideCharPointer;
+  Count, I: Integer;
+begin
+  if Length(GArguments) > 0 then
+    Exit;
+  Arguments := CommandLineToArgvW(GetCommandLineW, @Count);
+  if not Assigned(Arguments) then
+    RaiseLastOSError;
+  SetLength(GArguments, Count);
+  Argument := Arguments;
+  for I := 0 to High(GArguments) do
+  begin
+    GArguments[I] := string(Argument^);
+    Inc(Argument);
+  end;
+  LocalFree(HLOCAL(Arguments));
+end;
+
+function LocaleParamCount: Integer;
+begin
+  ReadArguments;
+  Result := High(GArguments);
+end;
+
 function LocaleParamStr(const AIndex: Integer): string;
 begin
-  Result := ParamStr(AIndex);
+  if AIndex = 0 then
+    Exit(ParamStr(0));
+  if (AIndex < 0) or (AIndex > LocaleParamCount) then
+    Exit('');
+  Result := GArguments[AIndex];
 end;
 
 function LocaleCodePage: TSystemCodePage;
@@ -259,7 +310,7 @@ end;
 
 function ParamBytes(const AIndex: Integer): RawByteString;
 begin
-  Result := UTF8Encode(ParamStr(AIndex));
+  Result := UTF8Encode(LocaleParamStr(AIndex));
 end;
 
 initialization
@@ -955,6 +1006,11 @@ begin
   {$ENDIF}
 end;
 
+function LocaleParamCount: Integer;
+begin
+  Result := ParamCount;
+end;
+
 function LocaleParamStr(const AIndex: Integer): string;
 begin
   {$IFDEF UNIX}
@@ -1021,6 +1077,11 @@ end;
 function EnvironmentHostPath(const AName: string): string;
 begin
   Result := GetEnvironmentVariable(AName);
+end;
+
+function LocaleParamCount: Integer;
+begin
+  Result := ParamCount;
 end;
 
 function LocaleParamStr(const AIndex: Integer): string;

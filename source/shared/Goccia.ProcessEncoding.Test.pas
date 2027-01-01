@@ -9,6 +9,9 @@ uses
   Classes,
   Process,
   SysUtils,
+  {$IFDEF MSWINDOWS}
+  Windows,
+  {$ENDIF}
 
   Goccia.ChildProcess,
   Goccia.ProcessEncoding,
@@ -24,6 +27,9 @@ type
     procedure TestParamBytesAreTheArgumentsOwn;
     procedure TestASingleByteCodePageWritesALoneSurrogateAsAQuestionMark;
     {$ENDIF}
+    {$IFDEF MSWINDOWS}
+    procedure TestArgumentsAreTheOnesWindowsGives;
+    {$ENDIF}
     procedure TestLocaleBytesAreReadInTheLocalesCodePage;
   end;
 
@@ -37,6 +43,9 @@ const
   // Run as `Goccia.ProcessEncoding.Test PARAM_BYTES_SWITCH <argument>`, the program
   // prints ParamBytes(2), the argument's bytes, and exits.
   PARAM_BYTES_SWITCH = '--report-param-bytes';
+  // Run as `Goccia.ProcessEncoding.Test ARGUMENTS_SWITCH <argument>...`, the program
+  // prints the arguments after the switch, `|` after each, and exits.
+  ARGUMENTS_SWITCH = '--report-arguments';
 
 { 'd', U+00E9 and U+4E2D, made at run time: a constant expression would be
   converted by the compiler, not by the process's string manager }
@@ -93,6 +102,10 @@ begin
     TestParamBytesAreTheArgumentsOwn);
   Test('ASCII, ISO-8859-1 and ISO-8859-15 write a lone surrogate as ?, as they write U+FFFD',
     TestASingleByteCodePageWritesALoneSurrogateAsAQuestionMark);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Test('The arguments are split as CommandLineToArgvW splits them, and keep an unpaired surrogate',
+    TestArgumentsAreTheOnesWindowsGives);
   {$ENDIF}
   Test('TextFromLocaleBytes reads bytes in the locale''s code page',
     TestLocaleBytesAreReadInTheLocalesCodePage);
@@ -249,6 +262,101 @@ begin
 end;
 {$ENDIF}
 
+{ What ARGUMENTS_SWITCH prints: a UTF-16 code unit outside ASCII as <XXXX> }
+procedure ReportArguments;
+var
+  I: Integer;
+  Character: Char;
+begin
+  for I := 2 to LocaleParamCount do
+  begin
+    for Character in LocaleParamStr(I) do
+      if Ord(Character) < $80 then
+        Write(Character)
+      else
+        Write('<', IntToHex(Ord(Character), 4), '>');
+    Write('|');
+  end;
+end;
+
+{$IFDEF MSWINDOWS}
+{ What this program prints under ARGUMENTS_SWITCH when the rest of its command
+  line is ATail as it stands. TChildProcess puts quotes around an argument with
+  a space, and keeps it as 8-bit text. }
+function ArgumentsReport(const ATail: string): string;
+var
+  Attributes: TSecurityAttributes;
+  Startup: TStartupInfoW;
+  Child: TProcessInformation;
+  CommandLine: string;
+  Reading, Writing: THandle;
+  Buffer: array[0..1023] of AnsiChar;
+  Count, Status: DWORD;
+  Chunk: RawByteString;
+begin
+  Result := '';
+  Attributes := Default(TSecurityAttributes);
+  Attributes.nLength := SizeOf(Attributes);
+  Attributes.bInheritHandle := True;
+  if not CreatePipe(Reading, Writing, @Attributes, 0) then
+    RaiseLastOSError;
+  try
+    try
+      SetHandleInformation(Reading, HANDLE_FLAG_INHERIT, 0);
+      Startup := Default(TStartupInfoW);
+      Startup.cb := SizeOf(Startup);
+      Startup.dwFlags := STARTF_USESTDHANDLES;
+      Startup.hStdOutput := Writing;
+      Startup.hStdError := Writing;
+      Child := Default(TProcessInformation);
+      CommandLine := '"' + LocaleParamStr(0) + '" ' + ARGUMENTS_SWITCH + ' ' + ATail;
+      if not CreateProcessW(nil, PWideChar(CommandLine), nil, nil, True, 0, nil,
+         nil, Startup, Child) then
+        RaiseLastOSError;
+    finally
+      CloseHandle(Writing);
+    end;
+    try
+      while ReadFile(Reading, Buffer, SizeOf(Buffer), Count, nil) and (Count > 0) do
+      begin
+        SetString(Chunk, PAnsiChar(@Buffer[0]), Count);
+        Result := Result + string(Chunk);
+      end;
+      WaitForSingleObject(Child.hProcess, INFINITE);
+      if not GetExitCodeProcess(Child.hProcess, Status) then
+        RaiseLastOSError;
+      if Status <> 0 then
+        Result := Result + 'exit ' + IntToStr(Status);
+    finally
+      CloseHandle(Child.hThread);
+      CloseHandle(Child.hProcess);
+    end;
+  finally
+    CloseHandle(Reading);
+  end;
+end;
+
+{ ParamStr gave `its.js --max-memory=64MiB` for the first line and `"` for an
+  empty argument (#2856) }
+procedure TProcessEncodingTests.TestArgumentsAreTheOnesWindowsGives;
+var
+  Line: string;
+begin
+  Expect<string>(ArgumentsReport('it''s.js --max-memory=64MiB')).ToBe(
+    'it''s.js|--max-memory=64MiB|');
+  Expect<string>(ArgumentsReport('"C:\O''Neil\my app\main.js" ''a b''')).ToBe(
+    'C:\O''Neil\my app\main.js|''a|b''|');
+  Expect<string>(ArgumentsReport('"" a.js ""')).ToBe('|a.js||');
+  Expect<string>(ArgumentsReport('"say \"hi\"" "C:\my dir\\" C:\dir\ last')).ToBe(
+    'say "hi"|C:\my dir\|C:\dir\|last|');
+  Expect<string>(ArgumentsReport('')).ToBe('');
+  { made at run time, as in MixedText }
+  Line := 'a';
+  Line := Line + Char($D800) + '.js ' + Char($4E2D) + Char($D83D) + Char($DE00);
+  Expect<string>(ArgumentsReport(Line)).ToBe('a<D800>.js|<4E2D><D83D><DE00>|');
+end;
+{$ENDIF}
+
 { On Linux and macOS the command line and the environment are bytes in the
   locale's code page; elsewhere they reach the process as UTF-8 }
 procedure TProcessEncodingTests.TestLocaleBytesAreReadInTheLocalesCodePage;
@@ -291,6 +399,11 @@ begin
   if (ParamCount >= 3) and (ParamStr(1) = PARAM_BYTES_SWITCH) then
   begin
     WriteLn(HexBytes(ParamBytes(2)), '|', HexBytes(ParamBytes(3)));
+    Halt(0);
+  end;
+  if LocaleParamStr(1) = ARGUMENTS_SWITCH then
+  begin
+    ReportArguments;
     Halt(0);
   end;
   TestRunnerProgram.AddSuite(TProcessEncodingTests.Create('ProcessEncoding'));
