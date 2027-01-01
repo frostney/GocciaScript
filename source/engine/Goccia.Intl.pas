@@ -628,7 +628,7 @@ begin
     29: Res := MkBool(HasAvailableLocales);
     30, 31: FormatDateOp(Refused, Args, Argc, IArg(Args, Argc, 1) = 31, Res);
     32: Res := MkBool((Argc >= 2) and IsObject(Args[2]) and (ObjOf(Args[2])^.OKind = okDate));
-    33: Res := UStr(Refused, ListedLocale(SArg(Args, Argc, 2)));
+    33: Res := UStr(Refused, ListedLocale(StrToUnicode(StrOf(Args[2]))));
     23:
       if TryGetLocaleTimeZones(SArg(Args, Argc, 2), A) then Res := StrArray(Refused, A);
     24:
