@@ -8,6 +8,7 @@
 //   redirect "error", a body over the ceiling and a request past its signal's
 //   timeout answer as the built-in client answers them, and a request still
 //   waiting at the run's --timeout ends the run;
+// - a short answer arrives under the largest --max-fetch-bytes;
 // - a host the net capability refuses is refused before the device sees a
 //   request; the device refuses a redirect hop the capability refuses before
 //   it requests it, even in the middle of a chain, and an address a name

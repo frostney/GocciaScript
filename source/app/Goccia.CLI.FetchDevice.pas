@@ -31,15 +31,15 @@ function CreateFetchDeviceTransport(
 implementation
 
 uses
-  Math,
+  Classes,
   SysUtils,
 
   HTTPClient.Types,
 
+  Goccia.FileUtils,
   Goccia.HTTP;
 
 const
-  FETCH_DEVICE_READ_CHUNK = 64 * 1024;
   { the built-in client's wording, so the device's errors read as the
     network's do }
   DEVICE_UNAVAILABLE =
@@ -60,7 +60,8 @@ procedure TGocciaFetchDeviceTransport.Fetch(
 var
   Handle: THandle;
   Request, Answer: TBytes;
-  Written, Count, Total, Capacity, Got: Integer;
+  Written, Count: Integer;
+  AnswerRead, TooLong: Boolean;
   Decoded: TGocciaFetchDeviceAnswer;
   Scope, Reason, Host: string;
 begin
@@ -99,28 +100,22 @@ begin
       end;
       Inc(Written, Count);
     end;
-    Capacity := FetchDeviceAnswerCapacity(ARequest.MaxResponseBytes);
-    Total := 0;
-    SetLength(Answer, FETCH_DEVICE_READ_CHUNK);
-    repeat
-      if Total = Length(Answer) then
-        SetLength(Answer, Integer(Min(Int64(Total) * 2, Capacity)));
-      Got := FileRead(Handle, Answer[Total],
-        Min(FETCH_DEVICE_READ_CHUNK, Length(Answer) - Total));
-      if Got < 0 then
+    try
+      AnswerRead := ReadHandleBytesChunked(Handle, FPath,
+        FetchDeviceAnswerLimit(ARequest.MaxResponseBytes), Answer, TooLong);
+    except
+      on EReadError do
       begin
         AResponder.Fail(DEVICE_READ_FAILED);
         Exit;
       end;
-      Inc(Total, Got);
-      if Total = Capacity then
-      begin
-        AResponder.Fail(Format(FETCH_DEVICE_MALFORMED_ANSWER,
-          [ANSWER_TOO_LONG]));
-        Exit;
-      end;
-    until Got = 0;
-    SetLength(Answer, Total);
+    end;
+    if not AnswerRead then
+    begin
+      AResponder.Fail(Format(FETCH_DEVICE_MALFORMED_ANSWER,
+        [ANSWER_TOO_LONG]));
+      Exit;
+    end;
   finally
     FileClose(Handle);
   end;
