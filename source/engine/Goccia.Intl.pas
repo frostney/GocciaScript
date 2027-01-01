@@ -29,6 +29,7 @@ unit Goccia.Intl;
     28 selectPluralDecimal(locale, opts, decimalString, ordinal) -> category as opts round it, or undefined
     29 hasAvailableLocales()                -> Boolean, false without ICU
     32 isDate(value)                        -> Boolean (has [[DateValue]])
+    33 listedLocale(tag)                    -> String (the tag ICU lists an available locale by)
     50 boundaries(locale, granularity, text) -> [end, wordLike, end, wordLike, ...] in UTF-16 units, or undefined
     41 relativeTimePattern(locale, unit)    -> [future, past] CLDR patterns with {0}, or undefined
     40 compare(locale, a, b, sensitivity, ignorePunctuation, numeric, caseFirst) -> -1, 0 or 1

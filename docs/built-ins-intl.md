@@ -33,8 +33,8 @@ cannot.
 The available locales are ICU's, regional ones included (`ar-EG`, `de-AT`), so a regional tag resolves to itself and
 takes its own defaults: `new Intl.NumberFormat("ar-EG").format(123)` gives `١٢٣`, while `ar` gives `123`.
 ICU lists some locales only with their script, as `zh-Hant-HK`. Each is available without it too, and takes the data of
-its likely script: dates, numbers and names are in traditional Chinese for `zh-HK`, and in Latin letters for `sr-ME`,
-which ICU has in two scripts.
+its likely script, or of the only one ICU has: dates, numbers and names are in traditional Chinese for `zh-HK`, and in
+Latin letters for `sr-ME`, which ICU has in two scripts.
 The default digits are CLDR 49's for every locale and with every ICU version, so `ar` gives `latn` with
 ICU 74 too, whose own data has `arab`.
 

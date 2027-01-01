@@ -13,7 +13,7 @@ const LOCALES = [
   ["pa-PK", "pa-Arab-PK"],
   ["uz-AF", "uz-Arab-AF"],
   ["sd-IN", "sd-Deva-IN"],
-  // from ICU 78 on, which has no data by the short tag
+  // from ICU 78 on, which has only this script for Iraq and no data by the short tag
   ["ku-IQ", "ku-Latn-IQ"],
 ];
 
