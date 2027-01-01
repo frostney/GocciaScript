@@ -21291,6 +21291,16 @@ await section("Runner: an invalid config max-fs-* is ignored in host mode and re
     if (sandbox.exitCode !== 1 || sandbox.stdout !== "" ||
         !sandbox.stderr.includes(`Error: Invalid value for "max-fs-bytes" in ${join(tmp, "goccia.json")}: lots`))
       throw new Error(`Sandbox mode should reject an invalid config max-fs-bytes, got (exit ${sandbox.exitCode}):\n${sandbox.stdout}${sandbox.stderr}`);
+    // Neither is one without a value of its own passed over, which would leave the default limit in force.
+    for (const key of ["max-fs-bytes", "max-fs-nodes"]) {
+      for (const value of [null, {}, { "": 1 }, { a: 1 }, []]) {
+        const config = JSON.stringify({ [key]: value });
+        writeFileSync(join(tmp, "goccia.json"), config);
+        const refused = runSandboxCli(["main.js", "--sandbox"], { cwd: tmp });
+        if (refused.exitCode !== 1 || refused.stdout !== "" || !refused.stderr.includes(`"${key}" must be a single value`))
+          throw new Error(`Sandbox mode should reject ${config}, got (exit ${refused.exitCode}):\n${refused.stdout}${refused.stderr}`);
+      }
+    }
   } finally {
     clean(tmp);
   }
@@ -29616,7 +29626,12 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       writeFileSync(join(project, "b.js"), "console.log(2);\n");
       writeFileSync(join(many, "heap.test.js"), 'test("kept", () => { expect({ a: 1 }).toEqual({ a: 1 }); });\n');
       writeFileSync(join(many, "nested.js"), 'import { runScript } from "goccia"; console.log(typeof runScript);\n');
+      const mapped = join(project, "mapped");
+      mkdirSync(mapped);
+      writeFileSync(join(mapped, "goccia.json"), '{"import-map": "../in-pipe.json"}\n');
       const refusals: [string, string, string, string[]][] = [
+        ["a root config's import map", "--import-map", many,
+          [resolve(RUNNER), "--config=project/mapped/goccia.json", "project/b.js", "nested.js"]],
         // the root config's manifest beside the command line's: each file's engine reads both
         ["a root config's manifest beside --modules", "--modules", project,
           [resolve(RUNNER), "--modules=../regular.json", "a.js", "b.js"]],
