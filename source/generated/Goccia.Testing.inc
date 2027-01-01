@@ -4980,7 +4980,7 @@ const
     '    let running = null;'#10 +
     '    async function runTests() {'#10 +
     '      while (running !== null) { try { await running; } catch { /* that run''s caller is told */ } }'#10 +
-    '      const run = runOnce();'#10 +
+    '      const run = shared && shared.timers ? shared.timers.unowned(runOnce) : runOnce();'#10 +
     '      running = run;'#10 +
     '      try { return await run; } finally { if (running === run) running = null; }'#10 +
     '    }'#10 +
@@ -5077,7 +5077,8 @@ const
     '        // that threw ends the beforeAll hooks, and what the earlier ones returned is not called (Vitest 4.1.10 loses it'#10 +
     '        // with the list)'#10 +
     '        const owners = [];'#10 +
-    '        // a unit that failed by what it left behind: the timers of all its hooks, the owners since from, are given up'#10 +
+    '        // a unit that failed by what it left behind, which may be any hook''s: the timers of all its hooks, the owners'#10 +
+    '        // since from, are given up'#10 +
     '        const giveUp = (u, from) => { if (u.error === NONE) for (let i = from; i < owners.length; i++) owners[i].failed = true; };'#10 +
     '        let returned = [], teardown = [];'#10 +
     '        // Vitest''s arguments: a suite''s hooks get what its fixtures made, none here, and the suite; a cleanup gets none'#10 +

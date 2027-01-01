@@ -7726,6 +7726,9 @@ await section("Runner: under --virtual-timers a failed hook's timers move no clo
       "onTestFinished": [[`  test("a", () => { onTestFinished(() => ${late(true)}); });`], "on@0 later@100 1 0 1100"],
       "a beforeAll that passed": [[`  beforeAll(() => ${late(false)});`, '  test("a", () => {});'],
         "on@0 late@5 later@100 2 0 1100"],
+      // what the hooks left behind failed them, and it may be any one's
+      "a beforeAll that passed beside one that left a rejection": [[`  beforeAll(() => ${late(false)});`,
+        '  beforeAll(() => { Promise.reject(new Error("left")); });', '  test("a", () => {});'], "on@0 later@100 1 1 1100"],
     };
     for (const [label, [suite, expected]] of Object.entries(leftBehind)) {
       expectOutput(`a timer that ${label} left behind for later`, "late.mjs", [
@@ -7740,6 +7743,46 @@ await section("Runner: under --virtual-timers a failed hook's timers move no clo
         ...end,
       ], expected);
     }
+    // The fake clock of a later test is no way around that.
+    expectOutput("a timer that a failed hook left behind for a later test's fake clock", "late-fake.mjs", [
+      ...start,
+      'import { useFakeTimers, useRealTimers, getTimerCount, runAllTimers } from "goccia:timers";',
+      "let open;",
+      "const gate = new Promise((resolve) => { open = resolve; });",
+      `describe("fails", () => { beforeAll(() => ${late(true)}); test("a", () => {}); });`,
+      'test("later", async () => {',
+      "  useFakeTimers(0);",
+      '  setTimeout(() => at("own"), 1);',
+      "  open();",
+      "  await null; await null;",
+      "  at(getTimerCount());",
+      "  runAllTimers();",
+      "  useRealTimers();",
+      "});",
+      ...end,
+    ], "on@0 1@0 own@1 1 1 1000");
+    // A run that such code starts is a run of its own: its describe bodies' timers fire.
+    expectOutput("a run that a failed hook left behind for later", "late-run.mjs", [
+      ...start,
+      "let open, done;",
+      "const gate = new Promise((resolve) => { open = resolve; });",
+      "const ended = new Promise((resolve) => { done = resolve; });",
+      'describe("fails", () => {',
+      "  beforeAll(() => {",
+      "    gate.then(() => {",
+      '      describe("again", () => { setTimeout(() => at("body"), 5); test("b", () => at("b")); });',
+      "      at(runTests({ showTestResults: false }).passed);",
+      "      done();",
+      "    });",
+      '    throw new Error("broken");',
+      "  });",
+      '  test("a", () => {});',
+      "});",
+      "const { passed, suiteErrors } = runTests({ showTestResults: false });",
+      "open();",
+      "await ended;",
+      'console.log(log.join(" "), passed, suiteErrors);',
+    ], "body@5 b@5 1@5 0 1");
 
     // A program without tests: a timer started in a captured context keeps that context and its place in the order,
     // and goccia:timers mocks the clock on top of the one the timers moved.

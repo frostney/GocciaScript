@@ -181,8 +181,8 @@ const
     '    if (typeof handler !== ''function'') throw new TypeError(''The "callback" argument must be of type function'');'#10 +
     '    if (paced) pace();'#10 +
     '    const id = nextId++, ctx = n.asyncGet(), owner = ownerOf(ctx);'#10 +
-    '    // (code that a failed hook left behind: its timers are given up, whenever it starts them)'#10 +
-    '    if (owner !== undefined && owner.gone && (host || !fake)) return id;'#10 +
+    '    // (code that a failed hook left behind: its timers are given up, whenever it starts them, and on whichever clock)'#10 +
+    '    if (owner !== undefined && owner.gone) return id;'#10 +
     '    let delay = host ? timeout : clamped(timeout, taskNesting);'#10 +
     '    const at = host && fake ? realNow : now;'#10 +
     '    if (delay === 0 && ticking > 0 && !(host && fake)) delay = 1;'#10 +
@@ -670,6 +670,8 @@ const
     '    const entered = enter(owner);'#10 +
     '    try { return ReflectApply(fn, undefined, args); } finally { leave(entered); }'#10 +
     '  }'#10 +
+    '  // a test run, which is its own whoever starts it, a hook of an earlier run say: what its describe bodies start is theirs'#10 +
+    '  function unowned(fn) { return ownerOf(n.asyncGet()) === undefined ? fn() : callOwned(undefined, fn, []); }'#10 +
     '  // node:async_hooks, where a script runs a function in a context it captured (AsyncResource, AsyncLocalStorage.bind and'#10 +
     '  // snapshot): that context with the owner of the code that runs now. What the function starts is that code''s, a hook''s'#10 +
     '  // say, whoever captured the context: neither another hook''s, which may have failed, nor nobody''s'#10 +
@@ -711,7 +713,7 @@ const
     '  }'#10 +
     '  // the host, after a limit or a stop request ended an entry, whose timers it dropped'#10 +
     '  function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }'#10 +
-    '  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, passed, drainTest, begin, takeError, strays, refill, add, clear, discard, abandonTest, abandonOwn, enter, leave, callOwned, restored, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
+    '  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, passed, drainTest, begin, takeError, strays, refill, add, clear, discard, abandonTest, abandonOwn, enter, leave, callOwned, unowned, restored, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
     '    queue, oneShots, intervals, hostTasks, rearmed, settle };'#10 +
     '  if (exposed) shared.runtimeGlobals.push(''setTimeout'', ''setInterval'', ''clearTimeout'', ''clearInterval'');'#10 +
     '})'#10;

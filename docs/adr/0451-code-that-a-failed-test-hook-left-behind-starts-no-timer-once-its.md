@@ -17,14 +17,19 @@ Vitest 4.1.10 drops nothing. It runs the callback, lets the test pass and report
 ## Decision
 
 - **A failed hook's mark says that the hook is over** once nothing follows it: at once without a teardown, after the
-  teardown and its drain otherwise. A timer started under such a mark gets its id and is not queued.
+  teardown and its drain otherwise. A timer started under such a mark gets its id and is not queued, also when the
+  test that runs then has installed fake timers.
 - **It holds for every kind of hook**: `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished` callbacks
   and returned cleanups.
-- **Only for failed hooks.** Code that a passed hook left behind starts its timers as before.
+- **Only for failed hooks.** Code that a passed hook left behind starts its timers as before. When what the hooks of a
+  suite left behind fails them, an unhandled rejection say, it may be any one's, so all of them count as failed, as they
+  do for the timers queued by then.
+- **A test run has no mark of its own.** When such code calls `runTests()`, the describe bodies of that run start their
+  timers.
 
-Not chosen: cancelling the code itself. A promise reaction that starts no timer harms no other test, and dropping jobs by
-their hook would leave promises of passed hooks unsettled.
+Not chosen: cancelling the code itself. Dropping jobs by their hook would leave promises of passed hooks unsettled.
 
 ## Consequences
 
-An `await` in such code that only its own new timer would settle never goes on.
+- An `await` in such code that only its own new timer would settle never goes on.
+- Only timers are held back. Such code can still throw or reject in a later test, which fails then.
