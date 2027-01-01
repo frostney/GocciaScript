@@ -600,7 +600,7 @@ begin
   Strict := False; IsModule := False; EndOfOptions := False; HasFile := False; TestFile := '';
   PathRefusal := '';
   I := 2;
-  while I <= ParamCount do
+  while I <= LocaleParamCount do
   begin
     Arg := LocaleParamStr(I);
     if (not EndOfOptions) and (Arg = '--') then
@@ -627,7 +627,7 @@ begin
       begin
         if HasEq then
           UsageError('Option ' + TEST262_OPTIONS[OptId].Name + ' takes a separate argument: ' + Arg, TEST262_USAGE_LINE);
-        if I >= ParamCount then
+        if I >= LocaleParamCount then
           UsageError('Missing value for ' + TEST262_OPTIONS[OptId].Name, TEST262_USAGE_LINE);
         Inc(I);
         case OptId of
@@ -700,7 +700,7 @@ var
   Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, MaxStack: Int64; Limits: TRunLimits; SizeErr, FileName, Arg, OptName, OptVal, WorkingDirectoryProblem, PathRefusal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-  if ParamStr(1) = '--test262' then begin RunTest262Host; Halt(0); end;
+  if LocaleParamStr(1) = '--test262' then begin RunTest262Host; Halt(0); end;
   FileName := '';
   PathRefusal := '';
   HasFile := False;
@@ -710,7 +710,7 @@ begin
   { the whole language (an unrestricted profile); --compat-annex-b adds B.1.1 HTML-like comments, which only that
     switch turns on (ADR 0222) }
   EntryProfile := Default(TLangProfile);
-  for I := 1 to ParamCount do
+  for I := 1 to LocaleParamCount do
   begin
     Arg := LocaleParamStr(I);
     if (not EndOfOptions) and (Arg = '--') then

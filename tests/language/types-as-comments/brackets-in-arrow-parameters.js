@@ -1,5 +1,5 @@
 /*---
-description: Comparisons, regular expressions and divisions inside brackets and templates in arrow parameter defaults and patterns keep their JavaScript reading
+description: Comparisons, regular expressions and divisions in arrow parameter defaults and patterns keep their JavaScript reading
 features: [types-as-comments, arrow-function, default-parameters, destructuring]
 ---*/
 
@@ -15,6 +15,15 @@ describe("brackets in arrow parameters in .js files", () => {
     expect(((p = `${a < b > /x/.lastIndex}`) => p)()).toBe("true");
     expect((({ k = a < b > /x/.lastIndex } = {}) => k)()).toBe(true);
     expect(((p = [a < b, x > /x/.lastIndex]) => p)()).toEqual([true, true]);
+  });
+
+  test("a comparison with a regular expression outside brackets that holds a bracket, a quote or a comma", () => {
+    expect(((p = a < b > /[)]/g) => p)()).toBe(false);
+    expect(((p = a < b > /"/g, q = 2) => [p, q])()).toEqual([false, 2]);
+    expect(((p = a < b > /a, y/.lastIndex) => p)()).toBe(true);
+    expect((async (p = a < b > /[(]/g) => p) instanceof Function).toBe(true);
+    class C { p = (q = a < b > /[)]/g) => q; }
+    expect(new C().p()).toBe(false);
   });
 
   test("a comparison with a value in parentheses", () => {

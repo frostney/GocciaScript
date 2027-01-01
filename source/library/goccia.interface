@@ -132,7 +132,7 @@ error : const-error-object?
 value : out value
 
 function goccia_error_name returns text
-| The error's name, such as "TypeError" or "SyntaxError", or "" when it is no error of the script's. This and the three
+| The error's name, such as "TypeError" or "SyntaxError", or "" when it is no error of the script's. This and the four
 | texts below are never NULL, belong to the error and go with it. `length` may be NULL.
 error  : const-error-object?
 length : out size?
@@ -149,6 +149,13 @@ length : out size?
 
 function goccia_error_file returns text
 | The name of the source it was made in, or "".
+error  : const-error-object?
+length : out size?
+
+function goccia_error_feature returns text
+| When a language feature that is off is why the script failed, and turning it on gets the script past this error, the
+| switch that does, by the name that goccia_config_set_language takes, such as "compat-var". Otherwise "", also for what
+| "compat-annex-b" turns on.
 error  : const-error-object?
 length : out size?
 
@@ -295,6 +302,10 @@ engine : out engine
 function goccia_engine_free
 | Ends the engine with all of its values, and runs the clean-ups that are left. It is GOCCIA_REFUSED while the engine is
 | inside a call, also in a callback of another engine.
+|
+| It runs nothing of the script's, and the callback of goccia_on_unhandled_rejection is not told of promises that you
+| held or let go of since the last call. To hear of those, let go of them and call goccia_run_pending with a timeout of
+| 0 first.
 engine : engine
 
 function goccia_uses_jit
@@ -352,7 +363,7 @@ result   : out value?
 enum pending
 | Whether an engine has something left to do.
 NONE = 0    | nothing
-WORK = 1    | goccia_run_pending will do it or wait for it. This includes a promise of goccia_promise_new to be settled
+WORK = 1    | goccia_run_pending will do it or wait for it. This includes a promise of goccia_promise_new to be settled, and a rejection to tell you of
 WAITING = 2 | a module waits at a top-level await, for something that only a call of yours can bring about
 
 function goccia_pending_state
@@ -806,7 +817,7 @@ REJECTED = 2
 
 function goccia_promise_result
 | `result` is what it was fulfilled or rejected with, or no value while it is pending. Asking about a rejected one
-| counts as handling it.
+| counts as handling it: the callback of goccia_on_unhandled_rejection is not told of it.
 engine  : engine
 promise : value
 state   : out promise_state
@@ -851,6 +862,12 @@ clean_up : callback clean_up?
 callback rejection
 | A promise was rejected with `reason`, and nothing had handled it when the ready promise callbacks had run. When you
 | return anything but GOCCIA_OK, the call that ran the script returns that status with your error.
+|
+| You are not told of a promise that you hold, such as the result of goccia_run or goccia_call, because you can still ask
+| about it with goccia_promise_result. When you let go of it without having asked, you are told in the engine's next call
+| that runs promise callbacks, such as goccia_run_pending. A program that keeps every result and never asks is told of
+| nothing until it lets go of them. Before you free the engine, call goccia_run_pending with a timeout of 0:
+| goccia_engine_free does not tell you.
 engine : engine
 data   : pointer
 reason : value-pointer

@@ -569,6 +569,11 @@ var GCEphemeronHook: function: Boolean = nil;
 function GCEphKeyCount: Integer;
 function GCEphKeyAt(I: Integer): Pointer;
 procedure GCEphKeysClear;
+{ the list is not whole: the system had no memory for it since the last GCEphKeysClear }
+function GCEphKeysMissing: Boolean;
+{ this minor collection found no memory to move every live young cell to old space. Those stay where they are, and what
+  names young cells for the next minor collection goes on naming them. The collection raises EOutOfMemory at its end }
+function GCYoungKept: Boolean;
 { P lies in the nursery (outside Goccia.Core: each threadvar read in a statement of its own) }
 function GCIsYoung(P: Pointer): Boolean;
 { GCVisit for other units (not inlined: its threadvar reads stay in this unit) }
@@ -590,18 +595,26 @@ threadvar
     room long after the native stack guard (NativeStackLow) has stopped it. Windows commits no page by itself, and
     WebAssembly's linear memory has no lazy virtual mappings: there only the first values can be used,
     and PushRoot has more made usable, up to TEMP_ROOTS_MAX: on WebAssembly in a larger block, their number in
-    TempCap, and on Windows in place, how many it may fill in the word before the first (TempCapOf), which it reads
-    without a third thread variable. }
+    TempCap, and on Windows in place, how many it may fill in the word before the first (TRootsHead). }
   TempRoots: PValue;
+  {$IFNDEF GOCCIA_COMMIT_STEPS}
   TempTop: Integer;
+  {$ENDIF}
   {$IFDEF CPUWASM}
   TempCap: Integer;
   {$ENDIF}
+{$IFDEF GOCCIA_COMMIT_STEPS}
+type
+  { the word before the first temp root: how many PushRoot may fill, and how many there are. A native that uses the
+    roots looks up one thread variable for them instead of two, which is a function call each on Windows }
+  TRootsHead = record Cap, Top: Integer; end;
+  PRootsHead = ^TRootsHead;
+function TempTop: Integer; inline;
+{$ENDIF}
 {$IF DEFINED(CPUWASM) OR DEFINED(GOCCIA_COMMIT_STEPS)}
 procedure GrowTempRoots;
 {$ENDIF}
 {$IFDEF GOCCIA_COMMIT_STEPS}
-function TempCapOf(Roots: PValue): PInteger; inline;
 { makes N more temp roots usable, or as many as TEMP_ROOTS_MAX leaves }
 procedure ReserveTempRoots(N: Integer);
 {$ENDIF}
@@ -1584,6 +1597,10 @@ threadvar
   RememberedList: array of PCell;
   RememberedTop: Integer;
   InMinor: Boolean;
+  { when the system refuses a collection memory (ADR 0439): a cell reached was not listed in GrayStack or EphKeys, so
+    marking looks at every cell that lives; cells stayed in the nursery; and the next minor collection looks at every
+    old cell, since not each that points into the nursery is on RememberedList }
+  GrayLost, EphKeysLost, YoungKept, ScanOldNext: Boolean;
   { HeapNativeCharge's: every structure's bytes, the permanent ones among them; ChargeCheckAt the heap and charged
     bytes past which a charge asks for a collection (ChargePending), set by each major collection and raised
     after a refusal's (HeapSpareCharges) }
@@ -1636,8 +1653,11 @@ begin
   {$ENDIF}
   if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
   {$IFDEF GOCCIA_COMMIT_STEPS}
+  { (its Top is 0: the memory is zeroed) }
   Inc(TempRoots);
-  TempCapOf(TempRoots)^ := TEMP_ROOTS_INIT - 2;
+  PRootsHead(TempRoots - 1)^.Cap := TEMP_ROOTS_INIT - 2;
+  {$ELSE}
+  TempTop := 0;
   {$ENDIF}
 end;
 {$ENDIF}
@@ -1648,14 +1668,13 @@ begin
   raise Exception.Create('an engine image cannot be cloned on WebAssembly');
   {$ELSE}
   TempRootsInit;
-  TempTop := 0;
   StackGuardInit;
   {$ENDIF}
 end;
 
 function HeapAttachedVars: TArray<Pointer>;
 begin
-  Result := [@TempRoots, @TempTop, @NativeStackLimit, @NativeStackMargin, @TimeOriginMs, @TimeOriginMonoNs];
+  Result := [@TempRoots, {$IFNDEF GOCCIA_COMMIT_STEPS}@TempTop, {$ENDIF}@NativeStackLimit, @NativeStackMargin, @TimeOriginMs, @TimeOriginMonoNs];
 end;
 
 procedure HeapInit(NurseryBytes: SizeInt);
@@ -1682,40 +1701,77 @@ begin
   TempCap := TEMP_ROOTS_INIT;
   TempRoots := GetMem(PtrUInt(TempCap) * SizeOf(TValue));
   if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
+  TempTop := 0;
   {$ELSE}
   SetLength(GrayStack, 65536);
   SetLength(RememberedList, 65536);
   TempRootsInit;
   {$ENDIF}
-  TempTop := 0;
   { a limit set before the heap (goccia's --max-memory, an agent's, a test262 case's) bounds the set-up's nursery too }
   NurseryFitDown;
 end;
 
 
-function NewPage(Cls: Integer): PPage;
+{ a page for cells of the class; nil when the system has no memory for one }
+function NewPage(Cls: Integer): PPage; noinline;
+var P: PPage;
 begin
-  New(Result);
-  Result^.Base := GetMem(PAGE_SIZE);
-  Result^.CellSize := ClassSizes[Cls];
-  Result^.Bump := Result^.Base;
-  Result^.Held := nil;
-  Result^.Limit := Result^.Base + (PAGE_SIZE div ClassSizes[Cls]) * ClassSizes[Cls];
-  if PageCount >= Length(Pages) then SetLength(Pages, PageCount * 2 + 16);
-  Pages[PageCount] := Result;
+  Result := nil;
+  { a collection that was refused once does not ask again for each cell }
+  if YoungKept then Exit;
+  P := nil;
+  try
+    if PageCount >= Length(Pages) then SetLength(Pages, PageCount * 2 + 16);
+    New(P);
+    P^.Base := GetMem(PAGE_SIZE);
+  except
+    on EOutOfMemory do
+    begin
+      if P <> nil then Dispose(P);
+      Exit;
+    end;
+  end;
+  P^.CellSize := ClassSizes[Cls];
+  P^.Bump := P^.Base;
+  P^.Held := nil;
+  P^.Limit := P^.Base + (PAGE_SIZE div ClassSizes[Cls]) * ClassSizes[Cls];
+  Pages[PageCount] := P;
   Inc(PageCount);
+  Result := P;
 end;
 
-function AllocOld(Size: SizeInt; Kind: Byte): PCell;
-var Cls: Integer; F: PFreeCell; P: PPage; L: PLarge;
+{ a cell in no page, of Size bytes; nil when the system has no memory for it }
+function NewLargeCell(Size: SizeInt): PCell; noinline;
+var L: PLarge;
+begin
+  Result := nil;
+  if YoungKept then Exit;
+  L := nil;
+  try
+    New(L);
+    L^.Cell := GetMem(Size);
+  except
+    on EOutOfMemory do
+    begin
+      if L <> nil then Dispose(L);
+      Exit;
+    end;
+  end;
+  L^.Next := LargeList; L^.Held := 0; LargeList := L;
+  Result := L^.Cell;
+  Result^.Size := Size;
+end;
+
+{ AllocOld, or nil when the system has no memory for the cell }
+function TryAllocOld(Size: SizeInt; Kind: Byte): PCell;
+var Cls: Integer; F: PFreeCell; P: PPage;
 begin
   Size := (Size + 7) and not 7;
   if Size < 16 then Size := 16;
   if Size > LARGE_LIMIT then
   begin
-    Result := GetMem(Size);
-    New(L); L^.Cell := Result; L^.Next := LargeList; L^.Held := 0; LargeList := L;
-    Result^.Size := Size;
+    Result := NewLargeCell(Size);
+    if Result = nil then Exit;
   end
   else
   begin
@@ -1732,6 +1788,7 @@ begin
       if (P = nil) or (P^.Bump >= P^.Limit) then
       begin
         P := NewPage(Cls);
+        if P = nil then Exit(nil);
         CurPage[Cls] := P;
       end;
       Result := PCell(P^.Bump);
@@ -1743,6 +1800,17 @@ begin
   Result^.Flags := cfOld;
   Result^.Extra := 0;
   Inc(GCOldBytes, Result^.Size);
+end;
+
+procedure RaiseNoMemory; noinline;
+begin
+  raise EOutOfMemory.Create('Out of memory');
+end;
+
+function AllocOld(Size: SizeInt; Kind: Byte): PCell;
+begin
+  Result := TryAllocOld(Size, Kind);
+  if Result = nil then RaiseNoMemory;
 end;
 
 function OverCeiling(Size: SizeInt): Boolean; forward;
@@ -1851,10 +1919,23 @@ begin
   GCVisit(V);
 end;
 
+{ room for one more; without memory for it the next minor collection looks at every old cell instead }
+function GrowRemembered: Boolean; noinline;
+begin
+  Result := False;
+  if ScanOldNext then Exit;
+  try
+    SetLength(RememberedList, RememberedTop * 2);
+    Result := True;
+  except
+    on EOutOfMemory do ScanOldNext := True;
+  end;
+end;
+
 procedure Remember(Container: PCell);
 begin
   Container^.Flags := Container^.Flags or cfRemembered;
-  if RememberedTop >= Length(RememberedList) then SetLength(RememberedList, RememberedTop * 2);
+  if (RememberedTop >= Length(RememberedList)) and not GrowRemembered then Exit;
   RememberedList[RememberedTop] := Container;
   Inc(RememberedTop);
 end;
@@ -1870,7 +1951,16 @@ procedure NoteEphKey(P: Pointer); noinline;
 var N: Integer;
 begin
   N := EphKeyTop;
-  if N >= Length(EphKeys) then SetLength(EphKeys, N * 2 + 256);
+  if N >= Length(EphKeys) then
+    try
+      SetLength(EphKeys, N * 2 + 256);
+    except
+      on EOutOfMemory do
+      begin
+        EphKeysLost := True;
+        Exit;
+      end;
+    end;
   EphKeys[N] := P;
   EphKeyTop := N + 1;
 end;
@@ -1888,13 +1978,57 @@ end;
 procedure GCEphKeysClear;
 begin
   EphKeyTop := 0;
+  EphKeysLost := False;
+end;
+
+function GCEphKeysMissing: Boolean;
+begin
+  Result := EphKeysLost;
+end;
+
+function GCYoungKept: Boolean;
+begin
+  Result := YoungKept;
+end;
+
+{ room for one more; without memory for it DrainGray finds the cell by looking at every one that lives }
+function GrowGray: Boolean; noinline;
+begin
+  Result := False;
+  if GrayLost then Exit;
+  try
+    SetLength(GrayStack, GrayTop * 2);
+    Result := True;
+  except
+    on EOutOfMemory do GrayLost := True;
+  end;
 end;
 
 procedure PushGray(P: Pointer); inline;
 begin
-  if GrayTop >= Length(GrayStack) then SetLength(GrayStack, GrayTop * 2);
-  GrayStack[GrayTop] := P;
-  Inc(GrayTop);
+  if (GrayTop < Length(GrayStack)) or GrowGray then
+  begin
+    GrayStack[GrayTop] := P;
+    Inc(GrayTop);
+  end;
+end;
+
+{ minor: a live young cell with a mark: True when it stays in the nursery. A weak collection's key is noted as reached }
+function MarkedStays(C: PCell): Boolean; noinline;
+begin
+  Result := (C^.Flags and cfMark) <> 0;
+  if Result then Exit;
+  C^.Flags := C^.Flags and not cfEphKey;
+  NoteEphKey(C);
+end;
+
+{ minor: the system has no memory to move the live young cell C, so it stays where it is, marked until the collection
+  ends }
+procedure KeepYoung(C: PCell); noinline;
+begin
+  YoungKept := True;
+  C^.Flags := C^.Flags or cfMark;
+  PushGray(C);
 end;
 
 { minor: copy a young cell to old space, leave a forwarding pointer }
@@ -1905,18 +2039,27 @@ begin
     inlined PushGray below and jumped past it }
   if C^.Kind = ckForward then
     Result := PPointer(PByte(C) + 8)^
+  else if ((C^.Flags and (cfMark or cfEphKey)) <> 0) and MarkedStays(C) then
+    Result := C
   else
   begin
     Size := C^.Size;
-    Result := AllocOld(Size, C^.Kind);
-    Inc(GCPromotedBytes, Size);
-    Move((PByte(C) + 4)^, (PByte(Result) + 4)^, Size - 4);   { keep Result^.Size from AllocOld's class }
-    Result^.Kind := C^.Kind;
-    Result^.Flags := cfOld or (C^.Flags and (cfBuffered or cfEmulatesUndefined or cfSlice));
-    if (C^.Flags and cfEphKey) <> 0 then NoteEphKey(C);
-    C^.Kind := ckForward;
-    PPointer(PByte(C) + 8)^ := Result;
-    PushGray(Result);
+    Result := TryAllocOld(Size, C^.Kind);
+    if Result = nil then
+    begin
+      KeepYoung(C);
+      Result := C;
+    end
+    else
+    begin
+      Inc(GCPromotedBytes, Size);
+      Move((PByte(C) + 4)^, (PByte(Result) + 4)^, Size - 4);   { keep Result^.Size from TryAllocOld's class }
+      Result^.Kind := C^.Kind;
+      Result^.Flags := cfOld or (C^.Flags and (cfBuffered or cfEmulatesUndefined or cfSlice));
+      C^.Kind := ckForward;
+      PPointer(PByte(C) + 8)^ := Result;
+      PushGray(Result);
+    end;
   end;
 end;
 
@@ -2040,7 +2183,7 @@ begin
   end;
 end;
 
-procedure DrainGray;
+procedure DrainListed; inline;
 var C: PCell;
 begin
   while GrayTop > 0 do
@@ -2049,6 +2192,56 @@ begin
     C := PCell(GrayStack[GrayTop]);
     ScanCell(C);
   end;
+end;
+
+{ cells were reached that GrayStack does not list (the system had no memory for the list), or old cells point into the
+  nursery that RememberedList does not name: every cell that may be one of them is scanned, until no more goes missing.
+  In a minor collection these are the old cells and those that stay in the nursery, in a major one the marked cells }
+procedure ScanUnlisted; noinline;
+  procedure Scan(C: PCell);
+  begin
+    if InMinor then C^.Flags := C^.Flags and not cfRemembered
+    else if (C^.Flags and cfMark) = 0 then Exit;
+    ScanCell(C);
+    DrainListed;
+  end;
+var I: Integer; P: PPage; Q: PByte; L: PLarge;
+begin
+  repeat
+    GrayLost := False;
+    { the pages that a scan adds hold cells that it lists }
+    for I := 0 to PageCount - 1 do
+    begin
+      P := Pages[I];
+      Q := P^.Base;
+      while Q < P^.Bump do
+      begin
+        if PCell(Q)^.Kind <> ckFree then Scan(PCell(Q));
+        Inc(Q, P^.CellSize);
+      end;
+    end;
+    L := LargeList;
+    while L <> nil do
+    begin
+      Scan(L^.Cell);
+      L := L^.Next;
+    end;
+    if YoungKept then
+    begin
+      Q := NurseryStart;
+      while Q < NurseryTop do
+      begin
+        if (PCell(Q)^.Kind <> ckForward) and ((PCell(Q)^.Flags and cfMark) <> 0) then Scan(PCell(Q));
+        Inc(Q, PCell(Q)^.Size);
+      end;
+    end;
+  until not GrayLost;
+end;
+
+procedure DrainGray;
+begin
+  DrainListed;
+  if GrayLost then ScanUnlisted;
 end;
 
 procedure FixOpenUpvalLinks; forward;
@@ -2108,7 +2301,7 @@ begin
       P := PPointer(PByte(P) + 8)^;
       Exit(True);
     end;
-    Exit(False);
+    Exit((PCell(P)^.Flags and cfMark) <> 0);   { it stays in the nursery }
   end;
   Result := (PCell(P)^.Flags and (cfMark or cfPermanent)) <> 0;
 end;
@@ -2229,7 +2422,8 @@ begin
   Share := SharedLimit;
   if Share = nil then Exit;
   Share.Hold(HeapHeldBytes);
-  if HeapRestsAt = TempTop + 1 then Share.FWaiting := AEngine;
+  { (0 for an engine that ends too, whose temp roots are gone) }
+  if (HeapRestsAt <> 0) and (HeapRestsAt = TempTop + 1) then Share.FWaiting := AEngine;
 end;
 
 procedure SetHeapShare(Share: THeapShare);
@@ -2274,6 +2468,32 @@ begin
   NurseryLimit := Lim;
 end;
 
+{ the end of a minor collection that the system refused memory: the cells that stayed in the nursery are ordinary young
+  ones again, and nothing takes the place of the others until a collection moves all that live. Old cells may point to
+  them }
+procedure KeptYoungEnds; noinline;
+var Q: PByte; C: PCell; Size: UInt32;
+begin
+  Q := NurseryStart;
+  while Q < NurseryTop do
+  begin
+    C := PCell(Q);
+    Size := C^.Size;
+    if (C^.Kind <> ckForward) and ((C^.Flags and cfMark) <> 0) then C^.Flags := C^.Flags and not cfMark
+    else if GCVerify then
+    begin
+      { nothing may lead to a cell that moved or died }
+      FillChar(Q^, Size, $DB);
+      C^.Size := Size;
+      C^.Kind := ckFree;
+      C^.Flags := 0;
+    end;
+    Inc(Q, Size);
+  end;
+  ScanOldNext := True;
+  if GCVerify then VerifyHeap('kept');
+end;
+
 procedure CollectMinor;
 var I: Integer; C: PCell; Used: Int64;
 begin
@@ -2285,9 +2505,13 @@ begin
   ChargePending := False;
   Inc(GCMinorCount);
   Inc(GCEpoch);
-  if GCVerify then VerifyHeap('barrier');   { every old cell pointing into the nursery is remembered }
+  { every old cell pointing into the nursery is remembered }
+  if GCVerify and not ScanOldNext then VerifyHeap('barrier');
   InMinor := True;
   GrayTop := 0;
+  { (DrainGray looks at every old cell then) }
+  GrayLost := ScanOldNext;
+  ScanOldNext := False;
   if Assigned(GCRootScanner) then CallGCRootScanner;
   for I := 0 to TempTop - 1 do GCVisit(TempRoots[I]);
   ScanShapesForGC;
@@ -2309,6 +2533,14 @@ begin
   InMinor := False;
   { the survivors, in their size classes, can take more than the nursery held }
   if GCOldBytes > GCPeakBytes then GCPeakBytes := GCOldBytes;
+  if YoungKept then
+  begin
+    YoungKept := False;
+    Dec(GCAllocatedBytes, Used);
+    KeptYoungEnds;
+    NurseryFitCeiling;
+    RaiseNoMemory;
+  end;
   if GCVerify then
   begin
     VerifyShapesAfterMinor;
@@ -2819,6 +3051,7 @@ begin
   Inc(GCEpoch);
   InMinor := False;
   GrayTop := 0;
+  GrayLost := False;
   if Assigned(GCRootScanner) then CallGCRootScanner;
   for I := 0 to TempTop - 1 do GCVisit(TempRoots[I]);
   ScanShapesForGC;
@@ -2868,9 +3101,9 @@ end;
 {$ENDIF}
 
 {$IFDEF GOCCIA_COMMIT_STEPS}
-function TempCapOf(Roots: PValue): PInteger; inline;
+function TempTop: Integer; inline;
 begin
-  Result := PInteger(Roots - 1);
+  Result := PRootsHead(TempRoots - 1)^.Top;
 end;
 
 procedure GrowTempRoots; noinline;
@@ -2878,19 +3111,19 @@ var Usable, More: Integer; Roots: PValue;
 begin
   Roots := TempRoots;
   { with the word before the first and PushSpareRoot's place }
-  Usable := TempCapOf(Roots)^ + 2;
+  Usable := PRootsHead(Roots - 1)^.Cap + 2;
   More := Min(Usable, TEMP_ROOTS_MAX - Usable);
   if More = 0 then raise EOutOfMemory.Create('temp root stack overflow');
   OSCommit(@Roots[Usable - 1], PtrUInt(More) * SizeOf(TValue));
-  TempCapOf(Roots)^ := Usable + More - 2;
+  PRootsHead(Roots - 1)^.Cap := Usable + More - 2;
 end;
 
 procedure ReserveTempRoots(N: Integer);
 var Top: Integer; Roots: PValue;
 begin
   Roots := TempRoots;
-  Top := Min(TempTop + N, TEMP_ROOTS_MAX - 2);
-  while TempCapOf(Roots)^ < Top do GrowTempRoots;
+  Top := Min(PRootsHead(Roots - 1)^.Top + N, TEMP_ROOTS_MAX - 2);
+  while PRootsHead(Roots - 1)^.Cap < Top do GrowTempRoots;
 end;
 {$ENDIF}
 
@@ -2899,10 +3132,10 @@ procedure PushRoot(V: TValue); inline;
 var R: PValue; T: Integer;
 begin
   R := TempRoots;
-  T := TempTop;
-  if T >= TempCapOf(R)^ then GrowTempRoots;
+  T := PRootsHead(R - 1)^.Top;
+  if T >= PRootsHead(R - 1)^.Cap then GrowTempRoots;
   R[T] := V;
-  TempTop := T + 1;
+  PRootsHead(R - 1)^.Top := T + 1;
 end;
 {$ELSE}
 begin
@@ -2914,20 +3147,35 @@ begin
 end;
 {$ENDIF}
 procedure PushSpareRoot(V: TValue); inline;
+{$IFDEF GOCCIA_COMMIT_STEPS}
+var R: PValue; T: Integer;
 begin
-  {$IFDEF CPUWASM}
-  if TempTop >= TempCap then GrowTempRoots;
-  {$ENDIF}
-  TempRoots[TempTop] := V;
-  Inc(TempTop);
+  R := TempRoots;
+  T := PRootsHead(R - 1)^.Top;
+  R[T] := V;
+  PRootsHead(R - 1)^.Top := T + 1;
 end;
+{$ELSE}
+begin
+  PushRoot(V);
+end;
+{$ENDIF}
 function RootAt(I: Integer): TValue; inline; begin Result := TempRoots[I]; end;
 procedure PopRoots(N: Integer); inline;
+{$IFDEF GOCCIA_COMMIT_STEPS}
+var R: PValue;
+{$ENDIF}
 begin
-  Dec(TempTop, N);
   { more pops than pushes: a native's root bookkeeping is off. EInvalidPointer, an engine fault (RunError would halt
     the process from this thread instead, with exit status 204 and no report) }
+  {$IFDEF GOCCIA_COMMIT_STEPS}
+  R := TempRoots;
+  Dec(PRootsHead(R - 1)^.Top, N);
+  if PRootsHead(R - 1)^.Top < 0 then RaiseRuntimeError(204);
+  {$ELSE}
+  Dec(TempTop, N);
   if TempTop < 0 then RaiseRuntimeError(204);
+  {$ENDIF}
 end;
 
 { open upvalues are linked through raw pointers; after a minor GC the moved ones are re-linked by the VM }
@@ -4106,13 +4354,64 @@ begin
   ShapeRecharge(Result);
 end;
 
-function ValidPtr(P: Pointer): Boolean; forward;
+const
+  STRETCH_BITS = 18;   { a stretch of memory is as long as a page (PAGE_SIZE), so parts of two pages at most lie in it }
 
-{ after a collection: no live old cell may point into the nursery or at a freed cell }
-procedure VerifyHeap(const Phase: string);
-var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
-  procedure Bad(C: PCell; const Field: string; V: QWord);
+type
+  { the pages with a part in the stretch of memory Number }
+  TStretch = record
+    Number: PtrUInt;
+    Pages: array[0..1] of PPage;
+  end;
+  PStretch = ^TStretch;
+
+procedure FindStretch(S: PStretch; Number: PtrUInt);
+var I, Count: Integer; First: PtrUInt;
+begin
+  S^.Number := Number;
+  S^.Pages[0] := nil;
+  S^.Pages[1] := nil;
+  Count := 0;
+  for I := 0 to PageCount - 1 do
   begin
+    First := PtrUInt(Pages[I]^.Base);
+    { the stretch the page starts in, or the one it ends in }
+    if (First shr STRETCH_BITS = Number) or ((First + PAGE_SIZE - 1) shr STRETCH_BITS = Number) then
+    begin
+      S^.Pages[Count] := Pages[I];
+      Inc(Count);
+      if Count = 2 then Exit;
+    end;
+  end;
+end;
+
+function InPage(P: PPage; B: PByte): Boolean; inline;
+begin
+  Result := (B >= P^.Base) and (B < P^.Bump);
+end;
+
+function StartsCell(P: PPage; B: PByte): Boolean; inline;
+begin
+  Result := (B - P^.Base) mod P^.CellSize = 0;
+end;
+
+{ After a collection: no live old cell may point into the nursery or at a freed cell. Phase 'kept' is after a minor
+  collection that left cells in the nursery: every old cell and these may point there, but to one of these only.
+  GC stress runs this twice for every few kilobytes a program allocates, over every field of every old cell. So a
+  field is named by a text only once it is found bad, and the pages around an address are looked up once for all the
+  pointers into the same stretch of memory. }
+procedure VerifyHeap(const Phase: string);
+const
+  NO_INDEX = -1;
+  STRETCHES = 256;
+var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge; Barrier, Kept: Boolean;
+    Known: array[0..STRETCHES - 1] of TStretch;
+  procedure Bad(C: PCell; const Name: string; Index: Integer; const Fault: string; V: QWord);
+  var Field: string;
+  begin
+    Field := Name;
+    if Index <> NO_INDEX then Field := Field + '[' + IntToStr(Index) + ']';
+    Field := Field + Fault;
     {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
     BeginEngineCheckReport;
     Write(ErrOutput, 'heap verify (', Phase, ' minor ', GCMinorCount, ' major ', GCMajorCount, '): cell ',
@@ -4122,19 +4421,31 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
     StopOnEngineCheck('heap verification');
     {$POP}
   end;
-  procedure CheckP(C: PCell; const Field: string; Ptr: Pointer);
+  { ValidPtr's answer, from the pages in the address's stretch of memory }
+  function Valid(B: PByte): Boolean;
+  var Number: PtrUInt; S: PStretch; J: Integer;
+  begin
+    if (B >= NurseryStart) and (B < NurseryTop) then Exit(True);
+    Number := PtrUInt(B) shr STRETCH_BITS;
+    S := @Known[Number and (STRETCHES - 1)];
+    if S^.Number <> Number then FindStretch(S, Number);
+    for J := 0 to High(S^.Pages) do
+      if (S^.Pages[J] <> nil) and InPage(S^.Pages[J], B) then Exit(StartsCell(S^.Pages[J], B));
+    Result := (PtrUInt(B) and 7) = 0;
+  end;
+  procedure CheckP(C: PCell; const Name: string; Ptr: Pointer; Index: Integer = NO_INDEX);
   var B: PByte;
   begin
     if Ptr = nil then Exit;
     B := Ptr;
-    if (B >= NurseryStart) and (B < NurseryLimit) then Bad(C, Field + ' (nursery)', PtrUInt(Ptr));
-    if Phase = 'barrier' then Exit;
-    if not ValidPtr(Ptr) then Bad(C, Field + ' (invalid)', PtrUInt(Ptr));
-    if (PCell(Ptr)^.Kind = ckFree) or (PCell(Ptr)^.Kind = ckForward) then Bad(C, Field + ' (freed)', PtrUInt(Ptr));
+    if (B >= NurseryStart) and (B < NurseryLimit) and not Kept then Bad(C, Name, Index, ' (nursery)', PtrUInt(Ptr));
+    if Barrier then Exit;
+    if not Valid(B) then Bad(C, Name, Index, ' (invalid)', PtrUInt(Ptr));
+    if (PCell(Ptr)^.Kind = ckFree) or (PCell(Ptr)^.Kind = ckForward) then Bad(C, Name, Index, ' (freed)', PtrUInt(Ptr));
   end;
-  procedure CheckV(C: PCell; const Field: string; V: TValue);
+  procedure CheckV(C: PCell; const Name: string; V: TValue; Index: Integer = NO_INDEX);
   begin
-    if (V shr 48) = TAG_PTR_HI then CheckP(C, Field, Pointer(PtrUInt(V and PTR_MASK)));
+    if (V shr 48) = TAG_PTR_HI then CheckP(C, Name, Pointer(PtrUInt(V and PTR_MASK)), Index);
   end;
   procedure CheckCell(C: PCell);
   var J: Integer; O: PObj; VA: PValueArray;
@@ -4146,7 +4457,7 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
       ckValueArray:
         begin
           VA := PValueArray(C);
-          for J := 0 to Integer(VA^.Len) - 1 do CheckV(C, 'data[' + IntToStr(J) + ']', VA^.Data[J]);
+          for J := 0 to Integer(VA^.Len) - 1 do CheckV(C, 'data', VA^.Data[J], J);
         end;
       ckUpval: CheckV(C, 'value', PUpval(C)^.Value);
       ckAccessor: begin CheckV(C, 'getter', PAccessor(C)^.Getter); CheckV(C, 'setter', PAccessor(C)^.Setter); end;
@@ -4157,11 +4468,14 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
           CheckP(C, 'overflow', O^.Overflow);
           CheckV(C, 'aux1', O^.Aux1);
           CheckV(C, 'aux2', O^.Aux2);
-          for J := 0 to Min(O^.InlineCap, O^.Shape^.Count) - 1 do CheckV(C, 'slot[' + IntToStr(J) + ']', O^.Slots[J]);
+          for J := 0 to Min(O^.InlineCap, O^.Shape^.Count) - 1 do CheckV(C, 'slot', O^.Slots[J], J);
         end;
     end;
   end;
 begin
+  Barrier := Phase = 'barrier';
+  Kept := Phase = 'kept';
+  for I := 0 to High(Known) do Known[I].Number := High(PtrUInt);   { no address is in that stretch }
   for I := 0 to PageCount - 1 do
   begin
     P := Pages[I];
@@ -4170,15 +4484,22 @@ begin
     begin
       C := PCell(Q);
       if (C^.Kind <> ckFree) and (C^.Kind <> ckForward) and
-         ((Phase <> 'barrier') or ((C^.Flags and cfRemembered) = 0)) then CheckCell(C);
+         (not Barrier or ((C^.Flags and cfRemembered) = 0)) then CheckCell(C);
       Inc(Q, P^.CellSize);
     end;
   end;
   L := LargeList;
   while L <> nil do
   begin
-    if (Phase <> 'barrier') or ((L^.Cell^.Flags and cfRemembered) = 0) then CheckCell(L^.Cell);
+    if not Barrier or ((L^.Cell^.Flags and cfRemembered) = 0) then CheckCell(L^.Cell);
     L := L^.Next;
+  end;
+  if not Kept then Exit;
+  Q := NurseryStart;
+  while Q < NurseryTop do
+  begin
+    if PCell(Q)^.Kind <> ckFree then CheckCell(PCell(Q));
+    Inc(Q, PCell(Q)^.Size);
   end;
 end;
 
@@ -4203,7 +4524,7 @@ begin
   B := P;
   if (B >= NurseryStart) and (B < NurseryTop) then Exit(True);
   for I := 0 to PageCount - 1 do
-    if (B >= Pages[I]^.Base) and (B < Pages[I]^.Bump) then Exit(((B - Pages[I]^.Base) mod Pages[I]^.CellSize) = 0);
+    if InPage(Pages[I], B) then Exit(StartsCell(Pages[I], B));
   Result := (PtrUInt(P) and 7) = 0;   { permanent or large: at least aligned }
 end;
 
@@ -4268,6 +4589,18 @@ begin
   end;
 end;
 
+{ room for one more retired shape; False when the system has no memory for it }
+function KeepRetiredShape: Boolean; noinline;
+begin
+  Result := True;
+  if RetiredCount < Length(RetiredShapes) then Exit;
+  try
+    SetLength(RetiredShapes, RetiredCount * 2 + 64);
+  except
+    on EOutOfMemory do Result := False;
+  end;
+end;
+
 { after a major collection's marking: the shapes whose prototype nothing reaches are retired. No live object has
   one (its scan would have marked the prototype) and none can get one again: ShapeAdd keeps a shape's prototype,
   and the caches that make objects of a remembered shape (a constructor template's CtorRootShape) first compare its
@@ -4276,9 +4609,8 @@ end;
   and renumbers the survivors' indices (Hdr.Extra). Then GCShapeSweepHook clears what still names the retired
   shapes, and their records are freed, except those machine code compares with (pinned). }
 procedure RetireDeadShapes;
-var I, N, First: Integer; S: PShape; P: TValue; Unsafe: Boolean;
+var I, N, Dead: Integer; S: PShape; P: TValue; Unsafe: Boolean;
 begin
-  First := RetiredCount;
   N := 0;
   for I := 0 to ShapeCount - 1 do
   begin
@@ -4286,19 +4618,19 @@ begin
     P := S^.Proto;
     { its prototype died, or it is a dictionary no live object has: its object died, or moved on to another shape }
     if (((P shr 48) = TAG_PTR_HI) and ((PCell(PtrOf(P))^.Flags and (cfMark or cfPermanent)) = 0)) or
-       (S^.IsDict and (S^.LiveMajor < GCMajorCount) and (S <> FreshDict)) then
-    begin
-      S^.Proto := VRetiredProto;
-      if RetiredCount >= Length(RetiredShapes) then SetLength(RetiredShapes, RetiredCount * 2 + 1024);
-      RetiredShapes[RetiredCount] := S;
-      Inc(RetiredCount);
-    end
+       (S^.IsDict and (S^.LiveMajor < GCMajorCount) and (S <> FreshDict)) or
+       { retired before, with no memory to list it }
+       (P = VRetiredProto) then
+      S^.Proto := VRetiredProto
     else
     begin
+      { the retired ones gather behind the live ones, whose order stays }
+      AllShapes[I] := AllShapes[N];
       AllShapes[N] := S;
       Inc(N);
     end;
   end;
+  Dead := ShapeCount;
   ShapeCount := N;
   N := 0;
   Unsafe := False;
@@ -4323,14 +4655,13 @@ begin
     AddICUnsafe := False;
     Inc(ProtoEpoch);
   end;
-  if RetiredCount = First then Exit;
+  if Dead = ShapeCount then Exit;
   { what still names the newly retired shapes forgets them; then their records are freed, except those machine code
     holds (pinned), which keep only what their prototype's comparison reads }
   if Assigned(GCShapeSweepHook) then GCShapeSweepHook;
-  N := First;
-  for I := First to RetiredCount - 1 do
+  for I := ShapeCount to Dead - 1 do
   begin
-    S := RetiredShapes[I];
+    S := AllShapes[I];
     if S^.Pinned then
     begin
       S^.Count := 0; S^.Keys := nil; S^.PFlags := nil;
@@ -4338,13 +4669,21 @@ begin
       S^.HashKeys := nil; S^.HashSlots := nil; S^.HashMask := -1;
       S^.ProtoChild := nil;
       ShapeRecharge(S);
-      RetiredShapes[N] := S;
-      Inc(N);
+      if KeepRetiredShape then
+      begin
+        RetiredShapes[RetiredCount] := S;
+        Inc(RetiredCount);
+      end
+      else
+      begin
+        { it waits for the next major collection among the live ones: I is no smaller than their count }
+        AllShapes[ShapeCount] := S;
+        Inc(ShapeCount);
+      end;
     end
     else
       ShapeRecFree(S);
   end;
-  RetiredCount := N;
 end;
 
 { the root shape table's entries past the first ROOT_DIRECT, and those of primitive prototypes, by prototype: open
@@ -5493,7 +5832,8 @@ begin
   Ints := SmallIntAtoms;
   if Ints <> nil then Dispose(Ints);
   SmallIntAtoms := nil;
-  GrayStack := nil; GrayTop := 0; RememberedList := nil; RememberedTop := 0;
+  GrayStack := nil; GrayTop := 0; RememberedList := nil; RememberedTop := 0; ScanOldNext := False;
+  EphKeys := nil; EphKeyTop := 0; EphKeysLost := False;
   {$IFDEF CPUWASM}
   if TempRoots <> nil then FreeMem(TempRoots);
   TempCap := 0;
@@ -5503,7 +5843,10 @@ begin
   {$ENDIF}
   OSFree(TempRoots, TEMP_ROOTS_MAX * SizeOf(TValue));
   {$ENDIF}
-  TempRoots := nil; TempTop := 0;
+  TempRoots := nil;
+  {$IFNDEF GOCCIA_COMMIT_STEPS}
+  TempTop := 0;
+  {$ENDIF}
   GCOldBytes := 0; GCOldBytesAtMajor := 0; GCPromotedBytes := 0; GCMinorCount := 0; GCMajorCount := 0;
   GCAllocatedBytes := 0; GCPeakBytes := 0;
   KeptForHost.Clear;

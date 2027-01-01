@@ -57,6 +57,7 @@ import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE } from "./test-cli/host-paths"
 import { checkModuleReload, DATA_MODULES } from "./lib/check-module-reload";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
+import { type AbortRound, judgeAbortRound, PauseWatch } from "./test-cli/pauses";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
 import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCollidingModuleNamesStayLinear, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyModuleRecordLookupBound, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
@@ -528,6 +529,7 @@ await section("Runners: a module read from stdin is named <stdin> in every repor
       line: 2,
       column: 6,
       fileName: "<stdin>",
+      feature: null,
     };
     for (const sourceType of [[], ["--source-type=module"]]) {
       const text = run(RUNNER, throwing, ["-", ...sourceType]);
@@ -13351,6 +13353,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
             line: null,
             column: null,
             fileName: c.relPath,
+            feature: null,
           },
           expectedErrorMessage: c.expectedErrorMessage,
         });
@@ -15137,29 +15140,41 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   // 4-processor Windows runners with 12 busy processes the answer took up to
   // 3.3 s and the connections closed after at most 0.6 s; slots held for less
   // than the 1.5 s do not make the answer late on their own.
+  //
+  // This process has the servers and sees the closes, so it sees them late when
+  // it stands still itself (#4056): such a round is repeated too (PauseWatch).
   const ANSWER_LIMIT_MS = 2000;
   const HELD_LIMIT_MS = 1500;
   const ROUNDS = 3;
   const seen = new Map<object, { closed?: number }>();
   let awaitsHandshake = false;
   let signalled = false;
-  /** When the last of the round's connections closed, in ms after `since`. */
-  const closedAfter = async (since: number): Promise<number> => {
+  const watch = new PauseWatch();
+  type Closes = { first: number; closed: number; paused: number; pausedInAll: number };
+  /** When the first and the last of the round's connections closed, in ms after `since`, and how long this process stood still until then and until now. */
+  const closesAfter = async (since: number): Promise<Closes> => {
     // The program has ended, so what is still open here has only its close event outstanding.
     for (let i = 0; i < 100 && [...seen.values()].some((c) => c.closed === undefined); i++) await Bun.sleep(10);
-    return Math.max(...[...seen.values()].map((c) => (c.closed ?? Infinity) - since));
+    const times = [...seen.values()].map((c) => (c.closed ?? Infinity) - since);
+    const closed = Math.max(...times);
+    return { first: Math.min(...times), closed, paused: watch.between(since, since + closed), pausedInAll: watch.between(since, Date.now()) };
   };
-  /** Runs rounds of `attempt`, which gives both times of one in ms from the aborts, until the limits have decided. */
-  const decide = async (label: string, attempt: () => Promise<{ closed: number; answered: number }>) => {
+  /** Runs rounds of `attempt`, which gives the times of one in ms from the aborts, until the limits have decided. */
+  const decide = async (label: string, attempt: () => Promise<AbortRound & Closes>) => {
     for (let round = 1; ; round++) {
       seen.clear();
       signalled = false;
-      const { closed, answered } = await attempt();
-      const times = `answered after ${answered} ms, the last connection closed ${closed} ms after the aborts (round ${round})`;
-      if (closed > HELD_LIMIT_MS) throw new Error(`${label}: the aborted requests should end at once: ${times}`);
-      if (answered < ANSWER_LIMIT_MS) return;
-      if (round === ROUNDS) throw new Error(`${label}: the request after the aborted ones should be answered at once: ${times}`);
-      console.log(`  ${label}: ${times}: only the answer was late, so once more`);
+      const result = await attempt();
+      const { first, closed, answered, paused, pausedInAll } = result;
+      // Closes that come late together point to something all the requests share, a late one among them to that request.
+      const times = `answered after ${answered} ms, the connections closed ${first} to ${closed} ms after the aborts, and this check's process stood still for ${paused} ms until then and ${pausedInAll} ms in all (round ${round})`;
+      const verdict = judgeAbortRound(result, HELD_LIMIT_MS, ANSWER_LIMIT_MS);
+      if (verdict === "passed") return;
+      const missed = closed > HELD_LIMIT_MS ? "the aborted requests should end at once" : "the request after the aborted ones should be answered at once";
+      if (verdict === "held") throw new Error(`${label}: ${missed}: ${times}`);
+      const late = closed > HELD_LIMIT_MS ? "this process may have seen the closes late" : "only the answer was late";
+      if (round === ROUNDS) throw new Error(`${label}: ${missed}: ${times}: ${late}, in the last of ${ROUNDS} rounds`);
+      console.log(`  ${label}: ${times}: ${late}, so once more`);
     }
   };
   const tmp = makeNativeTmp();
@@ -15251,15 +15266,15 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
         if (lines[0] === "not connected")
           throw new Error(`${label}: ${shared ? "a handshake should have begun" : "16 connections should have been open"} within 15 s before the aborts: ${seen.size} connections ${err}`);
         const waited = Date.now() - Number(lines[0]);
-        const closed = await closedAfter(Number(lines[0]));
+        const closes = await closesAfter(Number(lines[0]));
         const answer = lines[2]?.match(/^200 (\d+)$/);
         if (lines[1] !== "true" || !answer)
-          throw new Error(`${label}: the aborted requests should reject and the one after them be answered: got ${JSON.stringify(lines)} in ${waited} ms after the aborts, the last connection closed ${closed} ms after them ${err}`);
+          throw new Error(`${label}: the aborted requests should reject and the one after them be answered: got ${JSON.stringify(lines)} in ${waited} ms after the aborts, the last connection closed ${closes.closed} ms after them ${err}`);
         // Requests that waited for the first one's handshake may connect once it
         // is aborted, so only the other cases have a fixed number.
         if (!shared && seen.size !== 16)
           throw new Error(`${label}: sixteen requests should have run and the waiting four never connected: ${seen.size} connections`);
-        return { closed, answered: Number(answer[1]) };
+        return { ...closes, answered: Number(answer[1]) };
       });
     }
 
@@ -15299,20 +15314,21 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
         recordSpawned(command, tests, suiteStdout, suiteStderr);
         const timedOut = Number(suiteStdout.match(/times out at (\d+)/)?.[1]);
         const waited = Date.now() - timedOut;
-        const closed = await closedAfter(timedOut);
+        const closes = await closesAfter(timedOut);
         const answer = suiteStdout.match(/then 200 (\d+)/);
         if (!answer)
-          throw new Error(`a test timed out on a silent server should leave the request after it a slot: no answer in ${waited} ms after the timeout, the last connection closed ${closed} ms after it\n${suiteStdout}${suiteStderr}`);
+          throw new Error(`a test timed out on a silent server should leave the request after it a slot: no answer in ${waited} ms after the timeout, the last connection closed ${closes.closed} ms after it\n${suiteStdout}${suiteStderr}`);
         const report = JSON.parse(readFileSync(reportPath, "utf-8"));
         if (report.failed !== 1 || report.passed !== 0)
           throw new Error(`the test on a silent server should time out, got ${report.passed}/${report.failed}:\n${suiteStdout}`);
-        if (seen.size === 16) return { closed, answered: Number(answer[1]) };
+        if (seen.size === 16) return { ...closes, answered: Number(answer[1]) };
         if (testTimeoutMs >= 15_000)
           throw new Error(`a timed-out test: 16 connections should have been open within ${testTimeoutMs} ms: ${seen.size} connections`);
         seen.clear();
       }
     });
   } finally {
+    watch.stop();
     for (const silent of silents) silent.stop(true);
     answering?.stop(true);
     clean(tmp);
@@ -17373,6 +17389,39 @@ await section("Loader: --deterministic makes en-US the default locale...", async
   }
 });
 
+// #4050: a machine's locale names no script, so its default digits are those of the script its region implies. Windows
+// takes the locale from a setting of the user's.
+await section("Loader: a machine set to pa-PK, uz-AF or sd-IN formats with the digits of that region's script...", async () => {
+  if (process.platform === "win32") return;
+  const tmp = makeNativeTmp();
+  try {
+    const file = join(tmp, "digits.js");
+    writeFileSync(
+      file,
+      "const { locale, numberingSystem } = new Intl.NumberFormat().resolvedOptions();\n" +
+        '[locale, numberingSystem, new Intl.NumberFormat().format(1)].join(" ")',
+    );
+    for (const [machine, expected] of [
+      ["pa_PK.UTF-8", "pa-PK arabext \u06f1"],
+      ["uz_AF.UTF-8", "uz-AF arabext \u06f1"],
+      ["sd_IN.UTF-8", "sd-IN latn 1"],
+      ["uz_UZ.UTF-8", "uz-UZ latn 1"],
+    ]) {
+      const proc = spawnSync([RUNNER, "--print", file], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, LC_ALL: machine },
+      });
+      // after the lines about the run that --print writes
+      const output = proc.stdout.toString().trim().split(/\r?\n/).at(-1);
+      if (proc.exitCode !== 0 || output !== expected)
+        throw new Error(`LC_ALL=${machine} should print ${expected}, got ${output}: ${proc.stderr.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 // Ten unrelated uniform numbers all fall within 0.1 of each other with probability about 1e-8; ten engines created back
 // to back from a time-based seed without mixing printed first values within 0.016 of each other (#2272).
 await section("Runner sandbox mode: nested engines created back to back get unrelated Math.random streams...", async () => {
@@ -18687,6 +18736,30 @@ await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
           'catch (error) { printError("promise", error); }',
           'try { fs.renameSync("/missing.txt", "/destination.txt"); }',
           'catch (error) { printError("rename", error); }',
+          // Every call that takes a path, in all three forms: a path below a file is ENOTDIR, as in Node on
+          // Linux and macOS, and one below nothing ENOENT.
+          'fs.writeFileSync("/file.txt", "kept");',
+          'const calls = { readFile: [], readdir: [], stat: [], rm: [], mkdir: [], writeFile: ["text"], appendFile: ["text"], rename: ["/new.txt"], copyFile: ["/new.txt"] };',
+          'const run = (form, name, args) => form === "sync" ? fs[name + "Sync"](...args)',
+          '  : form === "promise" ? fs.promises[name](...args)',
+          '  : new Promise((resolve, reject) => fs[name](...args, (error) => error ? reject(error) : resolve()));',
+          'const codeOf = async (form, name, args) => {',
+          '  try { await run(form, name, args); return "ok"; } catch (error) { return `${error.code}${error.path === args[0] ? "" : " " + error.path}`; }',
+          '};',
+          'for (const path of ["/file.txt/below", "/file.txt/deep/below", "/missing/below"]) {',
+          '  const codes = new Set();',
+          '  for (const form of ["sync", "promise", "callback"])',
+          '    for (const name of Object.keys(calls)) codes.add(await codeOf(form, name, [path, ...calls[name]]));',
+          '  console.log(path + "|" + [...codes].join(",") + "|" + fs.existsSync(path));',
+          '}',
+          'const more = [];',
+          'for (const form of ["sync", "promise", "callback"])',
+          '  for (const [name, ...args] of [["rename", "/file.txt", "/file.txt/below"], ["copyFile", "/file.txt", "/file.txt/below"],',
+          '    ["mkdir", "/file.txt/below", { recursive: true }], ["rm", "/file.txt/below", { recursive: true }], ["mkdir", "/file.txt", { recursive: true }]])',
+          '    more.push(await codeOf(form, name, args));',
+          'console.log(more.join(",") + "|" + fs.readFileSync("/file.txt", "utf8") + "|" + fs.existsSync("/new.txt"));',
+          'try { fs.readFileSync("/file.txt/below"); }',
+          'catch (error) { printError("below a file", error); }',
         ].join("\n"),
       },
     ]);
@@ -18695,6 +18768,11 @@ await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
       "sync|true|true|Error|ENOENT|true|readFile|/missing.txt|undefined|ENOENT: no such file or directory, readFile '/missing.txt'",
       "promise|true|true|Error|ENOENT|true|readFile|/missing.txt|undefined|ENOENT: no such file or directory, readFile '/missing.txt'",
       "rename|true|true|Error|ENOENT|true|rename|/missing.txt|string|ENOENT: no such file or directory, rename '/missing.txt' -> '/destination.txt'",
+      "/file.txt/below|ENOTDIR|false",
+      "/file.txt/deep/below|ENOTDIR|false",
+      "/missing/below|ENOENT|false",
+      `${Array(3).fill("ENOTDIR,ENOTDIR,ENOTDIR,ENOTDIR,EEXIST").join(",")}|kept|false`,
+      "below a file|true|true|Error|ENOTDIR|true|readFile|/file.txt/below|undefined|ENOTDIR: not a directory, readFile '/file.txt/below'",
     ];
     const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
@@ -18706,6 +18784,94 @@ await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
     const actual = stdout.split("\n");
     if (JSON.stringify(actual) !== JSON.stringify(expected))
       throw new Error(`Sandbox mode fs errors should be Node-shaped, got: ${stdout}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: fs resolves, renames and deletes as Node on Linux, and $ as a shell...", async () => {
+  // Each row was read off Node 26 on Linux: the call, what comes of it, and the files after it when they changed. Every
+  // row runs in the sync, promise and callback form, and one says where Node's forms differ. Left out is where Node and the sandbox differ on purpose (ADR 0443).
+  const before = "a.txt=a dir{in.txt=in} e1{} e2{} f.txt=f";
+  const rows: [string, unknown[], string, string?][] = [
+    ["readFile", ["f.txt/"], "ENOTDIR"], ["readFile", ["f.txt/../a.txt"], "ENOTDIR"], ["readFile", ["no/../a.txt"], "ENOENT"],
+    ["readFile", [""], "ENOENT"], ["readdir", ["f.txt/.."], "ENOTDIR"], ["readdir", [""], "ENOENT"],
+    ["stat", ["f.txt/."], "ENOTDIR"], ["stat", ["dir/../a.txt"], "ok"], ["exists", ["f.txt/../a.txt"], "false"],
+    ["exists", [""], "false"], ["exists", ["dir/"], "true"],
+    ["writeFile", ["f.txt/", "x"], "EISDIR"], ["writeFile", ["no/", "x"], "EISDIR"], ["writeFile", ["f.txt/../a.txt", "x"], "ENOTDIR"],
+    ["appendFile", ["no/../a.txt", "x"], "ENOENT"], ["appendFile", ["dir/../a.txt", "x"], "ok", "a.txt=ax dir{in.txt=in} e1{} e2{} f.txt=f"],
+    ["mkdir", ["f.txt/../new"], "ENOTDIR"], ["mkdir", ["no/../new"], "ENOENT"], ["mkdir", [""], "ENOENT"],
+    ["mkdir", ["new/"], "ok", "a.txt=a dir{in.txt=in} e1{} e2{} f.txt=f new{}"],
+    ["mkdir", ["f.txt/../new", { recursive: true }], "ENOTDIR"], ["mkdir", ["f.txt", { recursive: true }], "EEXIST"],
+    ["mkdir", ["", { recursive: true }], "ENOENT"], ["mkdir", ["dir", { recursive: true }], "ok"],
+    ["mkdir", ["new/../e1/x", { recursive: true }], "made new", "a.txt=a dir{in.txt=in} e1{x{}} e2{} f.txt=f new{}"],
+    ["mkdir", ["e1/x/y", { recursive: true }], "made e1/x", "a.txt=a dir{in.txt=in} e1{x{y{}}} e2{} f.txt=f"],
+    ["rm", ["e1"], "ERR_FS_EISDIR"], ["rm", ["dir"], "ERR_FS_EISDIR"], ["rm", ["f.txt/"], "ENOTDIR"], ["rm", [""], "ENOENT"],
+    ["rm", ["f.txt/..", { recursive: true }], "ENOTDIR"], ["rm", ["", { recursive: true }], "ENOENT"],
+    ["rm", ["dir/", { recursive: true }], "ok", "a.txt=a e1{} e2{} f.txt=f"], ["rm", ["f.txt"], "ok", "a.txt=a dir{in.txt=in} e1{} e2{}"],
+    // rmSync's result: Node's other two forms stop once dir is gone and leave the files after it
+    ["rm", ["e1/../dir/..", { recursive: true }], "ok", ""],
+    ["rename", ["f.txt", "dir/../"], "EBUSY"], ["rename", ["f.txt", "e1/./"], "EBUSY"],
+    ["rename", ["dir/../dir", "e1/."], "EBUSY"], ["rename", ["dir/.", "new"], "EBUSY"], ["rename", ["e1/..", "new"], "EBUSY"],
+    ["rename", ["dir/.", "no/new"], "ENOENT"], ["rename", ["f.txt/.", "new"], "ENOTDIR"], ["rename", ["dir/in.txt", "dir"], "ENOTEMPTY"],
+    ["rename", ["f.txt", "dir"], "EISDIR"], ["rename", ["f.txt", "e1"], "EISDIR"], ["rename", ["f.txt", "new/"], "ENOTDIR"],
+    ["rename", ["dir", "f.txt"], "ENOTDIR"], ["rename", ["e1", "dir"], "ENOTEMPTY"], ["rename", ["dir", "dir"], "ok"],
+    ["rename", ["dir", "dir/new"], "EINVAL"], ["rename", ["no", "f.txt/new"], "ENOTDIR"], ["rename", ["no", "dir"], "ENOENT"],
+    ["rename", ["dir", "e1"], "ok", "a.txt=a e1{in.txt=in} e2{} f.txt=f"], ["rename", ["f.txt", "a.txt"], "ok", "a.txt=f dir{in.txt=in} e1{} e2{}"],
+    ["copyFile", ["f.txt", "dir"], "EISDIR"], ["copyFile", ["f.txt", "new/"], "EISDIR"], ["copyFile", ["no", "dir"], "ENOENT"],
+    ["copyFile", ["dir", "new/x"], "ENOENT"], ["copyFile", ["f.txt", "a.txt"], "ok", "a.txt=f dir{in.txt=in} e1{} e2{} f.txt=f"],
+  ];
+  const script = `
+import fs from "fs";
+import { $ } from "goccia";
+const rows = ${JSON.stringify(rows)};
+const tree = (path) => fs.readdirSync(path).map((name) => fs.statSync(path + "/" + name).isDirectory()
+  ? name + "{" + tree(path + "/" + name) + "}" : name + "=" + fs.readFileSync(path + "/" + name, "utf8")).join(" ");
+const fresh = () => {
+  if (fs.existsSync("/t")) fs.rmSync("/t", { recursive: true });
+  for (const name of ["dir", "e1", "e2"]) fs.mkdirSync("/t/" + name, { recursive: true });
+  for (const [name, text] of [["a.txt", "a"], ["f.txt", "f"], ["dir/in.txt", "in"]]) fs.writeFileSync("/t/" + name, text);
+};
+const forms = {
+  sync: (name, args) => fs[name + "Sync"](...args),
+  promise: (name, args) => fs.promises[name](...args),
+  callback: (name, args) => new Promise((resolve, reject) => name === "exists" ? fs.exists(...args, resolve)
+    : fs[name](...args, (error, value) => error ? reject(error) : resolve(value))),
+};
+for (const [name, args, result, after] of rows)
+  for (const form of name === "exists" ? ["sync", "callback"] : Object.keys(forms)) {
+    fresh();
+    const paths = args.map((arg, index) => typeof arg === "string" && arg !== "" && (index === 0 || name === "rename" || name === "copyFile") ? "/t/" + arg : arg);
+    let got;
+    try {
+      const value = await forms[form](name, paths);
+      got = name === "exists" ? String(value) : name === "mkdir" && value !== undefined ? "made " + value.slice(3) : "ok";
+    } catch (error) { got = error.code ?? String(error); }
+    const left = tree("/t");
+    if (got !== result || left !== (after ?? ${JSON.stringify(before)})) console.log("wrong: " + form + " " + name + " " + JSON.stringify(args) + ": " + got + " | " + left);
+  }
+fresh();
+const cwd = [fs.mkdirSync("t/e1/x/y", { recursive: true }), fs.mkdirSync("./t/e1/x/z/", { recursive: true }), fs.mkdirSync("./t/e1/x/z/a/b/", { recursive: true })];
+fs.rmSync("t/e1/x", { recursive: true });
+try { fs.renameSync("/", "/t/new"); } catch (error) { console.log(cwd.join(), error.code); }
+try { fs.rmSync("/t/e1"); } catch (error) { console.log(error.message, error.errno < 0, error.syscall); }
+await $\`cd /t && mv f.txt dir && cp a.txt dir && mv e1 e2 && cp -r e2 dir && cp -r e2 dir\`;
+console.log(tree("/t"));
+console.log("done");
+`;
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "main.js"), script);
+    const proc = spawnSync([RUNNER, "--sandbox", join(tmp, "main.js")], { stdout: "pipe", stderr: "pipe" });
+    const actual = normalizeLineEndings(proc.stdout.toString()).split("\n").filter((line) => !/^Running script|^  Lex: /.test(line)).join("\n").trim();
+    const expected = [
+      "t/e1/x,./t/e1/x/z/,./t/e1/x/z/a EBUSY",
+      "ERR_FS_EISDIR: path is a directory, rm '/t/e1' true rm",
+      "a.txt=a dir{a.txt=a e2{e1{}} f.txt=f in.txt=in} e2{e1{}}",
+      "done",
+    ].join("\n");
+    if (proc.exitCode !== 0 || actual !== expected)
+      throw new Error(`fs against Node's results: exit ${proc.exitCode}, ${actual}\n${proc.stderr.toString()}`);
   } finally {
     clean(tmp);
   }
@@ -21968,6 +22134,16 @@ await section("Runner: an invalid config max-fs-* is ignored in host mode and re
     if (sandbox.exitCode !== 1 || sandbox.stdout !== "" ||
         !sandbox.stderr.includes(`Error: Invalid value for "max-fs-bytes" in ${join(tmp, "goccia.json")}: lots`))
       throw new Error(`Sandbox mode should reject an invalid config max-fs-bytes, got (exit ${sandbox.exitCode}):\n${sandbox.stdout}${sandbox.stderr}`);
+    // Neither is one without a value of its own passed over, which would leave the default limit in force.
+    for (const key of ["max-fs-bytes", "max-fs-nodes"]) {
+      for (const value of [null, {}, { "": 1 }, { a: 1 }, []]) {
+        const config = JSON.stringify({ [key]: value });
+        writeFileSync(join(tmp, "goccia.json"), config);
+        const refused = runSandboxCli(["main.js", "--sandbox"], { cwd: tmp });
+        if (refused.exitCode !== 1 || refused.stdout !== "" || !refused.stderr.includes(`"${key}" must be a single value`))
+          throw new Error(`Sandbox mode should reject ${config}, got (exit ${refused.exitCode}):\n${refused.stdout}${refused.stderr}`);
+      }
+    }
   } finally {
     clean(tmp);
   }
@@ -30293,7 +30469,12 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       writeFileSync(join(project, "b.js"), "console.log(2);\n");
       writeFileSync(join(many, "heap.test.js"), 'test("kept", () => { expect({ a: 1 }).toEqual({ a: 1 }); });\n');
       writeFileSync(join(many, "nested.js"), 'import { runScript } from "goccia"; console.log(typeof runScript);\n');
+      const mapped = join(project, "mapped");
+      mkdirSync(mapped);
+      writeFileSync(join(mapped, "goccia.json"), '{"import-map": "../in-pipe.json"}\n');
       const refusals: [string, string, string, string[]][] = [
+        ["a root config's import map", "--import-map", many,
+          [resolve(RUNNER), "--config=project/mapped/goccia.json", "project/b.js", "nested.js"]],
         // the root config's manifest beside the command line's: each file's engine reads both
         ["a root config's manifest beside --modules", "--modules", project,
           [resolve(RUNNER), "--modules=../regular.json", "a.js", "b.js"]],
@@ -30989,7 +31170,7 @@ await section("Runner, TestRunner, BenchmarkRunner and REPL: an error in a globa
       return JSON.parse(stdout).files[0].error;
     };
     const place = (name: string, type: string, message: string, line: number | null, column: number | null) =>
-      ({ type, message, line, column, fileName: join(tmp, name) });
+      ({ type, message, line, column, fileName: join(tmp, name), feature: null });
     const wanted: Array<[string, unknown]> = [
       ["--globals=syntax.js", place("syntax.js", "SyntaxError", "Expected expression", 2, 22)],
       ["--globals=throws.js", place("throws.js", "Error", "from the module", 2, 7)],
@@ -31080,8 +31261,8 @@ await section("Runner, TestRunner, BenchmarkRunner and REPL: a globals or manife
     for (const [option, message] of [["--globals=bad.toml", globals("bad.toml")], ["--modules=bad.toml", manifest("bad.toml")]]) {
       const place = { line: null, column: null };
       for (const [app, entry, expected] of [
-        [RUNNER, "main.js", { type: "SyntaxError", message: message.slice("SyntaxError: ".length, -1), ...place, fileName: "main.js" }],
-        [TESTRUNNER, "main.test.js", { type: "", message: message.slice(0, -1), ...place, fileName: null }],
+        [RUNNER, "main.js", { type: "SyntaxError", message: message.slice("SyntaxError: ".length, -1), ...place, fileName: "main.js", feature: null }],
+        [TESTRUNNER, "main.test.js", { type: "", message: message.slice(0, -1), ...place, fileName: null, feature: null }],
       ] as const) {
         const got = JSON.parse(run([app, entry, option, "--output=json"]).stdout).files[0].error;
         if (!isDeepStrictEqual(got, expected))

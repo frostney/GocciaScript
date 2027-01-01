@@ -57,9 +57,8 @@ build/engine/goccia --test262 --help  # list the test262 host's options
 ```
 
 A command line that cannot be run (status `2` below) is refused before anything runs, with the error, the usage line or
-both on stderr; `--` ends the options, so a file whose name starts with `-` can run. On Windows the binary never
-receives an empty argument: the runtime that splits the command line makes an argument only once it has a character for
-it, and reads `""` as one quote character. `scripts/engine/cli-options-test.sh` checks every refusal and every option.
+both on stderr; `--` ends the options, so a file whose name starts with `-` can run. `scripts/engine/cli-options-test.sh`
+checks every refusal and every option.
 
 Exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#exit-codes); `4` and `9` are its own:
 
@@ -763,12 +762,13 @@ GOCCIA_QJS=/path/to/qjs GOCCIA_WT_DIR=... GOCCIA_JS_DIR=... scripts/engine/wallc
 ```
 
 `gate.sh` writes `build/engine/gate/NEW.json` and compares it with `BASE.json`, failing on a runner error, a 0-test
-run, any `WRAPPER_INFRA` result in `NEW` or `BASE`, a newly failing pair, or a Web Tooling digest mismatch (and noting
+run, any `WRAPPER_INFRA` result in `NEW` or `BASE`, a pair that passed in `BASE` and now fails or did not run, or a Web Tooling bundle that fails, is missing or whose digest `digests.txt` does not expect (and noting
 on stderr when `GOCCIA_WT_DIR` is unset and digests are skipped); `run262.py` caps each host process's address space
 where `RLIMIT_AS` can be lowered and notes on stderr when a platform such as macOS refuses it and runs without that cap.
 `gcstress.sh` runs every bundle with a 256 KB nursery and `--gc-verify`, the scripts in `scripts/engine/regress` (a first line
 `// goccia-flags: ...` adds flags), and `scripts/engine/gcstress-tests.py`, which runs every file under `tests/` plainly and under stress;
-[GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) says what its `BAD`, `FAIL` and `TIMEOUT` lines mean.
+it exits 0 only when every part ran and passed (the AWFY bundles only when given), 1 for a finding and 2 for an incomplete pass, such as one without the bundles.
+[GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) says what its lines and exit statuses mean.
 `scripts/engine/artifact-roundtrip-tests.py` and `scripts/engine/artifact-tamper-tests.py` (see
 [Bytecode files](#bytecode-files)) run with the gate. The digest bundles print `DIGEST n:hash` of each workload's result; `scripts/engine/digests.txt`
 holds the expected lines.
