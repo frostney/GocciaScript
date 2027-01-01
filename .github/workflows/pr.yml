@@ -710,7 +710,13 @@ jobs:
           node-version: 22.12.0
           package-manager-cache: false
 
+      # The scripts install their projects in the temp directory. Windows keeps
+      # its own on the system drive, where npm takes about twice as long as on
+      # the drive of runner.temp.
       - name: Use the package on it
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: bun scripts/test.ts --package "$PACKAGE" node
 
       - name: Set up the current Node.js
@@ -729,6 +735,8 @@ jobs:
         if: runner.os == 'Windows'
         env:
           BROWSERS: webkit
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: bun scripts/test.ts --package "$PACKAGE" browser
 
   test:
