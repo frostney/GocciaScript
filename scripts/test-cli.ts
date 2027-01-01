@@ -2127,7 +2127,7 @@ if (!canCapMemory) {
   // A length above 2**31 - 1 takes fill's sparse path, which assigns every
   // index as a property. That loop is bound only by the JS-controlled length,
   // so the deadline and the instruction budget have to reach it
-  // (PollInterrupt, docs/engine/README.md#execution-limits).
+  // (PollInterrupt, docs/engine/limits-in-built-ins.md).
   const cases: [string, string][] = [
     ["an Array", "const a = new Array(2 ** 31 + 10);\na.fill(1);\n0;\n"],
     ["an array-like", "Array.prototype.fill.call({ length: 2 ** 40 }, 1);\n0;\n"],
