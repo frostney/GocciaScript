@@ -38,7 +38,6 @@ type
     PartType: string;
     Value: string;
     Source: string;
-    UnitIdentifier: string;
   end;
   TIntlFormatPartArray = array of TIntlFormatPart;
 
@@ -91,11 +90,6 @@ type
     Middle: string;
     EndPart: string;
     Pair: string;
-  end;
-
-  TIntlRelativeTimePattern = record
-    Future: string;
-    Past: string;
   end;
 
   TIntlPluralRuleSet = record

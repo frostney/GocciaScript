@@ -1750,15 +1750,7 @@ const
     '      if (!GlobalIsFinite(value)) throw rangeError("Invalid value: " + value);'#10 +
     '      return [value, SingularRelativeTimeUnit(unit)];'#10 +
     '    }'#10 +
-    '    function rtfLocale(s) {'#10 +
-    '      if (s.icuLocale === undefined) {'#10 +
-    '        var l = removeUnicodeExtension(s.locale), px = StringPrototypeIndexOf(l, "-x-");'#10 +
-    '        if (px >= 0) l = StringPrototypeSlice(l, 0, px);'#10 +
-    '        s.icuLocale = l + "-u-nu-" + s.numberingSystem;'#10 +
-    '      }'#10 +
-    '      return s.icuLocale;'#10 +
-    '    }'#10 +
-    '    // the unit''s name for a plural category: English and Polish (as Goccia''s Intl), else the CLDR pattern'#10 +
+    '    // the words without ICU, where every locale resolves to English: a unit for one and for more'#10 +
     '    var EN_UNITS = {'#10 +
     '      long: { second: ["second", "seconds"], minute: ["minute", "minutes"], hour: ["hour", "hours"], day: ["day", "days"],'#10 +
     '        week: ["week", "weeks"], month: ["month", "months"], quarter: ["quarter", "quarters"], year: ["year", "years"] },'#10 +
@@ -1767,79 +1759,78 @@ const
     '      narrow: { second: ["s", "s"], minute: ["m", "m"], hour: ["h", "h"], day: ["d", "d"], week: ["w", "w"],'#10 +
     '        month: ["mo", "mo"], quarter: ["q", "q"], year: ["y", "y"] }'#10 +
     '    };'#10 +
-    '    function plUnit(unit, style, cat) {'#10 +
-    '      var c = cat === "one" ? 0 : cat === "few" ? 1 : cat === "other" ? 3 : 2;'#10 +
-    '      var T = {'#10 +
-    '        second: style === "long" ? ["sekund\u0119", "sekundy", "sekund", "sekundy"] : style === "short" ? ["sek.", "sek.", "sek.", "sek."] : ["s", "s", "s", "s"],'#10 +
-    '        minute: style === "long" ? ["minut\u0119", "minuty", "minut", "minuty"] : ["min", "min", "min", "min"],'#10 +
-    '        hour: style === "long" ? ["godzin\u0119", "godziny", "godzin", "godziny"] : style === "short" ? ["godz.", "godz.", "godz.", "godz."] : ["g.", "g.", "g.", "g."],'#10 +
-    '        day: ["dzie\u0144", "dni", "dni", "dnia"],'#10 +
-    '        week: style === "long" ? ["tydzie\u0144", "tygodnie", "tygodni", "tygodnia"] : ["tydz.", "tyg.", "tyg.", "tyg."],'#10 +
-    '        month: style === "long" ? ["miesi\u0105c", "miesi\u0105ce", "miesi\u0119cy", "miesi\u0105ca"] : ["mies.", "mies.", "mies.", "mies."],'#10 +
-    '        quarter: style === "long" ? ["kwarta\u0142", "kwarta\u0142y", "kwarta\u0142\u00f3w", "kwarta\u0142u"] : ["kw.", "kw.", "kw.", "kw."],'#10 +
-    '        year: ["rok", "lata", "lat", "roku"]'#10 +
-    '      };'#10 +
-    '      return T[unit][c];'#10 +
+    '    function englishWord(style, unit, value) {'#10 +
+    '      if (unit === "second") return value === 0 ? "now" : undefined;'#10 +
+    '      if (unit === "day") return value < 0 ? "yesterday" : value === 0 ? "today" : "tomorrow";'#10 +
+    '      if (unit === "minute" || unit === "hour") return value === 0 ? "this " + unit : undefined;'#10 +
+    '      return (value < 0 ? "last " : value === 0 ? "this " : "next ") + EN_UNITS[style === "long" ? "long" : "short"][unit][0];'#10 +
     '    }'#10 +
-    '    var EN_AUTO = {'#10 +
-    '      second: [null, "now", null], minute: [null, "this minute", null], hour: [null, "this hour", null],'#10 +
-    '      day: ["yesterday", "today", "tomorrow"], week: ["last week", "this week", "next week"],'#10 +
-    '      month: ["last month", "this month", "next month"], quarter: ["last quarter", "this quarter", "next quarter"],'#10 +
-    '      year: ["last year", "this year", "next year"]'#10 +
-    '    };'#10 +
-    '    function rtfNumberFormat(s) {'#10 +
+    '    function rtfNumberFormat(s, numberingSystem) {'#10 +
     '      // 18.5.2 PartitionRelativeTimePattern step 6: the options object is OrdinaryObjectCreate(null), so a property of'#10 +
     '      // Object.prototype is never read as one of its options'#10 +
-    '      if (s.nf === undefined) {'#10 +
+    '      var slot = numberingSystem === s.numberingSystem ? "nf" : "latinFormat";'#10 +
+    '      if (s[slot] === undefined) {'#10 +
     '        var o = rec();'#10 +
-    '        o.numberingSystem = s.numberingSystem;'#10 +
-    '        s.nf = initNumberFormat(removeUnicodeExtension(s.locale), o);'#10 +
+    '        o.numberingSystem = numberingSystem;'#10 +
+    '        s[slot] = initNumberFormat(removeUnicodeExtension(s.locale), o);'#10 +
     '      }'#10 +
-    '      return s.nf;'#10 +
+    '      return s[slot];'#10 +
     '    }'#10 +
-    '    // the parts of value in unit: [type, value, unit] triples (unit set on the number''s parts)'#10 +
-    '    function relativeParts(s, value, unit) {'#10 +
-    '      var lang = StringPrototypeSlice(s.locale, 0, 2), past = value < 0 || (value === 0 && 1 / value < 0);'#10 +
-    '      if (s.numeric === "auto" && lang === "en" && (value === -1 || value === 0 || value === 1)) {'#10 +
-    '        var name = EN_AUTO[unit][value + 1];'#10 +
-    '        if (name !== null) return [["literal", name]];'#10 +
+    '    // the text ICU writes for value in unit with the digits of numberingSystem, undefined where it does not know them'#10 +
+    '    function icuRelativeText(s, value, unit, numberingSystem) {'#10 +
+    '      var l = icuLocale(s);'#10 +
+    '      l = StringPrototypeSlice(l, 0, l.length - s.numberingSystem.length) + numberingSystem;'#10 +
+    '      return intlOp(14, l, value, unit, s.numeric, s.style);'#10 +
+    '    }'#10 +
+    '    // value in unit as text, x being value''s magnitude as text'#10 +
+    '    function relativeText(s, value, unit, x) {'#10 +
+    '      var text = icuRelativeText(s, value, unit, s.numberingSystem);'#10 +
+    '      if (text !== undefined) return text;'#10 +
+    '      var nf = rtfNumberFormat(s, s.numberingSystem);'#10 +
+    '      if (x === undefined) x = FormatNumeric(nf, MathAbs(value));'#10 +
+    '      text = icuRelativeText(s, value, unit, "latn");'#10 +
+    '      if (text !== undefined) {'#10 +
+    '        // an older ICU lacks the digits: its text with its number in ASCII digits, and x in the number''s place'#10 +
+    '        var latin = FormatNumeric(rtfNumberFormat(s, "latn"), MathAbs(value)), at = StringPrototypeIndexOf(text, latin);'#10 +
+    '        if (at < 0 || isWord(s, value, unit)) return text;'#10 +
+    '        return StringPrototypeSlice(text, 0, at) + x + StringPrototypeSlice(text, at + latin.length);'#10 +
     '      }'#10 +
-    '      var nf = rtfNumberFormat(s), x = MathAbs(value), numParts = FormatNumericToParts(nf, x), out = [];'#10 +
-    '      if (lang === "en" || lang === "pl") {'#10 +
-    '        var cat = intlOp(10, s.locale, x, false), word;'#10 +
-    '        if (lang === "en") word = EN_UNITS[s.style][unit][cat === "one" ? 0 : 1];'#10 +
-    '        else word = plUnit(unit, s.style, cat);'#10 +
-    '        if (!past) append(out, ["literal", lang === "pl" ? "za " : "in "]);'#10 +
-    '        for (var i = 0; i < numParts.length; i++) append(out, [numParts[i].type, numParts[i].value, unit]);'#10 +
-    '        append(out, ["literal", " " + word + (past ? (lang === "pl" ? " temu" : " ago") : "")]);'#10 +
-    '        return out;'#10 +
+    '      if (s.numeric === "auto" && (value === -1 || value === 0 || value === 1)) {'#10 +
+    '        text = englishWord(s.style, unit, value);'#10 +
+    '        if (text !== undefined) return text;'#10 +
     '      }'#10 +
-    '      var pat = intlOp(41, s.locale, unit), num = "";'#10 +
-    '      for (i = 0; i < numParts.length; i++) num += numParts[i].value;'#10 +
-    '      var t = pat === undefined ? "{0}" : past ? (pat[1] || pat[0]) : (pat[0] || pat[1]);'#10 +
-    '      var k = StringPrototypeIndexOf(t, "{0}");'#10 +
-    '      if (k < 0) return [["literal", t]];'#10 +
-    '      if (k > 0) append(out, ["literal", StringPrototypeSlice(t, 0, k)]);'#10 +
-    '      for (i = 0; i < numParts.length; i++) append(out, [numParts[i].type, numParts[i].value, unit]);'#10 +
-    '      if (k + 3 < t.length) append(out, ["literal", StringPrototypeSlice(t, k + 3)]);'#10 +
-    '      return out;'#10 +
+    '      x += (s.style === "narrow" ? "" : " ") + EN_UNITS[s.style][unit][x === FormatNumeric(nf, 1) ? 0 : 1];'#10 +
+    '      return value < 0 || (value === 0 && 1 / value < 0) ? x + " ago" : "in " + x;'#10 +
+    '    }'#10 +
+    '    // whether ICU has a word for value, which can hold a digit, as "+2 d." for two days in Norwegian: other digits leave'#10 +
+    '    // a word as it is'#10 +
+    '    function isWord(s, value, unit) {'#10 +
+    '      if (s.numeric !== "auto" || value % 1 !== 0 || MathAbs(value) > 2) return false;'#10 +
+    '      var text = icuRelativeText(s, value, unit, "latn");'#10 +
+    '      return text !== undefined && text === icuRelativeText(s, value, unit, "arab");'#10 +
     '    }'#10 +
     '    method(RelativeTimeFormatProto, "format", { format(value, unit) {'#10 +
-    '      var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.format");'#10 +
-    '      var a = rtfArgs(value, unit), p = relativeParts(s, a[0], a[1]), r = "";'#10 +
-    '      for (var i = 0; i < p.length; i++) r += p[i][1];'#10 +
-    '      return r;'#10 +
+    '      var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.format"), a = rtfArgs(value, unit);'#10 +
+    '      return relativeText(s, a[0], a[1]);'#10 +
     '    } }.format);'#10 +
+    '    // 18.5.2 PartitionRelativeTimePattern: the number''s own parts where the text has it; a word, such as "tomorrow", has none'#10 +
     '    method(RelativeTimeFormatProto, "formatToParts", { formatToParts(value, unit) {'#10 +
-    '      var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.formatToParts");'#10 +
-    '      var a = rtfArgs(value, unit), p = relativeParts(s, a[0], a[1]), out = [];'#10 +
-    '      for (var i = 0; i < p.length; i++) {'#10 +
-    '        var part = {};'#10 +
-    '        cdp(part, "type", p[i][0]);'#10 +
-    '        cdp(part, "value", p[i][1]);'#10 +
-    '        if (p[i].length > 2) cdp(part, "unit", p[i][2]);'#10 +
-    '        cdp(out, i, part);'#10 +
+    '      var s = slotsOf(this, "RelativeTimeFormat", "Intl.RelativeTimeFormat.prototype.formatToParts"), a = rtfArgs(value, unit);'#10 +
+    '      var number = FormatNumericToParts(rtfNumberFormat(s, s.numberingSystem), MathAbs(a[0])), x = "", out = [];'#10 +
+    '      for (var i = 0; i < number.length; i++) x += number[i].value;'#10 +
+    '      var text = relativeText(s, a[0], a[1], x), at = StringPrototypeIndexOf(text, x);'#10 +
+    '      function part(type, value, unit) {'#10 +
+    '        if (value === "") return;'#10 +
+    '        var p = {};'#10 +
+    '        cdp(p, "type", type);'#10 +
+    '        cdp(p, "value", value);'#10 +
+    '        if (unit !== undefined) cdp(p, "unit", unit);'#10 +
+    '        cdp(out, out.length, p);'#10 +
     '      }'#10 +
+    '      if (at < 0 || isWord(s, a[0], a[1])) { part("literal", text); return out; }'#10 +
+    '      part("literal", StringPrototypeSlice(text, 0, at));'#10 +
+    '      for (i = 0; i < number.length; i++) part(number[i].type, number[i].value, a[1]);'#10 +
+    '      part("literal", StringPrototypeSlice(text, at + x.length));'#10 +
     '      return out;'#10 +
     '    } }.formatToParts);'#10 +
     '    method(RelativeTimeFormatProto, "resolvedOptions", { resolvedOptions() {'#10 +

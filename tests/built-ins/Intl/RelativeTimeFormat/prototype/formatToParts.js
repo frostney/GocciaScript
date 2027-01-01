@@ -4,7 +4,8 @@ features: [Intl]
 ---*/
 
 const isIntl = typeof Intl !== "undefined";
-const hasFullICU = isIntl && new Intl.NumberFormat("en-US").format(NaN) === "NaN";
+// without ICU every locale resolves to English
+const hasFullICU = isIntl && new Intl.NumberFormat("fr").resolvedOptions().locale === "fr";
 
 const partsString = (parts) => parts.map((part) => part.value).join("");
 
@@ -59,6 +60,44 @@ describe.runIf(isIntl && typeof Intl.RelativeTimeFormat !== "undefined")("Intl.R
     expect(icuParts.map((part) => part.type)).toEqual(["literal", "integer", "group", "integer", "literal"]);
     expect(icuParts.map((part) => part.value)).toEqual(["dans ", "\u0661", "\u066c", "\u0662\u0663\u0664", " jours"]);
     expect(icuParts.filter((part) => part.type !== "literal").every((part) => part.unit === "day")).toBe(true);
+  });
+
+  test.runIf(hasFullICU)("puts the text around the number in literal parts", () => {
+    expect(new Intl.RelativeTimeFormat("de").formatToParts(-3, "month")).toEqual([
+      { type: "literal", value: "vor " },
+      { type: "integer", value: "3", unit: "month" },
+      { type: "literal", value: " Monaten" },
+    ]);
+    expect(new Intl.RelativeTimeFormat("ja").formatToParts(2, "hour")[0]).toEqual({ type: "integer", value: "2", unit: "hour" });
+  });
+
+  test.runIf(hasFullICU)("returns one literal where the locale's words hold no number", () => {
+    // Arabic has a dual: "in two days" names no 2
+    expect(new Intl.RelativeTimeFormat("ar").formatToParts(2, "day")).toEqual([{ type: "literal", value: "خلال يومين" }]);
+  });
+
+  const words = new Intl.RelativeTimeFormat("nb", { style: "narrow", numeric: "auto" });
+  test.runIf(hasFullICU && words.resolvedOptions().locale === "nb")("returns one literal for a word that holds a digit", () => {
+    for (const value of [-2, 2]) {
+      expect(words.formatToParts(value, "day")).toEqual([{ type: "literal", value: words.format(value, "day") }]);
+      expect(words.format(value, "day").includes("2")).toBe(true);
+    }
+    expect(words.formatToParts(3, "day").some((part) => part.type === "integer")).toBe(true);
+    const newer = new Intl.RelativeTimeFormat("nb", { style: "narrow", numeric: "auto", numberingSystem: "gara" });
+    expect(newer.formatToParts(2, "day")).toEqual([{ type: "literal", value: words.format(2, "day") }]);
+    const english = new Intl.RelativeTimeFormat("en", { numeric: "auto" }).formatToParts(2, "day");
+    expect(english.map((part) => part.type)).toEqual(["literal", "integer", "literal"]);
+  });
+
+  // ICU 74 does not know the digits of "gara"
+  test.runIf(hasFullICU)("finds the number with every numbering system", () => {
+    for (const locale of ["ar", "de"]) {
+      const weeks = new Intl.RelativeTimeFormat(locale, { style: "short", numeric: "auto", numberingSystem: "gara" });
+      const parts = weeks.formatToParts(2, "week");
+      expect([locale, parts.map((part) => part.type)]).toEqual([locale, ["literal", "integer", "literal"]]);
+      expect(parts[1].unit).toBe("week");
+      expect(partsString(parts)).toBe(weeks.format(2, "week"));
+    }
   });
 
   test("returns literal relative names for numeric auto", () => {

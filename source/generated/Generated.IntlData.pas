@@ -11,8 +11,8 @@ interface
 const
   GeneratedIntlDataVersion = '49.0.0';
   GeneratedIntlDataResourceName = 'GOCCIA_CLDR';
-  GeneratedIntlDataSectionCount = 195;
-  GeneratedIntlDataBlobByteCount = 1164793;
+  GeneratedIntlDataSectionCount = 175;
+  GeneratedIntlDataBlobByteCount = 1113324;
 
 implementation
 

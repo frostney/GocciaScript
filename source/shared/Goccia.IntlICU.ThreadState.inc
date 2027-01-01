@@ -2,3 +2,5 @@
   what each kind is for }
 {$IFDEF LAKON}{$ELSE}ThreadStateAddOwned(DateTimeFormatterCache, SizeOf(DateTimeFormatterCache), 'Goccia.IntlICU.DateTimeFormatterCache');{$ENDIF}
 {$IFDEF LAKON}{$ELSE}ThreadStateAddOwned(DateTimeFormatterCacheNext, SizeOf(DateTimeFormatterCacheNext), 'Goccia.IntlICU.DateTimeFormatterCacheNext');{$ENDIF}
+{$IFDEF LAKON}{$ELSE}ThreadStateAddOwned(RelativeTimeFormatterCache, SizeOf(RelativeTimeFormatterCache), 'Goccia.IntlICU.RelativeTimeFormatterCache');{$ENDIF}
+{$IFDEF LAKON}{$ELSE}ThreadStateAddOwned(RelativeTimeFormatterCacheNext, SizeOf(RelativeTimeFormatterCacheNext), 'Goccia.IntlICU.RelativeTimeFormatterCacheNext');{$ENDIF}

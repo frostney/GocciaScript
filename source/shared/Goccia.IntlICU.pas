@@ -97,12 +97,10 @@ function TryICUFormatListToParts(const ALocale: string; const AItems: Goccia.Int
   AListType: TIntlListFormatType; AListStyle: TIntlListFormatStyle;
   out AParts: TIntlFormatPartArray): Boolean;
 
-function TryICUFormatRelativeTime(const ALocale: string; AValue: Double;
-  AUnit: TIntlRelativeTimeUnit; ANumeric: TIntlRelativeTimeNumeric;
-  AStyle: TIntlRelativeTimeStyle; out AFormatted: string): Boolean;
-function TryICUFormatRelativeTimeToParts(const ALocale: string; AValue: Double;
-  AUnit: TIntlRelativeTimeUnit; ANumeric: TIntlRelativeTimeNumeric;
-  AStyle: TIntlRelativeTimeStyle; out AParts: TIntlFormatPartArray): Boolean;
+function TryICUFormatRelativeTime(const ALocale: string;
+  const AValue: Double; const AUnit: TIntlRelativeTimeUnit;
+  const ANumeric: TIntlRelativeTimeNumeric; const AStyle: TIntlRelativeTimeStyle;
+  out AFormatted: string): Boolean;
 
 function TryICUGetDefaultLocale(out ALocale: string): Boolean;
 
@@ -371,19 +369,12 @@ begin
   Result := False;
 end;
 
-function TryICUFormatRelativeTime(const ALocale: string; AValue: Double;
-  AUnit: TIntlRelativeTimeUnit; ANumeric: TIntlRelativeTimeNumeric;
-  AStyle: TIntlRelativeTimeStyle; out AFormatted: string): Boolean;
+function TryICUFormatRelativeTime(const ALocale: string;
+  const AValue: Double; const AUnit: TIntlRelativeTimeUnit;
+  const ANumeric: TIntlRelativeTimeNumeric; const AStyle: TIntlRelativeTimeStyle;
+  out AFormatted: string): Boolean;
 begin
   AFormatted := '';
-  Result := False;
-end;
-
-function TryICUFormatRelativeTimeToParts(const ALocale: string; AValue: Double;
-  AUnit: TIntlRelativeTimeUnit; ANumeric: TIntlRelativeTimeNumeric;
-  AStyle: TIntlRelativeTimeStyle; out AParts: TIntlFormatPartArray): Boolean;
-begin
-  SetLength(AParts, 0);
   Result := False;
 end;
 
@@ -436,8 +427,10 @@ const
   UNUM_MAX_FRACTION_DIGITS = 6;
   UNUM_MIN_FRACTION_DIGITS = 7;
   UNUM_ROUNDING_MODE = 11;
+  UNUM_MINIMUM_GROUPING_DIGITS = 22;
   UNUM_MIN_SIGNIFICANT_DIGITS = 23;
   UNUM_MAX_SIGNIFICANT_DIGITS = 24;
+  UNUM_MINIMUM_GROUPING_DIGITS_AUTO = -2;
   UNUM_ROUND_CEILING = 0;
   UNUM_ROUND_FLOOR = 1;
   UNUM_ROUND_DOWN = 2;
@@ -498,7 +491,6 @@ const
   UFIELD_CATEGORY_DATE = 1;
   UFIELD_CATEGORY_NUMBER = 2;
   UFIELD_CATEGORY_LIST = 3;
-  UFIELD_CATEGORY_RELATIVE_DATETIME = 4;
   UFIELD_CATEGORY_LIST_SPAN = 4099;
   UFIELD_CATEGORY_DATE_INTERVAL_SPAN = 4101;
   UFIELD_CATEGORY_NUMBER_RANGE_SPAN = 4098;
@@ -548,16 +540,7 @@ const
   URELDATEFMT_STYLE_LONG = 0;
   URELDATEFMT_STYLE_SHORT = 1;
   URELDATEFMT_STYLE_NARROW = 2;
-  UDAT_REL_LITERAL_FIELD = 0;
-  UDAT_REL_NUMERIC_FIELD = 1;
-  UDAT_RELATIVE_SECONDS = 0;
-  UDAT_RELATIVE_MINUTES = 1;
-  UDAT_RELATIVE_HOURS = 2;
-  UDAT_RELATIVE_DAYS = 3;
-  UDAT_RELATIVE_WEEKS = 4;
-  UDAT_RELATIVE_MONTHS = 5;
-  UDAT_RELATIVE_YEARS = 6;
-  UDAT_RELATIVE_QUARTERS = 7;
+  UDISPCTX_CAPITALIZATION_NONE = 256;
   UCURR_LONG_NAME = 1;
 
 type
@@ -769,24 +752,10 @@ type
     ANfToAdopt: Pointer; AWidth: LongInt; ACapitalizationContext: LongInt;
     var AStatus: TICUErrorCode): Pointer; cdecl;
   TUreldatefmtClose = procedure(AReldatefmt: Pointer); cdecl;
-  TUreldatefmtFormatNumeric = function(AReldatefmt: Pointer;
-    AOffset: Double; ADirection: LongInt;
-    AResult: PUChar; AResultCapacity: LongInt;
+  { ureldatefmt_format and ureldatefmt_formatNumeric }
+  TUreldatefmtFormat = function(AReldatefmt: Pointer; AOffset: Double;
+    AUnit: LongInt; AResult: PUChar; AResultCapacity: LongInt;
     var AStatus: TICUErrorCode): LongInt; cdecl;
-  TUreldatefmtFormat = function(AReldatefmt: Pointer;
-    AOffset: Double; ADirection: LongInt;
-    AResult: PUChar; AResultCapacity: LongInt;
-    var AStatus: TICUErrorCode): LongInt; cdecl;
-  TUreldatefmtOpenResult = function(var AStatus: TICUErrorCode): Pointer; cdecl;
-  TUreldatefmtCloseResult = procedure(AResult: Pointer); cdecl;
-  TUreldatefmtFormatNumericToResult = procedure(AReldatefmt: Pointer;
-    AOffset: Double; AUnit: LongInt; AResult: Pointer;
-    var AStatus: TICUErrorCode); cdecl;
-  TUreldatefmtFormatToResult = procedure(AReldatefmt: Pointer;
-    AOffset: Double; AUnit: LongInt; AResult: Pointer;
-    var AStatus: TICUErrorCode); cdecl;
-  TUreldatefmtResultAsValue = function(AResult: Pointer;
-    var AStatus: TICUErrorCode): Pointer; cdecl;
   TUnorm2GetInstance = function(var AStatus: TICUErrorCode): Pointer; cdecl;
   TUnorm2Normalize = function(ANormalizer: Pointer; const ASrc: PUChar;
     ASrcLength: LongInt; ADest: PUChar; ADestCapacity: LongInt;
@@ -893,13 +862,8 @@ type
     UlistfmtResultAsValue: TUlistfmtResultAsValue;
     UreldatefmtOpen: TUreldatefmtOpen;
     UreldatefmtClose: TUreldatefmtClose;
-    UreldatefmtFormatNumeric: TUreldatefmtFormatNumeric;
     UreldatefmtFormat: TUreldatefmtFormat;
-    UreldatefmtOpenResult: TUreldatefmtOpenResult;
-    UreldatefmtCloseResult: TUreldatefmtCloseResult;
-    UreldatefmtFormatNumericToResult: TUreldatefmtFormatNumericToResult;
-    UreldatefmtFormatToResult: TUreldatefmtFormatToResult;
-    UreldatefmtResultAsValue: TUreldatefmtResultAsValue;
+    UreldatefmtFormatNumeric: TUreldatefmtFormat;
     Unorm2GetNFCInstance: TUnorm2GetInstance;
     Unorm2GetNFDInstance: TUnorm2GetInstance;
     Unorm2GetNFKCInstance: TUnorm2GetInstance;
@@ -929,12 +893,21 @@ var
   IntlISO8601NamesMissing: Boolean;
 
 const
-  DATE_TIME_FORMATTER_CACHE_SIZE = 8;
+  FORMATTER_CACHE_SIZE = 8;
+  // ICU's URelativeDateTimeUnit
+  RELATIVE_TIME_UNIT_TO_ICU: array[TIntlRelativeTimeUnit] of LongInt = (
+    0, 1, 2, 3, 4, 5, 6, 7);
 
 type
   TCachedDateTimeFormatter = record
     Key: string;
     Formatter: TIntlDateTimeFormatter;
+  end;
+
+  TCachedRelativeTimeFormatter = record
+    Locale: string;
+    Style: TIntlRelativeTimeStyle;
+    Formatter: Pointer;
   end;
 
 threadvar
@@ -943,10 +916,17 @@ threadvar
     it ends (CloseCachedDateTimeFormatters) }
   { thread-owned: ICU formatters, which hold no engine memory and format alike
     for every engine, so the engines of a thread share the eight }
-  DateTimeFormatterCache: array[0..DATE_TIME_FORMATTER_CACHE_SIZE - 1] of
+  DateTimeFormatterCache: array[0..FORMATTER_CACHE_SIZE - 1] of
     TCachedDateTimeFormatter;
   { thread-owned: DateTimeFormatterCache's next slot }
   DateTimeFormatterCacheNext: Integer;
+  { the same for TryKeptRelativeTimeFormatter: opening one takes ICU about
+    15 microseconds, formatting with it one (CloseCachedRelativeTimeFormatters) }
+  { thread-owned: as DateTimeFormatterCache }
+  RelativeTimeFormatterCache: array[0..FORMATTER_CACHE_SIZE - 1] of
+    TCachedRelativeTimeFormatter;
+  { thread-owned: RelativeTimeFormatterCache's next slot }
+  RelativeTimeFormatterCacheNext: Integer;
 
 function ICUSucceeded(const AStatus: TICUErrorCode): Boolean;
 begin
@@ -1268,20 +1248,10 @@ begin
   if Assigned(S) then F.UreldatefmtOpen := TUreldatefmtOpen(S);
   S := ResolveSymbol(AHandle, 'ureldatefmt_close');
   if Assigned(S) then F.UreldatefmtClose := TUreldatefmtClose(S);
-  S := ResolveSymbol(AHandle, 'ureldatefmt_formatNumeric');
-  if Assigned(S) then F.UreldatefmtFormatNumeric := TUreldatefmtFormatNumeric(S);
   S := ResolveSymbol(AHandle, 'ureldatefmt_format');
   if Assigned(S) then F.UreldatefmtFormat := TUreldatefmtFormat(S);
-  S := ResolveSymbol(AHandle, 'ureldatefmt_openResult');
-  if Assigned(S) then F.UreldatefmtOpenResult := TUreldatefmtOpenResult(S);
-  S := ResolveSymbol(AHandle, 'ureldatefmt_closeResult');
-  if Assigned(S) then F.UreldatefmtCloseResult := TUreldatefmtCloseResult(S);
-  S := ResolveSymbol(AHandle, 'ureldatefmt_formatNumericToResult');
-  if Assigned(S) then F.UreldatefmtFormatNumericToResult := TUreldatefmtFormatNumericToResult(S);
-  S := ResolveSymbol(AHandle, 'ureldatefmt_formatToResult');
-  if Assigned(S) then F.UreldatefmtFormatToResult := TUreldatefmtFormatToResult(S);
-  S := ResolveSymbol(AHandle, 'ureldatefmt_resultAsValue');
-  if Assigned(S) then F.UreldatefmtResultAsValue := TUreldatefmtResultAsValue(S);
+  S := ResolveSymbol(AHandle, 'ureldatefmt_formatNumeric');
+  if Assigned(S) then F.UreldatefmtFormatNumeric := TUreldatefmtFormat(S);
   S := ResolveSymbol(AHandle, 'unorm2_getNFCInstance');
   if Assigned(S) then F.Unorm2GetNFCInstance := TUnorm2GetInstance(S);
   S := ResolveSymbol(AHandle, 'unorm2_getNFDInstance');
@@ -1379,7 +1349,6 @@ begin
   AParts[ACount].PartType := APartType;
   AParts[ACount].Value := AValue;
   AParts[ACount].Source := ASource;
-  AParts[ACount].UnitIdentifier := '';
   Inc(ACount);
 end;
 
@@ -1565,12 +1534,12 @@ begin
     Result[I] := Integer(Keys[I] and $FFFFFFFF);
 end;
 
-{ For each segment the index of the span of ACategory, and of AField unless it
-  is negative, that contains it, or -1. Of several the first in AOrder, or in
-  ASpans when AOrder is nil: each span takes the segments no earlier one took,
-  and Next leads past those, so no segment is looked at for every span }
+{ For each segment the index of the span of ACategory that contains it, or -1.
+  Of several the first in AOrder, or in ASpans when AOrder is nil: each span
+  takes the segments no earlier one took, and Next leads past those, so no
+  segment is looked at for every span }
 function ContainingSpans(const ASpans: TICUFieldSpanArray;
-  const AOrder: TIndexArray; const ACategory, AField: Integer;
+  const AOrder: TIndexArray; const ACategory: Integer;
   const AStarts: TIndexArray): TIndexArray;
 var
   Next: TIndexArray;
@@ -1602,7 +1571,6 @@ begin
     else
       SpanIndex := AOrder[I];
     if (ASpans[SpanIndex].Category <> ACategory) or
-       ((AField >= 0) and (ASpans[SpanIndex].Field <> AField)) or
        (ASpans[SpanIndex].StartIndex > AStarts[SegmentCount]) then
       Continue;
     Segment := NextFree(SegmentAt(AStarts, ASpans[SpanIndex].StartIndex));
@@ -1641,9 +1609,9 @@ var
 begin
   Starts := SegmentStarts(ASpans, Length(AFormatted));
   FieldSpans := ContainingSpans(ASpans, SpansByLength(ASpans), AFieldCategory,
-    -1, Starts);
+    Starts);
   if ARangeSpanCategory <> 0 then
-    RangeSpans := ContainingSpans(ASpans, nil, ARangeSpanCategory, -1, Starts);
+    RangeSpans := ContainingSpans(ASpans, nil, ARangeSpanCategory, Starts);
 
   SetLength(AParts, Length(FieldSpans));
   Count := 0;
@@ -1662,51 +1630,6 @@ begin
     end;
     AppendFormatPart(AParts, Count,
       SegmentPartType(ASpans, FieldSpans[I], Value, AMapper), Value, Source);
-  end;
-  SetLength(AParts, Count);
-  Result := True;
-end;
-
-function BuildRelativeTimePartsFromFieldSpans(const AFormatted: string;
-  const ASpans: TICUFieldSpanArray; const AUnitIdentifier: string;
-  out AParts: TIntlFormatPartArray): Boolean;
-var
-  Spans: TICUFieldSpanArray;
-  Starts, NumberSpans, NumericSpans: TIndexArray;
-  I, SpanCount, Count: Integer;
-  PartType, Value: string;
-begin
-  { the number and its fields alone cut the text }
-  SetLength(Spans, Length(ASpans));
-  SpanCount := 0;
-  for I := 0 to High(ASpans) do
-    if (ASpans[I].Category = UFIELD_CATEGORY_NUMBER) or
-       ((ASpans[I].Category = UFIELD_CATEGORY_RELATIVE_DATETIME) and
-        (ASpans[I].Field = UDAT_REL_NUMERIC_FIELD)) then
-    begin
-      Spans[SpanCount] := ASpans[I];
-      Inc(SpanCount);
-    end;
-  SetLength(Spans, SpanCount);
-
-  Starts := SegmentStarts(Spans, Length(AFormatted));
-  NumberSpans := ContainingSpans(Spans, SpansByLength(Spans),
-    UFIELD_CATEGORY_NUMBER, -1, Starts);
-  NumericSpans := ContainingSpans(Spans, nil, UFIELD_CATEGORY_RELATIVE_DATETIME,
-    UDAT_REL_NUMERIC_FIELD, Starts);
-
-  SetLength(AParts, Length(NumberSpans));
-  Count := 0;
-  for I := 0 to High(NumberSpans) do
-  begin
-    Value := Copy(AFormatted, Starts[I] + 1, Starts[I + 1] - Starts[I]);
-    PartType := SegmentPartType(Spans, NumberSpans[I], Value,
-      NumberFieldToPartType);
-    if (PartType = 'literal') and (NumericSpans[I] >= 0) then
-      PartType := 'integer';
-    AppendFormatPart(AParts, Count, PartType, Value, '');
-    if (NumericSpans[I] >= 0) and (PartType <> 'literal') then
-      AParts[Count - 1].UnitIdentifier := AUnitIdentifier;
   end;
   SetLength(AParts, Count);
   Result := True;
@@ -3788,7 +3711,7 @@ begin
   if not Result then
     Exit;
   Index := DateTimeFormatterCacheNext;
-  DateTimeFormatterCacheNext := (Index + 1) mod DATE_TIME_FORMATTER_CACHE_SIZE;
+  DateTimeFormatterCacheNext := (Index + 1) mod FORMATTER_CACHE_SIZE;
   ICUCloseDateTimeFormatter(DateTimeFormatterCache[Index].Formatter);
   DateTimeFormatterCache[Index].Key := Key;
   DateTimeFormatterCache[Index].Formatter := AFormatter;
@@ -4027,7 +3950,6 @@ begin
       AParts[P].PartType := 'era';
       AParts[P].Value := '';
       AParts[P].Source := '';
-      AParts[P].UnitIdentifier := '';
       if Run = 4 then
         AWidth := UDAT_ERA_NAMES;
       Exit(True);
@@ -5182,158 +5104,131 @@ begin
   end;
 end;
 
-function RelativeTimeUnitToICU(AUnit: TIntlRelativeTimeUnit): LongInt;
-begin
-  case AUnit of
-    irtuSecond: Result := UDAT_RELATIVE_SECONDS;
-    irtuMinute: Result := UDAT_RELATIVE_MINUTES;
-    irtuHour: Result := UDAT_RELATIVE_HOURS;
-    irtuDay: Result := UDAT_RELATIVE_DAYS;
-    irtuWeek: Result := UDAT_RELATIVE_WEEKS;
-    irtuMonth: Result := UDAT_RELATIVE_MONTHS;
-    irtuYear: Result := UDAT_RELATIVE_YEARS;
-    irtuQuarter: Result := UDAT_RELATIVE_QUARTERS;
-  else
-    Result := UDAT_RELATIVE_DAYS;
-  end;
-end;
-
-function RelativeTimeUnitToPartUnit(AUnit: TIntlRelativeTimeUnit): string;
-begin
-  case AUnit of
-    irtuSecond: Result := 'second';
-    irtuMinute: Result := 'minute';
-    irtuHour: Result := 'hour';
-    irtuDay: Result := 'day';
-    irtuWeek: Result := 'week';
-    irtuMonth: Result := 'month';
-    irtuQuarter: Result := 'quarter';
-    irtuYear: Result := 'year';
-  else
-    Result := 'day';
-  end;
-end;
-
-function TryICUFormatRelativeTime(const ALocale: string; AValue: Double;
-  AUnit: TIntlRelativeTimeUnit; ANumeric: TIntlRelativeTimeNumeric;
-  AStyle: TIntlRelativeTimeStyle; out AFormatted: string): Boolean;
+{ ECMA-402 ES2026 §18.5.2 PartitionRelativeTimePattern formats the number as an
+  Intl.NumberFormat without options does: the locale's own minimum of grouped
+  digits, half away from zero. ICU's default for a relative time rounds half to
+  even and groups 1000 in every locale. }
+function OpenRelativeTimeFormatter(const ALocale: string;
+  const AStyle: TIntlRelativeTimeStyle; out AFormatter: Pointer): Boolean;
 var
   Status: TICUErrorCode;
-  Reldatefmt: Pointer;
-  Buffer: array[0..FORMAT_BUFFER_CAPACITY - 1] of WideChar;
-  ResultLen: LongInt;
+  NumberFormatter: Pointer;
   LocaleBytes: TBytes;
+begin
+  AFormatter := nil;
+  Result := False;
+  if not Assigned(IntlFunctions.UreldatefmtOpen) or
+     not Assigned(IntlFunctions.UreldatefmtClose) or
+     not Assigned(IntlFunctions.UnumSetAttribute) or
+     not TryEncodeASCIIBytes(ALocale, LocaleBytes) then
+    Exit;
+
+  Status := ICU_SUCCESS;
+  NumberFormatter := IntlFunctions.UnumOpen(UNUM_DECIMAL_NUMBER_STYLE, nil, 0,
+    BytePointer(LocaleBytes), nil, Status);
+  if not ICUSucceeded(Status) or not Assigned(NumberFormatter) then
+    Exit;
+  IntlFunctions.UnumSetAttribute(NumberFormatter, UNUM_ROUNDING_MODE,
+    UNUM_ROUND_HALFUP);
+  IntlFunctions.UnumSetAttribute(NumberFormatter, UNUM_MINIMUM_GROUPING_DIGITS,
+    UNUM_MINIMUM_GROUPING_DIGITS_AUTO);
+
+  // the relative time formatter owns the number formatter from here on
+  AFormatter := IntlFunctions.UreldatefmtOpen(BytePointer(LocaleBytes),
+    NumberFormatter, RelativeTimeStyleToICU(AStyle),
+    UDISPCTX_CAPITALIZATION_NONE, Status);
+  Result := ICUSucceeded(Status) and Assigned(AFormatter);
+end;
+
+procedure CloseRelativeTimeFormatter(var AFormatter: Pointer);
+begin
+  if Assigned(AFormatter) then
+    IntlFunctions.UreldatefmtClose(AFormatter);
+  AFormatter := nil;
+end;
+
+{ A formatter for ALocale and AStyle, kept or opened and kept in place of the
+  oldest. }
+function TryKeptRelativeTimeFormatter(const ALocale: string;
+  const AStyle: TIntlRelativeTimeStyle; out AFormatter: Pointer): Boolean;
+var
+  Index: Integer;
+begin
+  for Index := Low(RelativeTimeFormatterCache) to
+    High(RelativeTimeFormatterCache) do
+    if Assigned(RelativeTimeFormatterCache[Index].Formatter) and
+       (RelativeTimeFormatterCache[Index].Style = AStyle) and
+       (RelativeTimeFormatterCache[Index].Locale = ALocale) then
+    begin
+      AFormatter := RelativeTimeFormatterCache[Index].Formatter;
+      Exit(True);
+    end;
+
+  Result := OpenRelativeTimeFormatter(ALocale, AStyle, AFormatter);
+  if not Result then
+    Exit;
+  Index := RelativeTimeFormatterCacheNext;
+  RelativeTimeFormatterCacheNext := (Index + 1) mod FORMATTER_CACHE_SIZE;
+  CloseRelativeTimeFormatter(RelativeTimeFormatterCache[Index].Formatter);
+  RelativeTimeFormatterCache[Index].Locale := ALocale;
+  RelativeTimeFormatterCache[Index].Style := AStyle;
+  RelativeTimeFormatterCache[Index].Formatter := AFormatter;
+end;
+
+procedure CloseCachedRelativeTimeFormatters;
+var
+  Index: Integer;
+begin
+  for Index := Low(RelativeTimeFormatterCache) to
+    High(RelativeTimeFormatterCache) do
+  begin
+    CloseRelativeTimeFormatter(RelativeTimeFormatterCache[Index].Formatter);
+    RelativeTimeFormatterCache[Index].Locale := '';
+  end;
+  RelativeTimeFormatterCacheNext := 0;
+end;
+
+function TryICUFormatRelativeTime(const ALocale: string;
+  const AValue: Double; const AUnit: TIntlRelativeTimeUnit;
+  const ANumeric: TIntlRelativeTimeNumeric; const AStyle: TIntlRelativeTimeStyle;
+  out AFormatted: string): Boolean;
+var
+  Status: TICUErrorCode;
+  Formatter: Pointer;
+  FormatRelativeTime: TUreldatefmtFormat;
+  TextLength: LongInt;
 begin
   Result := False;
   AFormatted := '';
-
-  if not EnsureLoaded then
+  if not EnsureLoaded or
+     not Assigned(IntlFunctions.UreldatefmtFormat) or
+     not Assigned(IntlFunctions.UreldatefmtFormatNumeric) or
+     not TryKeptRelativeTimeFormatter(ALocale, AStyle, Formatter) then
     Exit;
 
-  if not Assigned(IntlFunctions.UreldatefmtOpen) or
-     not Assigned(IntlFunctions.UreldatefmtClose) or
-     not Assigned(IntlFunctions.UreldatefmtFormatNumeric) then
-    Exit;
+  // only a whole number has a word; ICU would take one for 1.001 too
+  if (ANumeric = irtnAuto) and (Frac(AValue) = 0) then
+    FormatRelativeTime := IntlFunctions.UreldatefmtFormat
+  else
+    FormatRelativeTime := IntlFunctions.UreldatefmtFormatNumeric;
 
-  if (ANumeric = irtnAuto) and not Assigned(IntlFunctions.UreldatefmtFormat) then
-    Exit;
-
-  if not TryEncodeASCIIBytes(ALocale, LocaleBytes) then
-    Exit;
+  SetLength(AFormatted, FORMAT_BUFFER_CAPACITY);
   Status := ICU_SUCCESS;
-  Reldatefmt := IntlFunctions.UreldatefmtOpen(BytePointer(LocaleBytes),
-    nil, RelativeTimeStyleToICU(AStyle), 0, Status);
-  if not ICUSucceeded(Status) or not Assigned(Reldatefmt) then
-    Exit;
-
-  try
-    FillChar(Buffer, SizeOf(Buffer), 0);
+  TextLength := FormatRelativeTime(Formatter, AValue,
+    RELATIVE_TIME_UNIT_TO_ICU[AUnit], PWideChar(AFormatted),
+    Length(AFormatted), Status);
+  if Status = ICU_BUFFER_OVERFLOW then
+  begin
+    SetLength(AFormatted, TextLength);
     Status := ICU_SUCCESS;
-    if ANumeric = irtnAuto then
-      ResultLen := IntlFunctions.UreldatefmtFormat(Reldatefmt,
-        AValue, RelativeTimeUnitToICU(AUnit),
-        @Buffer[0], FORMAT_BUFFER_CAPACITY, Status)
-    else
-      ResultLen := IntlFunctions.UreldatefmtFormatNumeric(Reldatefmt,
-        AValue, RelativeTimeUnitToICU(AUnit),
-        @Buffer[0], FORMAT_BUFFER_CAPACITY, Status);
-    if not ICUSucceeded(Status) or (ResultLen <= 0) then
-      Exit;
-
-    AFormatted := UnicodeToString(Buffer, ResultLen);
-    Result := True;
-  finally
-    IntlFunctions.UreldatefmtClose(Reldatefmt);
+    TextLength := FormatRelativeTime(Formatter, AValue,
+      RELATIVE_TIME_UNIT_TO_ICU[AUnit], PWideChar(AFormatted),
+      Length(AFormatted), Status);
   end;
-end;
-
-function TryICUFormatRelativeTimeToParts(const ALocale: string; AValue: Double;
-  AUnit: TIntlRelativeTimeUnit; ANumeric: TIntlRelativeTimeNumeric;
-  AStyle: TIntlRelativeTimeStyle; out AParts: TIntlFormatPartArray): Boolean;
-var
-  Status: TICUErrorCode;
-  Reldatefmt, RelativeResult, FormattedValue: Pointer;
-  LocaleBytes: TBytes;
-  Formatted: string;
-  Spans: TICUFieldSpanArray;
-begin
-  Result := False;
-  SetLength(AParts, 0);
-
-  if not EnsureLoaded then
-    Exit;
-
-  if not Assigned(IntlFunctions.UreldatefmtOpen) or
-     not Assigned(IntlFunctions.UreldatefmtClose) or
-     not Assigned(IntlFunctions.UreldatefmtOpenResult) or
-     not Assigned(IntlFunctions.UreldatefmtCloseResult) or
-     not Assigned(IntlFunctions.UreldatefmtFormatNumericToResult) or
-     not Assigned(IntlFunctions.UreldatefmtResultAsValue) then
-    Exit;
-
-  if (ANumeric = irtnAuto) and not Assigned(IntlFunctions.UreldatefmtFormatToResult) then
-    Exit;
-
-  if not TryEncodeASCIIBytes(ALocale, LocaleBytes) then
-    Exit;
-  Status := ICU_SUCCESS;
-  Reldatefmt := IntlFunctions.UreldatefmtOpen(BytePointer(LocaleBytes),
-    nil, RelativeTimeStyleToICU(AStyle), 0, Status);
-  if not ICUSucceeded(Status) or not Assigned(Reldatefmt) then
-    Exit;
-
-  try
-    Status := ICU_SUCCESS;
-    RelativeResult := IntlFunctions.UreldatefmtOpenResult(Status);
-    if not ICUSucceeded(Status) or not Assigned(RelativeResult) then
-      Exit;
-    try
-      Status := ICU_SUCCESS;
-      if ANumeric = irtnAuto then
-        IntlFunctions.UreldatefmtFormatToResult(Reldatefmt,
-          AValue, RelativeTimeUnitToICU(AUnit), RelativeResult, Status)
-      else
-        IntlFunctions.UreldatefmtFormatNumericToResult(Reldatefmt,
-          AValue, RelativeTimeUnitToICU(AUnit), RelativeResult, Status);
-      if not ICUSucceeded(Status) then
-        Exit;
-
-      Status := ICU_SUCCESS;
-      FormattedValue := IntlFunctions.UreldatefmtResultAsValue(RelativeResult, Status);
-      if not ICUSucceeded(Status) or not Assigned(FormattedValue) then
-        Exit;
-
-      if not FormattedValueToFieldSpans(FormattedValue, Formatted, Spans) then
-        Exit;
-
-      Result := BuildRelativeTimePartsFromFieldSpans(string(Formatted),
-        Spans, RelativeTimeUnitToPartUnit(AUnit), AParts);
-    finally
-      IntlFunctions.UreldatefmtCloseResult(RelativeResult);
-    end;
-  finally
-    IntlFunctions.UreldatefmtClose(Reldatefmt);
-  end;
+  Result := ICUSucceeded(Status);
+  if not Result then
+    TextLength := 0;
+  SetLength(AFormatted, TextLength);
 end;
 
 function TryICUGetDefaultLocale(out ALocale: string): Boolean;
@@ -5439,9 +5334,11 @@ initialization
   IntlLoadSucceeded := False;
   FillChar(IntlFunctions, SizeOf(IntlFunctions), 0);
   RegisterThreadvarCleanup(@CloseCachedDateTimeFormatters);
+  RegisterThreadvarCleanup(@CloseCachedRelativeTimeFormatters);
 
 finalization
   CloseCachedDateTimeFormatters;
+  CloseCachedRelativeTimeFormatters;
   CriticalSectionDone(IntlInitLock);
 
 {$ENDIF}
