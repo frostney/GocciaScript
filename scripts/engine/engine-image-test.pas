@@ -79,6 +79,14 @@ begin
   Result := True;
 end;
 
+{ a build whose first capture alone leaves a global pointing at its memory }
+function BuildLeakyOnce(Data: Pointer; var Err: UnicodeString): Boolean;
+begin
+  EngineInit;
+  if InterLockedIncrement(PLongInt(Data)^) = 2 then Leaked := GetMem(64);
+  Result := True;
+end;
+
 { a build that fails after the warm-up (the first build of a capture), with a reason made as it fails }
 function BuildFailing(Data: Pointer; var Err: UnicodeString): Boolean;
 var N: LongInt;
@@ -863,6 +871,14 @@ begin
     try
       if Image.Available then Fail('an image whose builds left a global pointing at their memory was taken')
       else if Pos('globals', Image.Reason) = 0 then Fail('leaky image refused for another reason: ' + Image.Reason);
+    finally
+      Image.Free;
+    end;
+    Leaked := nil;
+    Calls := 0;
+    Image := TEngineImage.Create(@BuildLeakyOnce, @TeardownBare, @Calls);
+    try
+      if Image.Available then Fail('an image was taken whose first build alone left a global pointing at its memory');
     finally
       Image.Free;
     end;

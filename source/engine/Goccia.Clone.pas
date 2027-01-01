@@ -1011,7 +1011,7 @@ begin
       {$IFDEF LINUX}
       { a global that holds a build's memory points into each build's arena once that build is made. One that does so
         for a single arena holds a number that reads as an address by chance, as the RTL heap's map of its free blocks
-        can }
+        can. Memory that a single build keeps is refused below: its blocks differ from the others' }
       W0 := PtrUInt(SlotBase(T[K].Slot));
       if K = 0 then Leaks := GlobalsPointingInto(Globals, W0, W0 + Slots[T[K].Slot].Top)
       else if Leaks <> nil then Leaks := InBoth(Leaks, GlobalsPointingInto(Globals, W0, W0 + Slots[T[K].Slot].Top));
