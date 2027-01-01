@@ -61,7 +61,7 @@ Function and class declarations, blocks, export wrappers, directives (`"use stri
 
 ### Ignore comments
 
-Istanbul's comments leave code out of every count. A line comment works too, and a reason may follow: `// istanbul ignore next: only on Windows`.
+Istanbul's comments leave code out of every count. A line comment works too, as does an [HTML-like comment](language.md#annex-b-web-browser-legacy-features), and a reason may follow: `// istanbul ignore next: only on Windows`.
 
 | Comment | Leaves out |
 |---------|------------|

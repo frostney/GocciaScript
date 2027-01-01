@@ -22,8 +22,10 @@ type
     itself. Recording here keeps that classification in the one place that
     already makes it. A hashbang is a comment too (ES2026 §12.5), recorded
     under its own kind because it is legal only at the very start of the
-    source. }
-  TGocciaCommentKind = (gckLine, gckBlock, gckHashbang);
+    source. An HTML-like comment (B.1.1) is a line comment with a longer mark:
+    gckHTMLOpen starts with `<!--`, gckHTMLClose with `-->`. }
+  TGocciaCommentKind = (gckLine, gckBlock, gckHashbang, gckHTMLOpen,
+    gckHTMLClose);
 
   TGocciaCommentSpan = record
     Kind: TGocciaCommentKind;
@@ -176,6 +178,7 @@ type
     procedure SkipHashbang;
     procedure SkipComment;
     procedure SkipBlockComment;
+    procedure SkipHTMLComment(const AKind: TGocciaCommentKind);
     procedure SkipUntilLineTerminator;
     function ConsumeWhitespaceCodePoint: Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function IsLineTerminator: Boolean; {$IFDEF FPC}inline;{$ENDIF}
@@ -1162,23 +1165,13 @@ begin
       '<':
         if (FCurrent + 3 <= FLimit) and (FSource[FCurrent + 1] = '!') and
            (FSource[FCurrent + 2] = '-') and (FSource[FCurrent + 3] = '-') then
-        begin
-          if not FHTMLCommentRead then
-            FHTMLCommentOffset := FCurrent - 1;
-          FHTMLCommentRead := True;
-          SkipUntilLineTerminator;
-        end
+          SkipHTMLComment(gckHTMLOpen)
         else
           Break;
       '-':
         if LineStart and (FCurrent + 2 <= FLimit) and
            (FSource[FCurrent + 1] = '-') and (FSource[FCurrent + 2] = '>') then
-        begin
-          if not FHTMLCommentRead then
-            FHTMLCommentOffset := FCurrent - 1;
-          FHTMLCommentRead := True;
-          SkipUntilLineTerminator;
-        end
+          SkipHTMLComment(gckHTMLClose)
         else
           Break;
     else
@@ -1186,6 +1179,19 @@ begin
         Break;
     end;
   end;
+end;
+
+procedure TGocciaLexer.SkipHTMLComment(const AKind: TGocciaCommentKind);
+var
+  StartOffset: Integer;
+begin
+  StartOffset := FCurrent - 1;
+  if not FHTMLCommentRead then
+    FHTMLCommentOffset := StartOffset;
+  FHTMLCommentRead := True;
+  SkipUntilLineTerminator;
+  if FCollectComments then
+    RecordComment(AKind, StartOffset, FCurrent - 1);
 end;
 
 procedure TGocciaLexer.SkipUntilLineTerminator;
@@ -1281,17 +1287,18 @@ end;
 function ReadCoverageHint(const ASource: string;
   const AComment: TGocciaCommentSpan;
   out AKind: TGocciaCoverageHintKind): Boolean;
+const
+  OPENING_LENGTHS: array[TGocciaCommentKind] of Integer =
+    (Length('//'), Length('/*'), Length('#!'), Length('<!--'), Length('-->'));
+var
+  TextEnd: Integer;
 begin
-  case AComment.Kind of
-    gckLine:
-      Result := ReadCoverageHint(ASource, AComment.StartOffset + 2,
-        AComment.EndOffset, AKind);
-    gckBlock:
-      Result := ReadCoverageHint(ASource, AComment.StartOffset + 2,
-        AComment.EndOffset - 2, AKind);
-  else
-    Result := False;
-  end;
+  TextEnd := AComment.EndOffset;
+  if AComment.Kind = gckBlock then
+    Dec(TextEnd, Length('*/'));
+  Result := (AComment.Kind <> gckHashbang) and
+    ReadCoverageHint(ASource,
+      AComment.StartOffset + OPENING_LENGTHS[AComment.Kind], TextEnd, AKind);
 end;
 
 // A hint's offset is the next token's: where the run of comments and

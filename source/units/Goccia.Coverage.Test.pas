@@ -6,6 +6,7 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.Coverage,
   Goccia.SourceMap,
@@ -25,6 +26,7 @@ type
     procedure TestMergeAdoptsUnknownFiles;
     procedure TestExcludingAFileDropsItsRecord;
     procedure TestMergeDropsAFileThatTheSourceExcludes;
+    procedure TestMergeExcludesNoFileOfTheSameNameElsewhere;
     procedure TestRegisteringASiteTwiceReturnsOneIndex;
     procedure TestLineCountIsTheMostAmongStatementsStartingOnIt;
     procedure TestLinesAreOnlyThoseAStatementStartsOn;
@@ -69,6 +71,8 @@ begin
     TestExcludingAFileDropsItsRecord);
   Test('MergeFrom drops a file that the source excludes',
     TestMergeDropsAFileThatTheSourceExcludes);
+  Test('MergeFrom excludes no file of the same name in the working directory',
+    TestMergeExcludesNoFileOfTheSameNameElsewhere);
   Test('registering a site twice returns one index',
     TestRegisteringASiteTwiceReturnsOneIndex);
   Test('a line counts the most among the statements starting on it',
@@ -317,17 +321,59 @@ end;
 procedure TTestCoverage.TestExcludingAFileDropsItsRecord;
 var
   Tracker: TGocciaCoverageTracker;
+  Serial: Integer;
 begin
   Tracker := TGocciaCoverageTracker.Create;
   try
     Tracker.RegisterStatement(WORKER_FILE, Loc(1, 0, 1, 4));
+    Serial := Tracker.Serial;
     Tracker.ExcludeFile(WORKER_FILE);
+    { The VM keeps a record for as long as the serial stays. }
+    Expect<Boolean>(Tracker.Serial = Serial).ToBe(False);
     Tracker.RecordStatementHit(WORKER_FILE, 0);
     Tracker.RegisterSourceFile(WORKER_FILE);
     Tracker.RegisterSourceFile(ExpandFileName(WORKER_FILE));
     Expect<Boolean>(Assigned(Tracker.GetFileCoverage(WORKER_FILE))).ToBe(False);
   finally
     Tracker.Free;
+  end;
+end;
+
+procedure TTestCoverage.TestMergeExcludesNoFileOfTheSameNameElsewhere;
+var
+  Merged, Worker: TGocciaCoverageTracker;
+  Root, Inner, OldDirectory: string;
+
+  function SourceIn(const ADirectory: string): string;
+  begin
+    Result := IncludeTrailingPathDelimiter(ADirectory) + 'same.js';
+  end;
+
+begin
+  { The report's keys are relative to the repository, here to Root, and the
+    working directory is one below it. }
+  Root := CreateUniqueTempDir('goccia-coverage-');
+  Inner := IncludeTrailingPathDelimiter(Root) + 'inner';
+  OldDirectory := GetCurrentDir;
+  Merged := TGocciaCoverageTracker.Create;
+  Worker := TGocciaCoverageTracker.Create;
+  try
+    ForceDirectories(IncludeTrailingPathDelimiter(Root) + '.git');
+    ForceDirectories(Inner);
+    FileClose(FileCreate(SourceIn(Root)));
+    FileClose(FileCreate(SourceIn(Inner)));
+    SetCurrentDir(Inner);
+    Merged.RegisterSourceFile(SourceIn(Root));
+    Merged.RegisterSourceFile(SourceIn(Inner));
+    Worker.ExcludeFile(SourceIn(Root));
+    Merged.MergeFrom(Worker);
+    Expect<Boolean>(Merged.Files.ContainsKey('same.js')).ToBe(False);
+    Expect<Boolean>(Merged.Files.ContainsKey('inner/same.js')).ToBe(True);
+  finally
+    SetCurrentDir(OldDirectory);
+    Worker.Free;
+    Merged.Free;
+    RemoveTempTree(Root);
   end;
 end;
 

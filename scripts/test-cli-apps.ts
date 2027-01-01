@@ -8864,11 +8864,11 @@ await section("Coverage: Istanbul's ignore comments...", async () => {
       branches: Object.keys(file.branchMap).map((key) =>
         `${file.branchMap[key].type} ${file.branchMap[key].locations.map((loc: any, path: number) => `${at(loc)} x${file.b[key][path]}`).join(", ")}`),
     });
-    const report = async (name: string, lines: string[]) => {
+    const report = async (name: string, lines: string[], ...modes: string[]) => {
       const sourcePath = join(tmp, name);
       writeFileSync(sourcePath, lines.join("\n") + "\n");
       const jsonPath = join(tmp, `${name}.json`);
-      await $`${RUNNER} ${flags} --coverage-output=${jsonPath} ${sourcePath}`.quiet();
+      await $`${RUNNER} ${flags} ${modes} --coverage-output=${jsonPath} ${sourcePath}`.quiet();
       return shape(coverageEntryFor(jsonPath, sourcePath));
     };
     const expectShape = (what: string, actual: unknown, expected: unknown) => {
@@ -8943,6 +8943,21 @@ await section("Coverage: Istanbul's ignore comments...", async () => {
       statements: ["1:11-1:12 x1"],
       functions: [],
       branches: ["binary-expr 2:57-2:59 x1, 2:63-2:69 x1"],
+    });
+
+    console.log("Loader: coverage reads an ignore comment in an HTML-like comment...");
+    expectShape("The HTML-like ignore comments", await report("html-like.js", [
+      "const on = 1; <!-- istanbul ignore next",
+      "function skipped() { return on; }",
+      "on;",
+      "--> istanbul ignore next: as is this one",
+      "if (on) skipped();",
+      "(function <!-- the name is on the next line",
+      "  named() {})();",
+    ], "--compat-annex-b"), {
+      statements: ["1:11-1:12 x1", "3:0-3:3 x1", "6:0-7:16 x1"],
+      functions: ["named 7:2-7:7 x1"],
+      branches: [],
     });
 
     console.log("Loader: coverage of a JSX file reads its ignore comments...");

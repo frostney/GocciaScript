@@ -203,6 +203,8 @@ type
     { AFilePath must already be canonical. }
     function GetOrCreateFile(const AFilePath: string): TGocciaFileCoverage;
     function CanonicalizePath(const AFilePath: string): string;
+    { A key is relative to the repository, so reading one as a path again could name another file. }
+    procedure ExcludeCanonical(const ACanonical: string);
   public
     class function Instance: TGocciaCoverageTracker;
     class procedure Initialize;
@@ -213,10 +215,10 @@ type
 
     { Make sure the file has a record, so a report lists it even when it has no statements. }
     procedure RegisterSourceFile(const AFilePath: string);
-    { Leave the file named AFilePath out of
-      every report: its hits are recorded nowhere, and a record it has goes.
-      For engine code that runs as bytecode, such as a bootstrap shim, and
-      for a file whose `istanbul ignore file` comment asks for it. }
+    { Leave the file named AFilePath out of every report: its hits are
+      recorded nowhere, and a record it has goes. For engine code that runs
+      as bytecode, such as a bootstrap shim, and for a file whose
+      `istanbul ignore file` comment asks for it. }
     procedure ExcludeFile(const AFilePath: string);
 
     { Canonicalize AFilePath, then resolve it to its coverage record, creating it. The record is the handle the
@@ -254,7 +256,8 @@ type
 
     property Files: TGocciaCoverageFileMap read FFiles;
     property Enabled: Boolean read FEnabled write FEnabled;
-    { unique among the trackers of the process: a cache of a tracker's records tells it from a later one at its address }
+    { Unique in the process, and a new one when a record of the tracker goes: a cache of a tracker's records is valid
+      while it has the tracker's serial. }
     property Serial: Integer read FSerial;
   end;
 
@@ -415,10 +418,17 @@ begin
     ((AChar >= 'a') and (AChar <= 'z')) or (AChar = '_') or (AChar = '$') or (Ord(AChar) >= $80);
 end;
 
-{ the offset (0-based) after the whitespace and comments that start at AOffset }
+{ the offset (0-based) after the whitespace and comments that start at AOffset, which is before or after a word of a
+  function's head: no operator can be there, so a `<` or a `-` starts an HTML-like comment (B.1.1) }
 function SkipTrivia(const ASource: string; const AOffset: Integer): Integer;
 var
   Length_: Integer;
+
+  procedure SkipLine;
+  begin
+    while (Result < Length_) and not ((ASource[Result + 1] = #10) or (ASource[Result + 1] = #13)) do Inc(Result);
+  end;
+
 begin
   Result := AOffset;
   Length_ := Length(ASource);
@@ -426,11 +436,10 @@ begin
   begin
     case ASource[Result + 1] of
       ' ', #9, #10, #13: Inc(Result);
+      '<', '-': SkipLine;
       '/':
         if (Result + 1 < Length_) and (ASource[Result + 2] = '/') then
-        begin
-          while (Result < Length_) and not ((ASource[Result + 1] = #10) or (ASource[Result + 1] = #13)) do Inc(Result);
-        end
+          SkipLine
         else if (Result + 1 < Length_) and (ASource[Result + 2] = '*') then
         begin
           Inc(Result, 2);
@@ -979,19 +988,23 @@ begin
 end;
 
 procedure TGocciaCoverageTracker.ExcludeFile(const AFilePath: string);
+begin
+  ExcludeCanonical(CanonicalizePath(AFilePath));
+end;
+
+procedure TGocciaCoverageTracker.ExcludeCanonical(const ACanonical: string);
 var
-  Canonical: string;
   Recorded: TGocciaFileCoverage;
 begin
-  Canonical := CanonicalizePath(AFilePath);
-  if FExcludedFiles.ContainsKey(Canonical) then
+  if FExcludedFiles.ContainsKey(ACanonical) then
     Exit;
-  FExcludedFiles.Add(Canonical, Canonical);
+  FExcludedFiles.Add(ACanonical, ACanonical);
   FLastLookupFile := nil;
-  if FFiles.TryGetValue(Canonical, Recorded) then
+  if FFiles.TryGetValue(ACanonical, Recorded) then
   begin
-    FFiles.Remove(Canonical);
+    FFiles.Remove(ACanonical);
     Recorded.Free;
+    FSerial := InterlockedIncrement(TrackerSerialCounter);
   end;
 end;
 
@@ -1069,7 +1082,7 @@ begin
   { a file left out on one thread has no record here, whichever tracker it comes from and in whatever order }
   IterState := 0;
   while ASource.FExcludedFiles.GetNextEntry(IterState, Key, ResolvedPath) do
-    ExcludeFile(Key);
+    ExcludeCanonical(Key);
 
   IterState := 0;
   while ASource.Files.GetNextEntry(IterState, Key, SrcFile) do
