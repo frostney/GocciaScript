@@ -86,3 +86,11 @@ test("a loop over a long text ends where it has to", () => {
     expect(/a[^;]*?b/.exec("a" + body)).toBe(null);
   }
 });
+
+test("a unicode loop over surrogate pairs takes no more of the step limit than trying its exit at each", () => {
+  // the limit is 100 steps per code unit here, and each of the 40 alternatives runs over the whole text
+  const pattern = "^(?:" + Array(40).fill(".*?x").join("|") + ")";
+  const pairs = "\u{1F600}".repeat(60000);
+  expect(new RegExp(pattern, "u").test(pairs)).toBe(false);
+  expect(new RegExp(pattern, "v").test(pairs)).toBe(false);
+});

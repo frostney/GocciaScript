@@ -1155,6 +1155,17 @@ begin
         'a stopped call left a hash or an atom on its text');
 end;
 
+{ replaceStopsInside(replace, text, pattern, requestAbort): calls the native replace itself, so that only the copies it
+  makes after its replacer has requested the abort can see the request }
+function ReplaceStopsInside(AArgs: PValue; AArgc: Integer; var AResult: TValue): Boolean;
+var
+  Value: TValue;
+begin
+  AResult := VUndefined;
+  Result := TNativeFn(ObjOf(AArgs[1])^.Native)(@AArgs[2], AArgc - 2, Value);
+  StoppedInside := not Result;
+end;
+
 { A built-in that reads a whole string looks at the run's limits as it goes (#3433). The abort is requested before the
   call, so no clock decides: a short text is done before the first look, a long one stops at it. }
 procedure CheckStringBuiltinsLook(AEngine: TGocciaEngine);
@@ -1202,6 +1213,8 @@ const
     { the text is a property name already, and the symbol's key is a copy of it }
     (Text: '(t => (({})[t] = 1, t))("e".repeat(COUNT))'; Call: 'Symbol, undefined, text')
   );
+  { the text before a replace's match and the text after it }
+  Replaced: array[0..1] of UnicodeString = ('"a".repeat(COUNT) + "b"', '"b" + "a".repeat(COUNT)');
 var
   I: Integer;
   Long: Boolean;
@@ -1221,6 +1234,20 @@ begin
       CurrentAbort := nil;
       Check(RunResult.Aborted = gaHostAbort, 'the run was not cancelled: ' + Calls[I].Call + ': ' + RunResult.ErrorMessage);
       Check(StoppedInside = Long, 'a call with a text of ' + Count + ' did not go as far as it should: ' + Calls[I].Call + ' with ' + Calls[I].Text);
+    end;
+  Check(InjectGlobalBinding('replaceStopsInside', NewNativeFunction(@ReplaceStopsInside, 'replaceStopsInside', 0)),
+    'could not install replaceStopsInside');
+  for I := Low(Replaced) to High(Replaced) do
+    for Long := False to True do
+    begin
+      if Long then Count := '2000000' else Count := '8';
+      StoppedInside := not Long;
+      CurrentAbort := AEngine.CaptureAbortHandle;
+      RunResult := AEngine.Run('replace.js', 'replaceStopsInside(String.prototype.replace, ((COUNT) => ' + Replaced[I] + ')(' + Count +
+        '), /b/, requestAbort);');
+      CurrentAbort := nil;
+      Check((RunResult.Aborted = gaHostAbort) and (StoppedInside = Long), 'the copy of a replace of ' + Count +
+        ' did not go as far as it should: ' + Replaced[I] + ': ' + RunResult.ErrorMessage);
     end;
   RunResult := AEngine.Run('string-builtins-reuse.js',
     '["e\u0301".normalize("NFC"), "\u00c9".toLowerCase(), encodeURIComponent("\u00e9"), parseInt("0042"), Number("0042"), ' +

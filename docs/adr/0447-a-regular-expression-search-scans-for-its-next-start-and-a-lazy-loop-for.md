@@ -37,18 +37,20 @@ copied the subject before it knew of a match and the whole result once more at t
   lazy loops too. Where the exit can begin, the loop makes its choice point as before; elsewhere the exit's attempt would
   have failed, so no result changes. A loop whose exit can match without consuming, or starts with a back reference, is
   left as it was.
-- **The steps a loop passes that way count three each**, as a greedy loop's run does. That is below the four or more it
-  cost before, so no search meets the step limit that did not meet it before.
+- **A code unit that a loop passes that way counts one step.** Trying the exit there cost four or more per character,
+  which is two code units for a surrogate pair under `u`, so no search meets the step limit that did not meet it before.
 - **The long scans look at the run's limits.** The skip to a start position looks every 1,048,576 code units and brings
   the matcher's next look a step closer per 16. A lazy loop's scan ends at the matcher's next look and goes on after it.
-- **`replace` reads the subject in place**, collects the replacements and makes its result once, at its length.
+- **`replace` reads the subject in place**, collects the replacements and makes its result once, at its length. That copy looks at
+  the limits every 65,536 code units, as the one it replaces did.
 
 ## Consequences
 
 - The counts of the same build, in million instructions: the import `matchAll` 676 to 72 on the generated text and 378 to
-  48 on the real one, its `replace` with a callback 714 to 91 and 408 to 56, the word's `replace` 88 to 41 (12,000
-  matches) and 137 to 25 (none). `/\{[^]*?\}/g` takes a twentieth. Patterns that gain nothing stay within half a percent: a match of
-  words, an identifier pattern, a split, trailing white space, and short texts in a loop.
+  48 on the real one, its `replace` with a callback 714 to 90 and 408 to 62, the word's `replace` 88 to 41 (12,000
+  matches) and 137 to 25 (none). `/\{[^]*?\}/g` takes a twentieth. Patterns that
+  gain nothing stay within one percent: a match of words, an identifier pattern, a split, trailing white space, and short
+  texts in a loop.
 - The scans are ordinary code, the same on each platform; on a 32-bit target a word takes two registers.
 - A greedy loop still gives its characters back one at a time, and `split` still tries a pattern at every position.
   Neither is part of this change.

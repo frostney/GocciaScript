@@ -2028,13 +2028,15 @@ var
       else if (BodyOp = RX_CHAR_CLASS_NEG) and not FClassBits[BodyOperand].HasHigh then Loop.Stop.High := shNone;
     ListScanValues(Loop.Stop);
     Loop.ExitText := TextFrom(ExitPC);
+    { TableBytes has FLazy and its texts from here on, so that every later check of the analysis counts them }
     if LazyCount >= Length(FLazy) then
     begin
-      CheckRegExpWorkspace(TableBytes + Int64(FCodeLen) * (4 * SizeOf(Integer) + SizeOf(Byte)) +
-        Int64(Length(Answers)) * SizeOf(TClassBits) + Int64(LazyCount) * MAX_PREFIX * SizeOf(WideChar) +
-        (Int64(Length(FLazy)) * 3 + 1) * SizeOf(TLazyLoop));
-      SetLength(FLazy, Length(FLazy) * 2 + 1);
+      CheckRegExpWorkspace(TableBytes + Int64(Length(Order)) * (4 * SizeOf(Integer) + SizeOf(Byte)) +
+        Int64(Length(Answers)) * SizeOf(TClassBits) + (Int64(LazyCount) * 2 + 1) * SizeOf(TLazyLoop));
+      SetLength(FLazy, LazyCount * 2 + 1);
+      Inc(TableBytes, Int64(LazyCount + 1) * SizeOf(TLazyLoop));
     end;
+    Inc(TableBytes, Int64(Length(Loop.ExitText)) * SizeOf(WideChar));
     FLazy[LazyCount] := Loop;
     FPossBody[At] := LazyCount;
     Inc(LazyCount);
@@ -2077,8 +2079,8 @@ begin
       if (BodyBits.Bits[K] and Follow.Bits[K]) <> 0 then Ok := False;
     if Ok then FPossBody[PC] := Body;
   end;
+  Dec(TableBytes, Int64(Length(FLazy) - LazyCount) * SizeOf(TLazyLoop));
   SetLength(FLazy, LazyCount);
-  Inc(TableBytes, Int64(LazyCount) * (SizeOf(TLazyLoop) + MAX_PREFIX * SizeOf(WideChar)));
 end;
 
 { the first position at or after P where an attempt can succeed; FLen + 1 when there is none, or when the thread's
@@ -2390,14 +2392,15 @@ LAttempt:
           K := FPossBody[PC];
           if (K >= 0) and not Backward then
           begin
-            { the characters that the loop takes and its exit cannot start with, at once: no frame, and the steps of a
-              greedy run. A long one stops at the next look at the Interrupt and comes back here }
+            { the characters that the loop takes and its exit cannot start with, at once: no frame, and a step per code
+              unit. Trying the exit at each took four or more a character, which can be a pair of them, so the step
+              limit never comes sooner. A long run stops at the next look at the Interrupt and comes back here }
             RunStart := InputPos;
             RangeEnd := Len;
-            if NextPoll - StepCount < 3 * Int64(Len - InputPos) then
-              RangeEnd := InputPos + Integer(Max(NextPoll - StepCount, 0) div 3) + 1;
+            if NextPoll - StepCount < Len - InputPos then
+              RangeEnd := InputPos + Integer(Max(NextPoll - StepCount, 0)) + 1;
             InputPos := ScanFor(Inp, InputPos, RangeEnd, FLazy[K].Stop);
-            Inc(StepCount, 3 * Int64(InputPos - RunStart));
+            Inc(StepCount, InputPos - RunStart);
             if StepCount > StepLimit then begin FErr := 1; Exit(False); end;
             if InputPos >= RangeEnd then
             begin

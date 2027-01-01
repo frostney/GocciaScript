@@ -1347,12 +1347,35 @@ begin
   Result := True;
 end;
 
+const
+  { the code units of a replace's result copied between two looks at the limits }
+  RESULT_COPY_UNITS = 65536;
+
+{ copies Count code units to Dest and moves it past them, with a look at the run's limits when UntilLook of them are
+  done. A look runs no collection, so the strings stay where they are }
+function CopyUnits(From: PWideChar; var Dest: PWideChar; Count: Integer; var UntilLook: Integer): Boolean; inline;
+begin
+  while Count > UntilLook do
+  begin
+    Move(From^, Dest^, UntilLook * SizeOf(WideChar));
+    Inc(From, UntilLook);
+    Inc(Dest, UntilLook);
+    Dec(Count, UntilLook);
+    UntilLook := RESULT_COPY_UNITS;
+    if not PollDeadlineLimits then Exit(False);
+  end;
+  Move(From^, Dest^, Count * SizeOf(WideChar));
+  Inc(Dest, Count);
+  Dec(UntilLook, Count);
+  Result := True;
+end;
+
 { 22.2.6.11 for an unmodified RegExp: every match is recorded first, then the replacements are made (a
   replacer function runs after the matching, as in the spec). The subject is read in place, and may move when a
   collection runs: the replacements are collected first, and then the result is made once, at its length }
 function ReplaceWithRegExp(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S, R: PStr; C: PCompiled; Rep: UnicodeString; Made: TReplacements; MadeEnd: array of Integer;
-  From, Dest, Piece: PWideChar; Kept, SLen: Integer; Sc: TRegexMatcher; Ok, Global, IsFn: Boolean;
+  From, Dest, Piece: PWideChar; Kept, SLen, UntilLook: Integer; Sc: TRegexMatcher; Ok, Global, IsFn: Boolean;
   St, En, G, K, N, NM, Pos_, I: Integer; RV, SV, GV: TValue; CallArgs: array of TValue; Start: Int64;
   CapsDyn: array of Integer; CapsBuf: array[0..63] of Integer; Caps: PInteger; CapsLen: Integer;
   NG: TGocciaRegExpNamedGroups; Rooted: Integer; GObj: PObj; Key: PStr; PollLeft, Owed: Integer;
@@ -1506,36 +1529,26 @@ begin
   end;
   Inc(Kept, SLen - Pos_);
   if Int64(Kept) + Made.Len > ReplaceMaxLen then Exit(ThrowError('RangeError', 'Invalid string length'));
+  if Kept + Made.Len = 0 then begin Res := MkPtr(AtomOf('')); Exit(True); end;
   if not NewStringChecked(Kept + Made.Len, R) then Exit(False);
-  PushRoot(MkPtr(R));
   From := StrChars(StrOf(Args[0]));
   Dest := StrChars(R);
   Piece := PWideChar(Made.Text);
+  UntilLook := RESULT_COPY_UNITS;
   Pos_ := 0;
   K := 0;
   for I := 0 to NM - 1 do
   begin
     Dec(PollLeft);
-    if PollLeft <= 0 then
-    begin
-      { a collection may move both strings }
-      G := Dest - StrChars(R);
-      if not PollMatchLoop(PollLeft, Owed) then begin PopRoots(1); Exit(False); end;
-      R := StrOf(RootAt(TempTop - 1));
-      Dest := StrChars(R) + G;
-      From := StrChars(StrOf(Args[0]));
-    end;
+    if (PollLeft <= 0) and not PollMatchLoop(PollLeft, Owed) then Exit(False);
     St := Caps[I * (N + 1) * 2];
-    Move(From[Pos_], Dest^, (St - Pos_) * SizeOf(WideChar));
-    Inc(Dest, St - Pos_);
-    Move(Piece[K], Dest^, (MadeEnd[I] - K) * SizeOf(WideChar));
-    Inc(Dest, MadeEnd[I] - K);
+    if not CopyUnits(From + Pos_, Dest, St - Pos_, UntilLook) then Exit(False);
+    if not CopyUnits(Piece + K, Dest, MadeEnd[I] - K, UntilLook) then Exit(False);
     K := MadeEnd[I];
     Pos_ := Caps[I * (N + 1) * 2 + 1];
   end;
-  Move(From[Pos_], Dest^, (SLen - Pos_) * SizeOf(WideChar));
-  Res := RootAt(TempTop - 1);
-  PopRoots(1);
+  if not CopyUnits(From + Pos_, Dest, SLen - Pos_, UntilLook) then Exit(False);
+  Res := MkPtr(R);
   Result := True;
 end;
 
