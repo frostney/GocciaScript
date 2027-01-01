@@ -3,8 +3,9 @@
 # that goes on for more than N seconds with exit status 9, after printing the frames of the run it ends, innermost
 # first, each as its function's name and line (#3701): while a nested call loops, while a native call blocks, and
 # while a loop the JIT compiled runs. A value that is not a whole number of seconds from 1 up is refused as an
-# invalid option value is, with the same exit status. The sampler (GOCCIA_SAMPLE=1), which reads the same frames,
-# attributes its samples to the function that runs. Prints one line per failing case and exits 1 when any fails.
+# invalid option value is, with the same exit status. A run that ends while the watchdog prints ends with the
+# watchdog's status. The sampler (GOCCIA_SAMPLE=1), which reads the same frames, attributes its samples to the
+# function that runs. Prints one line per failing case and exits 1 when any fails.
 set -u
 ENGINE=${1:-build/engine/goccia}
 D=$(mktemp -d)
@@ -69,6 +70,34 @@ printf '%s\n' 'const end = Date.now() + 20000;' 'while (Date.now() < end);' 'con
 got=$(GOCCIA_WATCHDOG=1 timeout 30 "$ENGINE" "$D/closed.js" 2>&-); rc=$?
 if [ $rc -ne 9 ] || [ -n "$got" ]; then
   fail "a closed stderr: exit $rc, want 9; output: $got"
+fi
+
+# a run that ends while the watchdog prints waits for it: the process ends with the watchdog's status, and not before
+# the watchdog has read the run's frames and templates, which the program's end frees. Standard error is a full pipe
+# that is read only after the run has ended, so the watchdog is still at its first line then
+printf '%s\n' 'const end = Date.now() + 2500;' 'while (Date.now() < end);' > "$D/ends.js"
+got=$(GOCCIA_WATCHDOG=1 timeout 60 python3 - "$ENGINE" "$D/ends.js" <<'PY'
+import os, subprocess, sys, time
+reader, writer = os.pipe()
+os.set_blocking(writer, False)
+filled = 0
+for size in (4096, 1):
+    try:
+        while True:
+            filled += os.write(writer, b"." * size)
+    except BlockingIOError:
+        pass
+os.set_blocking(writer, True)
+run = subprocess.Popen(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=writer)
+os.close(writer)
+time.sleep(4)
+with os.fdopen(reader, "rb") as pipe:
+    text = pipe.read()
+print(f"exit {run.wait(30)}: {text[filled:].decode()}")
+PY
+)
+if [[ $got != "exit 9: watchdog: "*" frames"*"<script> line "* ]]; then
+  fail "a run that ends while the watchdog prints: $got (want exit 9 and the frames)"
 fi
 
 # the development sampler (GOCCIA_SAMPLE=1) reads the same frames: a run spent in one function attributes its samples

@@ -24,31 +24,59 @@ var
   SampleCount: array of Integer;
   SampleN, SampleTotal, SampleHit: Integer;
   Sampler: TSampler;
+  { held by the sampler or the watchdog while it reads the run's frames and templates, and from the program's end on by
+    the thread that ends it (KeepRunReadersOut) }
+  RunReadLock: TRTLCriticalSection;
+
+{ An exit procedure, so before the units' finalization frees the frames and templates, however the program ends: waits
+  until the sampler has taken its sample, and keeps both readers out for good. A watchdog that came first never gives
+  the lock back, as it ends the process with its own status }
+procedure KeepRunReadersOut;
+begin
+  EnterCriticalSection(RunReadLock);
+end;
+
+{ on the thread that runs the script, before the first reader starts }
+procedure PrepareRunReaders;
+begin
+  InitCriticalSection(RunReadLock);
+  AddExitProc(KeepRunReadersOut);
+end;
+
+procedure TakeSample(TopAt: PInteger; Base: PFrame);
+var T: Pointer; I, F: Integer;
+begin
+  Inc(SampleTotal);
+  { the count read before and after the frame: a sample whose count moved meanwhile is left out. A frame the run
+    replaced at the same depth between the two reads gives the function of one of its frames there }
+  ReadBarrier;
+  F := TopAt^;
+  if (F <= 0) or (F > FRAME_CAP) then Exit;
+  T := PFrame(PByte(Base) + PtrInt(F - 1) * SizeOf(TFrame))^.Tpl;
+  ReadBarrier;
+  if (T = nil) or (TopAt^ <> F) then Exit;
+  Inc(SampleHit);
+  I := 0;
+  while (I < SampleN) and (SampleTpl[I] <> T) do Inc(I);
+  if I = SampleN then
+  begin
+    if SampleN >= Length(SampleTpl) then begin SetLength(SampleTpl, SampleN * 2 + 256); SetLength(SampleCount, SampleN * 2 + 256); end;
+    SampleTpl[I] := T; SampleCount[I] := 0; Inc(SampleN);
+  end;
+  Inc(SampleCount[I]);
+end;
 
 procedure TSampler.Execute;
-var T: Pointer; I, F: Integer;
 begin
   while not Terminated do
   begin
     Sleep(1);
-    Inc(SampleTotal);
-    { the count read before and after the frame: a sample whose count moved meanwhile is left out. A frame the run
-      replaced at the same depth between the two reads gives the function of one of its frames there }
-    ReadBarrier;
-    F := TopAt^;
-    if (F <= 0) or (F > FRAME_CAP) then Continue;
-    T := PFrame(PByte(Base) + PtrInt(F - 1) * SizeOf(TFrame))^.Tpl;
-    ReadBarrier;
-    if (T = nil) or (TopAt^ <> F) then Continue;
-    Inc(SampleHit);
-    I := 0;
-    while (I < SampleN) and (SampleTpl[I] <> T) do Inc(I);
-    if I = SampleN then
-    begin
-      if SampleN >= Length(SampleTpl) then begin SetLength(SampleTpl, SampleN * 2 + 256); SetLength(SampleCount, SampleN * 2 + 256); end;
-      SampleTpl[I] := T; SampleCount[I] := 0; Inc(SampleN);
+    EnterCriticalSection(RunReadLock);
+    try
+      TakeSample(TopAt, Base);
+    finally
+      LeaveCriticalSection(RunReadLock);
     end;
-    Inc(SampleCount[I]);
   end;
 end;
 
@@ -414,6 +442,8 @@ procedure TWatchdog.Execute;
 var Seen: TSeenFrames; Shown, Total, I, P, L: Integer; T: PFuncTemplate; Nm, Unsteady: UnicodeString;
 begin
   Sleep(Secs * 1000);
+  { a run that has ended keeps the lock, and its own status; from here on the status is the watchdog's }
+  EnterCriticalSection(RunReadLock);
   if ReadRunFrames(TopAt, Base, Seen, Shown, Total) then
     Unsteady := ''
   else
@@ -978,6 +1008,8 @@ begin
   HeapInit(EngineNurseryBytes);
   VMInit;
   RootCheck := GetEnvironmentVariable('GOCCIA_ROOTCHECK') <> '';
+  if (GetEnvironmentVariable('GOCCIA_SAMPLE') <> '') or (GetEnvironmentVariable('GOCCIA_WATCHDOG') <> '') then
+    PrepareRunReaders;
   if GetEnvironmentVariable('GOCCIA_SAMPLE') <> '' then
   begin
     Sampler := TSampler.Create(True);
