@@ -24,3 +24,20 @@ test("let names a catch parameter, a function and a function expression", () => 
   const f = function let() { return typeof let; };
   expect(f()).toBe("function");
 });
+
+test("let names a generator, an async and an async generator function expression", async () => {
+  const numbers = function* let() { yield typeof let; };
+  expect([...numbers()]).toEqual(["function"]);
+  expect(numbers.name).toBe("let");
+  const later = async function let() { return typeof let; };
+  expect(await later()).toBe("function");
+  expect(later.name).toBe("let");
+  const stream = async function* let() { yield typeof let; };
+  expect((await stream().next()).value).toBe("function");
+  expect(stream.name).toBe("let");
+});
+
+test("a function expression named let in a default is read ahead as the parse reads it", () => {
+  const f = (a = function* let() {} / 2, b = async function let() {} / 2, c = async function* let() {} / 2) => [a, b, c];
+  expect(f()).toEqual([NaN, NaN, NaN]);
+});

@@ -683,10 +683,23 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/fetch-body-copies-test
 STEP
 
+step "The heap check of --gc-verify finds a planted fault in each kind of field and names it" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/heap-verify-test scripts/engine/heap-verify-test.pas
+timeout 120 build/heap-verify-test
+STEP
+
 step "Constructing a class with fields survives a single collection at each of its allocations" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/new-field-init-collection-test scripts/engine/new-field-init-collection-test.pas
 timeout 120 build/new-field-init-collection-test
+STEP
+
+step "Closures over many variables survive a single collection at each of their allocations, interpreted and compiled" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/closure-captures-collection-test scripts/engine/closure-captures-collection-test.pas
+timeout 120 build/closure-captures-collection-test
+GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/closure-captures-collection-test
 STEP
 
 step "Proxy getOwnPropertyDescriptor survives a single collection at each of its allocations" <<'STEP'

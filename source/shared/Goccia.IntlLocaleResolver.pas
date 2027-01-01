@@ -36,6 +36,8 @@ var
   AvailableLocalesCache: TLazyPublishedCache<TLocaleSet>;
 
 const
+  { the language of a CLDR alias rule that names none }
+  EVERY_LANGUAGE = 'und';
   CLDR_REGIONAL_AVAILABLE_LOCALES: array[0..8] of string = (
     'ar-Latn',
     'de-DE',
@@ -153,236 +155,219 @@ begin
   end;
 end;
 
-function JoinLocaleBaseName(const AParsed: TBcp47Tag; const AIncludeRegion: Boolean): string;
-begin
-  Result := LowerCase(AParsed.Language);
-  if AParsed.Script <> '' then
-    Result := Result + '-' + AParsed.Script;
-  if AIncludeRegion and (AParsed.Region <> '') then
-    Result := Result + '-' + AParsed.Region;
-end;
-
-procedure ApplyLanguageAliasReplacement(var AParsed: TBcp47Tag;
-  const AReplacement: string);
-var
-  ReplacementParsed: TBcp47Tag;
-begin
-  ReplacementParsed := ParseBcp47Tag(AReplacement);
-  if not ReplacementParsed.IsValid then
-    Exit;
-
-  AParsed.Language := ReplacementParsed.Language;
-  if (ReplacementParsed.Script <> '') and (AParsed.Script = '') then
-    AParsed.Script := ReplacementParsed.Script;
-  if (ReplacementParsed.Region <> '') and (AParsed.Region = '') then
-    AParsed.Region := ReplacementParsed.Region;
-  AParsed := NormalizeBcp47Case(AParsed);
-end;
-
-procedure ApplyLanguageAlias(var AParsed: TBcp47Tag);
-var
-  Replacement, AliasKey: string;
-begin
-  if AParsed.Language = '' then
-    Exit;
-
-  if (CompareText(AParsed.Language, 'sgn') = 0) and
-     (CompareText(AParsed.Region, 'GR') = 0) then
-  begin
-    AParsed.Language := 'gss';
-    AParsed.Script := '';
-    AParsed.Region := '';
-    SetLength(AParsed.Variants, 0);
-    AParsed := NormalizeBcp47Case(AParsed);
-    Exit;
-  end;
-
-  AliasKey := LowerCase(JoinLocaleBaseName(AParsed, True));
-  if TryGetLanguageAlias(AliasKey, Replacement) then
-  begin
-    ApplyLanguageAliasReplacement(AParsed, Replacement);
-    Exit;
-  end;
-
-  if TryGetLanguageAlias(LowerCase(AParsed.Language), Replacement) then
-    ApplyLanguageAliasReplacement(AParsed, Replacement);
-end;
-
-function RemoveVariant(var AParsed: TBcp47Tag; const AVariant: string): Boolean;
+procedure RemoveVariant(var AParsed: TBcp47Tag; const AVariant: string);
 var
   ReadIndex, WriteIndex: Integer;
 begin
-  Result := False;
   WriteIndex := 0;
   for ReadIndex := 0 to High(AParsed.Variants) do
   begin
-    if (not Result) and (CompareText(AParsed.Variants[ReadIndex], AVariant) = 0) then
-    begin
-      Result := True;
+    if AParsed.Variants[ReadIndex] = AVariant then
       Continue;
-    end;
-
-    if WriteIndex <> ReadIndex then
-      AParsed.Variants[WriteIndex] := AParsed.Variants[ReadIndex];
+    AParsed.Variants[WriteIndex] := AParsed.Variants[ReadIndex];
     Inc(WriteIndex);
   end;
   SetLength(AParsed.Variants, WriteIndex);
 end;
 
-procedure ApplyRegularGrandfatheredVariantAlias(var AParsed: TBcp47Tag);
+function HasVariant(const AParsed: TBcp47Tag; const AVariant: string): Boolean;
 var
-  Variant, Replacement: string;
-  Parts: Goccia.IntlTypes.TStringArray;
+  Variant: string;
 begin
-  if (AParsed.Language = '') or (Length(AParsed.Variants) = 0) then
-    Exit;
-
   for Variant in AParsed.Variants do
-  begin
-    if not TryGetGrandfatheredTag(LowerCase(AParsed.Language + '-' + Variant),
-      Replacement) then
-      Continue;
-
-    if not RemoveVariant(AParsed, Variant) then
-      Exit;
-
-    Parts := SplitBySeparator(Replacement, '-');
-    if Length(Parts) = 0 then
-      Exit;
-
-    AParsed.Language := Parts[0];
-    if Length(Parts) > 1 then
-      AParsed.Script := Parts[1];
-    if Length(Parts) > 2 then
-      AParsed.Region := Parts[2];
-    AParsed := NormalizeBcp47Case(AParsed);
-    Exit;
-  end;
-end;
-
-function ContainsReplacementRegion(const AReplacements: Goccia.IntlTypes.TStringArray;
-  const ARegion: string): Boolean;
-var
-  I: Integer;
-begin
+    if Variant = AVariant then
+      Exit(True);
   Result := False;
-  for I := 0 to High(AReplacements) do
-    if CompareText(AReplacements[I], ARegion) = 0 then
-    begin
-      Result := True;
-      Exit;
-    end;
 end;
 
-procedure ApplyTerritoryAlias(var AParsed: TBcp47Tag);
-var
-  Replacement, Maximized: string;
-  Replacements: Goccia.IntlTypes.TStringArray;
-  LikelyParsed: TBcp47Tag;
+procedure AddVariant(var AParsed: TBcp47Tag; const AVariant: string);
 begin
-  if AParsed.Region = '' then
-    Exit;
-
-  if not TryGetTerritoryAlias(AParsed.Region, Replacement) then
-    Exit;
-
-  Replacements := SplitBySeparator(Replacement, ' ');
-  if Length(Replacements) = 0 then
-    Exit;
-
-  if ((CompareText(AParsed.Region, 'SU') = 0) or
-      (CompareText(AParsed.Region, '810') = 0)) and
-     (CompareText(AParsed.Script, 'Armn') = 0) and
-     ContainsReplacementRegion(Replacements, 'AM') then
-  begin
-    AParsed.Region := 'AM';
-    AParsed := NormalizeBcp47Case(AParsed);
-    Exit;
-  end;
-
-  if Length(Replacements) > 1 then
-  begin
-    if TryGetLikelySubtags(LowerCase(JoinLocaleBaseName(AParsed, False)), Maximized) then
-    begin
-      LikelyParsed := ParseBcp47Tag(Maximized);
-      if LikelyParsed.IsValid and ContainsReplacementRegion(Replacements, LikelyParsed.Region) then
-      begin
-        AParsed.Region := LikelyParsed.Region;
-        Exit;
-      end;
-    end;
-  end;
-
-  AParsed.Region := Replacements[0];
-  AParsed := NormalizeBcp47Case(AParsed);
+  if not HasVariant(AParsed, AVariant) then
+    AParsed.Variants := Concat(AParsed.Variants, [AVariant]);
 end;
 
-procedure ApplyScriptAlias(var AParsed: TBcp47Tag);
+{ Puts a rule's replacement in place of the fields the rule names, which the
+  caller has taken out of AParsed: a script or region the tag still has stays,
+  and so does its language under a rule for every language (`und`). }
+procedure ApplyLanguageReplacement(var AParsed: TBcp47Tag;
+  const AReplacement: string);
+var
+  Replacement: TBcp47Tag;
+  Variant: string;
+begin
+  Replacement := ParseBcp47Tag(AReplacement);
+  if Replacement.Language <> EVERY_LANGUAGE then
+    AParsed.Language := Replacement.Language;
+  if AParsed.Script = '' then
+    AParsed.Script := Replacement.Script;
+  if AParsed.Region = '' then
+    AParsed.Region := Replacement.Region;
+  for Variant in Replacement.Variants do
+    AddVariant(AParsed, Variant);
+end;
+
+{ Applies the languageAlias rule that names ALanguage and one of the tag's
+  variants (`hy-arevmda`). }
+function ApplyLanguageVariantAlias(var AParsed: TBcp47Tag;
+  const ALanguage: string): Boolean;
+var
+  Replacement, Variant: string;
+begin
+  for Variant in AParsed.Variants do
+    if TryGetLanguageAlias(ALanguage + '-' + Variant, Replacement) then
+    begin
+      RemoveVariant(AParsed, Variant);
+      ApplyLanguageReplacement(AParsed, Replacement);
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+{ Applies the first of CLDR's languageAlias rules for the tag's language or for
+  two of its fields, those for two fields first (UTS #35). The rules for one
+  variant of every language come after the region's (ApplyLocaleAliases). }
+function ApplyLanguageAlias(var AParsed: TBcp47Tag): Boolean;
+const
+  { CLDR's one rule with two variants, `und-hepburn-heploc` }
+  PAIRED_VARIANTS: array[0..1] of string = ('hepburn', 'heploc');
 var
   Replacement: string;
 begin
-  if AParsed.Script = '' then
+  Result := True;
+
+  if (AParsed.Region <> '') and
+     TryGetLanguageAlias(AParsed.Language + '-' + AParsed.Region, Replacement) then
+  begin
+    AParsed.Region := '';
+    ApplyLanguageReplacement(AParsed, Replacement);
+    Exit;
+  end;
+
+  if ApplyLanguageVariantAlias(AParsed, AParsed.Language) then
     Exit;
 
-  if TryGetScriptAlias(AParsed.Script, Replacement) then
+  if HasVariant(AParsed, PAIRED_VARIANTS[0]) and
+     HasVariant(AParsed, PAIRED_VARIANTS[1]) and
+     TryGetLanguageAlias(EVERY_LANGUAGE + '-' + PAIRED_VARIANTS[0] + '-' + PAIRED_VARIANTS[1],
+       Replacement) then
+  begin
+    RemoveVariant(AParsed, PAIRED_VARIANTS[0]);
+    RemoveVariant(AParsed, PAIRED_VARIANTS[1]);
+    ApplyLanguageReplacement(AParsed, Replacement);
+    Exit;
+  end;
+
+  Result := TryGetLanguageAlias(AParsed.Language, Replacement);
+  if Result then
+    ApplyLanguageReplacement(AParsed, Replacement);
+end;
+
+function ApplyScriptAlias(var AParsed: TBcp47Tag): Boolean;
+var
+  Replacement: string;
+begin
+  Result := (AParsed.Script <> '') and
+    TryGetScriptAlias(AParsed.Script, Replacement);
+  if Result then
     AParsed.Script := Replacement;
 end;
 
+{ The region the language is most used in, or '' when CLDR does not say. An
+  entry for the language and script together comes before the language's. }
+function LikelyRegion(const ALanguage, AScript: string): string;
+var
+  Maximized: string;
+begin
+  if ((AScript <> '') and
+      TryGetLikelySubtags(ALanguage + '-' + AScript, Maximized)) or
+     TryGetLikelySubtags(ALanguage, Maximized) then
+    Result := ParseBcp47Tag(Maximized).Region
+  else
+    Result := '';
+end;
+
+function ApplyTerritoryAlias(var AParsed: TBcp47Tag): Boolean;
+var
+  Replacement, Candidate, Likely: string;
+  Candidates: Goccia.IntlTypes.TStringArray;
+begin
+  Result := (AParsed.Region <> '') and
+    TryGetTerritoryAlias(AParsed.Region, Replacement);
+  if not Result then
+    Exit;
+
+  Candidates := SplitBySeparator(Replacement, ' ');
+  AParsed.Region := Candidates[0];
+  if Length(Candidates) = 1 then
+    Exit;
+
+  Likely := LikelyRegion(AParsed.Language, AParsed.Script);
+  for Candidate in Candidates do
+    if Candidate = Likely then
+      AParsed.Region := Likely;
+end;
+
+function ApplyVariantAlias(var AParsed: TBcp47Tag): Boolean;
+var
+  Variant, Replacement: string;
+begin
+  for Variant in AParsed.Variants do
+    if TryGetVariantAlias(Variant, Replacement) then
+    begin
+      RemoveVariant(AParsed, Variant);
+      AddVariant(AParsed, Replacement);
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+{ UTS #35 Annex C, LocaleId Canonicalization, for a tag that
+  NormalizeBcp47Syntax gave.
+  A replacement can have a rule of its own: `sgn-DD` is `sgn-DE`, which is
+  `gsg`. }
 procedure ApplyLocaleAliases(var AParsed: TBcp47Tag);
 begin
-  ApplyRegularGrandfatheredVariantAlias(AParsed);
-  ApplyLanguageAlias(AParsed);
-  ApplyScriptAlias(AParsed);
-  ApplyTerritoryAlias(AParsed);
+  while ApplyLanguageAlias(AParsed) or ApplyScriptAlias(AParsed) or
+        ApplyTerritoryAlias(AParsed) or
+        ApplyLanguageVariantAlias(AParsed, EVERY_LANGUAGE) or
+        ApplyVariantAlias(AParsed) do
+    ;
+end;
+
+{ the language a transformed text comes from, `en-t-iw`, is a tag of its own }
+procedure ApplyTransformedLanguageAliases(var AParsed: TBcp47Tag);
+var
+  I: Integer;
+  Language, Fields: string;
+  Parsed: TBcp47Tag;
+begin
+  for I := 0 to High(AParsed.Extensions) do
+  begin
+    if AParsed.Extensions[I].Singleton <> 't' then
+      Continue;
+    SplitTransformedExtension(AParsed.Extensions[I].Value, Language, Fields);
+    if Language = '' then
+      Continue;
+    Parsed := NormalizeBcp47Syntax(ParseBcp47Tag(Language));
+    ApplyLocaleAliases(Parsed);
+    AParsed.Extensions[I].Value := LowerCase(CanonicalizeBcp47Tag(Parsed));
+    if Fields <> '' then
+      AParsed.Extensions[I].Value := AParsed.Extensions[I].Value + '-' + Fields;
+  end;
 end;
 
 // ECMA-402 ES2026 §6.2.2 CanonicalizeUnicodeLocaleId(locale)
 function CanonicalizeUnicodeLocaleId(const ATag: string): string;
 var
-  Parsed, ICUParsed: TBcp47Tag;
-  ICUCanonical, CLDRReplacement: string;
+  Parsed: TBcp47Tag;
 begin
-  Result := '';
+  if (ATag = '') or
+     not IsStructurallyValidUnicodeLocaleIdentifierTag(ATag) then
+    Exit('');
 
-  if ATag = '' then
-    Exit;
-
-  if not IsStructurallyValidUnicodeLocaleIdentifierTag(ATag) then
-    Exit;
-
-  Parsed := ParseBcp47Tag(ATag);
-  if not Parsed.IsValid then
-    Exit;
-
-  if TryGetGrandfatheredTag(LowerCase(ATag), CLDRReplacement) then
-  begin
-    Parsed := ParseBcp47Tag(CLDRReplacement);
-    if Parsed.IsValid then
-    begin
-      Result := CanonicalizeBcp47Tag(Parsed);
-      Exit;
-    end;
-  end;
-
-  // only the variants are taken from ICU's form of the tag, so a tag without
-  // them needs no round trip through it
-  if (Length(Parsed.Variants) > 0) and
-     TryICUCanonicalizeLocale(ATag, ICUCanonical) then
-  begin
-    ICUParsed := ParseBcp47Tag(ICUCanonical);
-    if not ICUParsed.IsValid then
-    begin
-      Result := ICUCanonical;
-      Exit;
-    end;
-    if (CompareText(Parsed.Language, ICUParsed.Language) = 0) and
-       (CompareText(Parsed.Script, ICUParsed.Script) = 0) and
-       (CompareText(Parsed.Region, ICUParsed.Region) = 0) then
-      Parsed.Variants := ICUParsed.Variants;
-  end;
-
+  Parsed := NormalizeBcp47Syntax(ParseBcp47Tag(ATag));
   ApplyLocaleAliases(Parsed);
-
+  ApplyTransformedLanguageAliases(Parsed);
   Result := CanonicalizeBcp47Tag(Parsed);
 end;
 

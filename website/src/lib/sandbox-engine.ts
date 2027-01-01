@@ -7,8 +7,8 @@ import {
 } from "@/lib/browser-engine";
 import { WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
 import { browserCanRunModules } from "@/lib/playground-engine";
+import type { RunOutput } from "@/lib/run-sample";
 import { MAX_OUTPUT_BYTES } from "@/lib/runner-protocol";
-import type { RunOutput } from "@/lib/sandbox";
 import type {
   BrowserModule,
   SandboxRunRequest,

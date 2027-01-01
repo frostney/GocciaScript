@@ -57,9 +57,8 @@ build/engine/goccia --test262 --help  # list the test262 host's options
 ```
 
 A command line that cannot be run (status `2` below) is refused before anything runs, with the error, the usage line or
-both on stderr; `--` ends the options, so a file whose name starts with `-` can run. On Windows the binary never
-receives an empty argument: the runtime that splits the command line makes an argument only once it has a character for
-it, and reads `""` as one quote character. `scripts/engine/cli-options-test.sh` checks every refusal and every option.
+both on stderr; `--` ends the options, so a file whose name starts with `-` can run. `scripts/engine/cli-options-test.sh`
+checks every refusal and every option.
 
 Exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#exit-codes); `4` and `9` are its own:
 

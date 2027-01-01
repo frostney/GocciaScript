@@ -20,6 +20,13 @@ build/library/link-test.exe | tr -d '\r' | diff scripts/library/languages/expect
 STEP
 fi
 
+# Windows gives a program one line of text, which the program splits into its arguments itself (#2856)
+if [[ $ENGINE_TARGET == *-win* ]]; then
+step "Engine binary command-line options (Windows)" <<'STEP'
+bash scripts/engine/cli-options-test.sh build/engine/goccia.exe
+STEP
+fi
+
 # Linux's GC stress runs never see what i386 does differently, such as the order it evaluates a call's
 # arguments in: a root read before an allocating argument went stale there (#2311).
 if [[ $ENGINE_TARGET == i386-win32 ]]; then

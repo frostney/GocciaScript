@@ -117,4 +117,25 @@ test("assertion on a private member before in tests the field value as the prope
   expect(holder.has(holder)).toBe(false);
 });
 
+test("assertion in the callee of new belongs to what new constructs", () => {
+  class Item {
+    static Inner = class { kind = "inner"; };
+    kind = "item";
+    valueOf() { return 6; }
+  }
+  const ns = { Item, of: (strings) => class { kind = strings[0]; } };
+
+  expect(new ns!.Item().kind).toBe("item");
+  expect(new ns.Item!().kind).toBe("item");
+  expect(new ns!["Item"]!().kind).toBe("item");
+  expect(new Item!.Inner().kind).toBe("inner");
+  expect(new ns!.of!`tagged`().kind).toBe("tagged");
+  expect(new new ns!.Item!().constructor!().kind).toBe("item");
+  expect(new ns!.Item!.Inner!().kind).toBe("inner");
+  expect(new Item! / 2).toBe(3);
+  expect((new Item!).kind).toBe("item");
+  expect(new Item()!.kind).toBe("item");
+  expect(((a = new ns!.Item! / 2, b = new Item!.Inner() / 2) => a)()).toBe(3);
+});
+
 });
