@@ -67,7 +67,8 @@ if [ -n "$B" ]; then
     gate_rc=1
   fi
 fi
-# digest COMMAND...: the bundle's line for the comparison below. A run that does not exit 0 matches no digest.
+# digest COMMAND...: the bundle's line for the comparison below. A run that does not exit 0 matches no digest, and
+# neither does a bundle the table does not list.
 digest() {
   out=$("$@" 2>&1) && rc=0 || rc=$?
   d=$(printf '%s\n' "$out" | grep -a 'DIGEST' | head -1)
@@ -88,10 +89,11 @@ if [ -n "${GOCCIA_WT_DIR:-}" ]; then
   python3 - "$OUT/$N-digests.raw" "$DIGESTS" <<'PY' || gate_rc=1
 import sys
 new = {l.split(' | ')[0]: l.split(' | ', 1)[1].strip() for l in open(sys.argv[1]) if ' | ' in l}
-ref = {l.split(' | ')[0]: l.split(' | ', 1)[1].strip() for l in open(sys.argv[2]) if ' | ' in l}
-bad = [n for n in ref if ref[n] != new.get(n)]
+# the second column is the expected digest; the table's third repeats it
+ref = {l.split(' | ')[0]: l.split(' | ')[1].strip() for l in open(sys.argv[2]) if ' | ' in l}
+bad = [n for n in sorted(ref.keys() | new.keys()) if ref.get(n) != new.get(n)]
 print('digests', len(new), 'mismatch:', bad)
-for n in bad: print(n, ref[n], '|', new.get(n))
+for n in bad: print(n, ref.get(n), '|', new.get(n))
 if bad: sys.exit(1)
 PY
 else

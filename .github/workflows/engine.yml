@@ -99,7 +99,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
+        uses: frostney/fpc-toolchain@e3f2faee108af4ec5803ae63e211478a6765b828 # tag 3.3.1-b25 (fpc-toolchain#282), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -146,7 +146,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
+        uses: frostney/fpc-toolchain@e3f2faee108af4ec5803ae63e211478a6765b828 # tag 3.3.1-b25 (fpc-toolchain#282), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -207,7 +207,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
+        uses: frostney/fpc-toolchain@e3f2faee108af4ec5803ae63e211478a6765b828 # tag 3.3.1-b25 (fpc-toolchain#282), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -262,7 +262,7 @@ jobs:
         run: bash .github/scripts/disable-spotlight.sh
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@f24fc57953daa209cbef725169c09218bbde337b # tag 3.3.1-b23 (fpc-toolchain#217), ahead of v1
+        uses: frostney/fpc-toolchain@e3f2faee108af4ec5803ae63e211478a6765b828 # tag 3.3.1-b25 (fpc-toolchain#282), ahead of v1
         with:
           targets: ${{ matrix.target }}
 

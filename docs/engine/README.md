@@ -32,7 +32,7 @@ the Web Tooling Benchmark.
 | `source/engine/` | the engine: `Goccia.Core` (values, cells, shapes, GC), `Goccia.Compiler`, `Goccia.Instructions`, `Goccia.VM`, `Goccia.ObjModel` and the built-in units; `goccia.dpr` is the command-line host |
 | `source/engine/prelude/` | built-ins written in JavaScript (RegExp's spec layer, Set methods, iterator helpers, disposal, base64); compiled at start-up, snapshotted into the binary by the build |
 | `scripts/engine/` | build, gate, gcstress and wall-clock scripts; `ci/` holds the tests the Engine workflow runs; `run262.py` is the contract-4 test262 runner (its host object, `$262.js`, is `source/engine/prelude/test262host.js`) |
-| `docs/engine/` | this file and [design.md](design.md) |
+| `docs/engine/` | this file, [design.md](design.md) and [limits-in-built-ins.md](limits-in-built-ins.md) |
 
 ## Build
 
@@ -45,7 +45,9 @@ indexes (0129 in 3.3.1+7); up to 3.3.1+16, -O2 on aarch64-darwin can reuse the r
 address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)); up to 3.3.1+20,
 -O3 on x86 can test a field through an address it no longer loads (0233 in 3.3.1+21); up to 3.3.1+21, a loop in a
 routine with labels can overwrite a register it still reads (0251 in 3.3.1+22); up to 3.3.1+22, a routine on Windows x64
-can change the upper half of one of `xmm6` to `xmm15`, which its C caller needs (0296 in 3.3.1+23):
+can change the upper half of one of `xmm6` to `xmm15`, which its C caller needs (0296 in 3.3.1+23); up to 3.3.1+23,
+setting the machine's time on Linux changes how long a wait or a time limit takes (0347 in 3.3.1+24); up to 3.3.1+24,
+refused memory while a script is parsed can end the process with an access violation (0408 in 3.3.1+25):
 
 ```sh
 lwpt build --mode release engine             # build/engine/goccia
@@ -56,9 +58,8 @@ build/engine/goccia --test262 --help  # list the test262 host's options
 ```
 
 A command line that cannot be run (status `2` below) is refused before anything runs, with the error, the usage line or
-both on stderr; `--` ends the options, so a file whose name starts with `-` can run. On Windows the binary never
-receives an empty argument: the runtime that splits the command line makes an argument only once it has a character for
-it, and reads `""` as one quote character. `scripts/engine/cli-options-test.sh` checks every refusal and every option.
+both on stderr; `--` ends the options, so a file whose name starts with `-` can run. `scripts/engine/cli-options-test.sh`
+checks every refusal and every option.
 
 Exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#exit-codes); `4` and `9` are its own:
 
@@ -164,10 +165,7 @@ missed.
 
 A run's deadline, and the end of an `Atomics` or `fetch` wait, is a tick of `GetTickMilliseconds`
 (`Goccia.TimingUtils`), which setting the machine's time does not move. Read that clock wherever a time is compared with
-such a tick, not Free Pascal's `GetTickCount64`, which is the wall clock on macOS. On Linux the sleep in
-`RTLEventWaitFor` still follows the machine's time, so setting it back during one makes that sleep longer. The limit's
-timer sleeps there too, and the limit then comes late
-([#3777](https://github.com/frostney/GocciaScript/issues/3777)).
+such a tick, not Free Pascal's `GetTickCount64`, which is the wall clock on macOS.
 
 A host's work counts when its code waits through `WaitForNativeEvent` (`Goccia.NativeLimits`). Once the deadline has
 fired, each such wait returns within a millisecond, so code that waits on in a loop does not spin. A wait the host's
@@ -222,8 +220,8 @@ deadline that passes after the compile is taken at the run's first call. The ins
 compile.
 
 The memory limit is always in force: `--max-memory`, else half of the memory available to the process (a Linux
-cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room old space and the charged bytes leave below it, fitted again as either grows, so the collection that
-tests the limit runs before the heap can pass it by more than 64 KiB ([Memory Ceiling](../garbage-collector.md#memory-ceiling)). A full collection that leaves more live than the limit refuses at
+cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than 8/17 of the room (a little under half) that old space and the charged bytes leave below it, fitted again as either grows, so the collection that
+tests the limit runs, at the first refusal, before the heap can pass it by more than 128 KiB ([Memory Ceiling](../garbage-collector.md#memory-ceiling)). A full collection that leaves more live than the limit refuses at
 the next back edge or call with a catchable `RangeError: Allocation failed: GC heap size exceeds the configured
 memory limit` ([ADR 0185](../adr/0185-g2-refuses-memory-at-the-next-safe-point.md)). At a call with at least 1,024
 frames on the stack it is `RangeError: Maximum call stack size exceeded` with the stack-memory suggestion. A script
@@ -238,114 +236,15 @@ written back. `scripts/engine/limits-test.sh` checks all of this but the look at
 names are found through a table ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)), and the 10,000
 names its cases held now compile in about 20 ms, less than the smallest limit a case sets (50 ms).
 
-A built-in whose loop runs as often as the script says (an array-like's `length` up to 2^53 - 1, a `split` or a
-spread, an object's own keys) polls the same `Interrupt` each step (`PollInterrupt`), since it takes no back edge or
-call and may allocate nothing the memory limit counts: `Array.prototype.join.call({ length: 2 ** 53 - 1 })` ends at
-the deadline instead of running on. Listing own keys (`Object.keys`, `Reflect.ownKeys`) polls once per key, and so
-does each built-in that then walks them (`Object.values`, `entries`, `assign`, `getOwnPropertyDescriptors`,
-`defineProperties`, `freeze`, `isFrozen`, spread, rest, `for-in`): a
-String object's millions of characters are millions of keys, whose index atoms count against the memory limit for as
-long as the engine lives.
-
-`JSON.parse`, and with it a JSON module import, charges one step per value it reads, as `JSON.stringify` charges one per
-element or member it writes. It polls every 1,024 values, behind a countdown, and charges the rest when the text is
-read. A long span polls on its own: a string's value (however the string is written), a run of white space and a
-number's digits each charge one step per 4,096 code units. Before it reads, it copies the whole text in pieces of 65,536
-code units, with a look at the limits between them that charges nothing. A parse under way when the deadline passes, the
-budget is spent or the host aborts ends at its next poll with the limit's error and frees what it built.
-
-The YAML and TOML parsers behind `goccia:yaml`, `goccia:toml` and their file imports charge one step per YAML event,
-and one per TOML table header, key-value line, array, inline table and entry of either (`CheckDataWork`, through
-`CheckNativeWork`). A span of 4,096 code units or more charges one more step for each 4,096 it reads: a YAML scalar or
-other token, with the blank lines and comments before it; a TOML string, bare key, bare value, or run of white space,
-blank and comment lines, each counted on its own; and each pass over the digits of a long number. Nothing else is
-charged, so a document without such a span counts the steps it counted before.
-
-Other passes look at the limits without a charge (`CheckDataLimits`, through `CheckNativeLimits`): the scan for control
-characters that each parser makes before it starts, every 4,096 code units; the YAML scanner, every 1,024 tokens, so
-that tokens that make no event, such as document markers, stop too; the walks over a mapping's keys and the keys a YAML
-merge copies, every 1,024, and the walks that build a YAML key's canonical text, at each container and every 1,024
-items or 4,096 code units of a string; the parts of a dotted TOML key, every 1,024 parts and every 4,096 code units of
-them; and the conversion of the parsed tree into the JSON text the engine builds its values from (`DataTreeToJSON`),
-every 1,024 nodes and every 4,096 code units of a string. Each parse first copies its text in pieces of 65,536 code
-units with such a look between them, as `JSON.parse` does.
-So an import of a 20 MB file that holds one YAML scalar stops
-within about 15 ms of a deadline that passes while it reads, on an arm64 Mac; it used to read the whole scalar first,
-more than a second past the deadline. A plain scalar is then compared with `null`, `true` and `false` only when it is
-as long as the word.
-
-What still runs without a look at the limits is outside the parsers' loops. A garbage collection does not stop for a
-deadline: one on a heap of millions of parsed values takes tens of milliseconds (about 55 ms for the 2,000,000 objects
-of a JSON array of 48 million characters on an arm64 Mac). Freeing what a stopped parse built takes 7 to 11 ms for
-20,000 TOML tables, and giving back the copy of a text of 100 million code units about 6 ms on Linux x86-64. An import
-reads and decodes its file before its parse starts.
-
-Strings that `join`, `JSON.stringify`, `padStart`, `padEnd`, `repeat` and a concatenation (`+`, `+=`, `concat`,
-template literals) build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string length`,
-before anything is made. A longer source does not compile (`Source is too long`): the passes over it count in 32 bits.
+A built-in that runs for long takes no back edge and may make no call, so it looks at the limits itself: a loop over
+many elements, a parse of JSON, YAML or TOML, a regular expression search, a pass over a long string, BigInt arithmetic
+and the units below the engine. [Limits inside built-ins](limits-in-built-ins.md) says how often each looks and what it
+charges to an instruction limit.
 
 The timer is a plain thread of the system unit's (`BeginThread`), and a timer that ends is joined
 (`WaitForThreadTerminate`): the join sleeps until the thread has ended. `TThread.WaitFor` looks for the end only every
 100 ms on the main thread, and a loop that yields until the end gives the processor away on a busy Mac ([ADR
 0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
-
-A regular expression search looks at the deadline and the host's abort while it runs ([ADR
-0317](../adr/0317-regexp-searches-look-at-the-run-limits.md)). The matcher looks every 65,536 of its steps, on one
-countdown: across all the start positions a search tries, the lookarounds it runs, a lookaround inside a lookaround too,
-and the pattern's next searches ([ADR 0325](../adr/0325-the-searches-of-one-pattern-share-a-countdown.md)).
-So the short searches of a loop over matches look as often as one long search. A back reference counts toward it three
-steps per code unit it compares, and each write of all the capture slots (two per group) a step per four slots: an
-attempt's clearing, a choice point's save and restore, a lookaround's copy in and out. So a pattern of thousands of
-groups looks as often as one of a few. The skip to the next start position that can match does not look: it reads the input once at most, about
-40 ms per 50 million code units on a desktop Mac. So `/(?:a|x)*b/.test(("a".repeat(20000) + "c").repeat(40))`, which ran
-18 s under `--timeout=100`, ends within a few milliseconds of it. The step limit is apart and unchanged: it counts per
-start position, and `Maximum regular expression step count exceeded` comes for the same patterns and inputs as before.
-
-The native loops over a search's matches look at all the limits every 1,024 matches, behind a countdown. These are
-`match` with a global pattern, `replace` and `replaceAll` with a pattern or a string, and `split` with a pattern. A
-`split` pushes all of a pattern's groups for each part, so it looks sooner by one position per 8 groups. The searches
-between two looks of the loop share the matcher's countdown, so together they take at most 65,536 steps without a look.
-Each match, or each part a `split` makes, costs one step of an instruction limit, as each part of a `split` with a
-string does; a `replace` of one match costs its one step. The matcher's own steps cost nothing: a search is one call, as
-an `indexOf` is. So a single long search under `--max-instructions` alone runs to its end, and a deadline or the host's
-abort stops it. The loop that builds a replacement looks sooner the longer its template is. A replacer function is
-script code called for each match, and `matchAll` hands out one match each time script code asks for the next: both stop
-as script code does. A `Symbol` method called directly and a subclass's `exec` run through the prelude's JavaScript,
-which does too.
-
-`repeat`, `padStart` and `padEnd` write a long text in pieces of at most 65,536 code units, and look at the limits
-after each full one, for one step of an instruction limit (`RepeatCodeUnits`). A text of 500 million code units is 1 GB of fresh memory, and on a
-busy or virtual machine the system can take long to hand it out ([ADR
-0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
-
-A built-in that reads a whole string looks at the deadline and a host's abort every 4,096 to 65,536 code units
-(`PollDeadlineLimits` in `Goccia.VM`): `normalize`, the case mappings, `encodeURIComponent` and its siblings,
-`parseInt`, `parseFloat`, `Number`, `JSON.stringify` and the comparison of two long strings, also in a search through
-an array. So does the hash of a long string that becomes a key of an object, a `Map` or a `Set`, or a `Symbol`'s.
-`TextEncoder` looks every 262,144, `BigInt` every `LOOK_WORK` steps, a RegExp compile every `REGEXP_STEP_WORK`. None
-charges instruction units. `escape` and `unescape` are prelude JavaScript and stop as script code does. `normalize`
-hands the normalizer pieces across whose ends nothing reorders or composes, so the result is the whole text's.
-
-Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
-files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
-which charges one unit of native work through the `NativeWorkHook` the engine installs for as long as the thread has
-a VM (`PollInstructionUnits`): it observes the same deadline, instruction budget, memory refusal and host abort as
-`PollInterrupt`. A refusal raises `ENativeWorkStopped` with the engine's error pending, the uncatchable abort of a
-spent limit or the catchable `RangeError` of a memory refusal, and the native returns `False` with it pending. On a
-thread with no engine there is no run, and `CheckNativeWork` checks nothing
-([ADR 0207](../adr/0207-a-runs-limits-live-in-the-engine.md)). `scripts/engine/native-work-hook-test.pas` checks this.
-Code below the engine that waits for another thread, such as a provider download waiting for its worker, waits
-through `WaitForNativeEvent` (`Goccia.NativeLimits`) and the `NativeWaitHook` the engine installs beside
-`NativeWorkHook`: the wait is the engine's `WaitForRunEvent`, so a host's abort wakes it, and it returns `False` once
-the host has aborted the run. It reads the run's deadline from the deadline it was given
-([ADR 0211](../adr/0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md)).
-
-BigInt multiplication, division, exponentiation, radix conversion and parsing take time that grows faster than
-their operands, so `TBigInteger` asks the engine through `BigIntegerAbortCheck` as it goes: a spent limit stops the
-operation, and its caller polls and aborts before the unfinished value is used. A BigInt has at most 2^30 bits (V8's
-bound), but a literal is not checked. `BigInt` refuses a longer string as no number (`SyntaxError`); a product, power
-or left shift past it is `RangeError: Maximum BigInt size exceeded`, decided from the operands' sizes. A shift count of
-any size is exact: a right shift past the bound leaves 0 or -1. A power of two raised to a power is a shift.
 
 Whatever the frame bound, a call that native code makes (a getter, a `toString`, a sort comparator, a generator's
 `next()`) nests the interpreter on the native stack, so it is refused with a `RangeError` once that stack runs low.
@@ -416,9 +315,9 @@ be written ends the run past every handler with `Fatal error: capability audit d
 With the `ffi` capability (`--allow-ffi`, or a trusted config's `allow-ffi`), the engine installs the `FFI` global that
 [FFI Built-ins](../built-ins-ffi.md) describes, through `Goccia.FFI`. The call plans, layouts, callback trampolines and
 library guard are GocciaScript's own units; `Goccia.FFI` is their JS face. FFI objects are ordinary objects with
-internal slots, so nothing is finalized by the collector: libraries, signatures and callback slots are released
-when the engine is torn down, and a closed library is unloaded no earlier than that. An aggregate's fields are its
-own accessor properties.
+internal slots, so nothing is finalized by the collector: signatures and callback slots are released when the engine is
+torn down. The libraries a script used stay loaded until the process ends
+([ADR 0431](../adr/0431-ffi-libraries-stay-loaded.md)). An aggregate's fields are its own accessor properties.
 
 The engine's collector moves young objects, so a buffer's address is taken only after every argument conversion has run.
 A call that can enter script through a callback runs a minor collection first, which moves the buffers it passes
@@ -765,12 +664,13 @@ GOCCIA_QJS=/path/to/qjs GOCCIA_WT_DIR=... GOCCIA_JS_DIR=... scripts/engine/wallc
 ```
 
 `gate.sh` writes `build/engine/gate/NEW.json` and compares it with `BASE.json`, failing on a runner error, a 0-test
-run, any `WRAPPER_INFRA` result in `NEW` or `BASE`, a newly failing pair, or a Web Tooling digest mismatch (and noting
+run, any `WRAPPER_INFRA` result in `NEW` or `BASE`, a pair that passed in `BASE` and now fails or did not run, or a Web Tooling bundle that fails, is missing or whose digest `digests.txt` does not expect (and noting
 on stderr when `GOCCIA_WT_DIR` is unset and digests are skipped); `run262.py` caps each host process's address space
 where `RLIMIT_AS` can be lowered and notes on stderr when a platform such as macOS refuses it and runs without that cap.
 `gcstress.sh` runs every bundle with a 256 KB nursery and `--gc-verify`, the scripts in `scripts/engine/regress` (a first line
 `// goccia-flags: ...` adds flags), and `scripts/engine/gcstress-tests.py`, which runs every file under `tests/` plainly and under stress;
-[GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) says what its `BAD`, `FAIL` and `TIMEOUT` lines mean.
+it exits 0 only when every part ran and passed (the AWFY bundles only when given), 1 for a finding and 2 for an incomplete pass, such as one without the bundles.
+[GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) says what its lines and exit statuses mean.
 `scripts/engine/artifact-roundtrip-tests.py` and `scripts/engine/artifact-tamper-tests.py` (see
 [Bytecode files](#bytecode-files)) run with the gate. The digest bundles print `DIGEST n:hash` of each workload's result; `scripts/engine/digests.txt`
 holds the expected lines.

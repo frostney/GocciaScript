@@ -64,6 +64,9 @@ export const INSTALL_WAYS = {
   },
 } as const;
 
+/** The engine as WebAssembly, for JavaScript hosts. */
+export const NPM_INSTALL = "npm install gocciascript";
+
 /** The same command for one version and another directory. */
 export const pinnedInstallCommands = (version: string) => ({
   unix: `curl -fsSL ${installScriptUrl("/install")} |
@@ -81,6 +84,7 @@ export function wasmDownload(tag: string) {
   const url = `${GITHUB_REPO_URL}/releases/download/${tag}/${directory}.tar.gz`;
   return {
     directory,
+    url,
     commands: {
       unix: `curl -L ${url} | tar xz`,
       windows: `curl.exe -LO ${url}\ntar xzf ${directory}.tar.gz`,

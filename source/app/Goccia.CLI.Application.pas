@@ -206,6 +206,9 @@ type
       otherwise. Subclasses may override to confine paths derived from
       config-set outputs. }
     procedure ConfineConfigOutputPaths(const AEntries: TConfigEntryArray); virtual;
+    { Gives an import-map value from the root config the path it names, against
+      the directory of the config file that declared it. }
+    procedure ResolveConfigImportMapPath;
     { Sends an event the application itself decides through the capability
       audit log, when one is open. Main thread only. }
     procedure EmitApplicationAudit(const AKind: TGocciaCapabilityKind;
@@ -275,8 +278,9 @@ type
     procedure AddEngineOptionInputs(const AInputs: TStrings);
     { The modules manifests the root config and each config it extends name
       (their "modules" paths), against the directory of the config that
-      names each: the engines read every one of them, beside the command
-      line's --modules (Goccia.HostAPI's DefineConfigVirtualModules). }
+      names each: the engines read every one of them that no empty list
+      clears, beside the command line's --modules (Goccia.HostAPI's
+      DefineConfigVirtualModules). }
     procedure AddRootConfigManifestInputs(const AInputs: TStrings);
     { AResolver's import map and aliases for a run of AEntryFileName. A
       relative alias target is a path in the directory of the config that
@@ -285,8 +289,8 @@ type
       const AEntryFileName: string);
     { each value of AOption as an "option=path" line: a command-line value
       as written, a root config's against the directory of the config that
-      names it, where the engines read --globals, --modules and
-      --host-environment }
+      names it, where the engines read --globals, --import-map, --modules
+      and --host-environment }
     procedure AddOptionInputs(const AInputs: TStrings; const AOption: TOptionBase);
     { A pipe can be read once: a per-file input that is not a regular file
       is refused, naming its option and path, when the run can make more than
@@ -433,12 +437,6 @@ end;
 function TPathOption.FormatForHelp: string;
 begin
   Result := '--' + LongName + '=<path>';
-end;
-
-function IsAbsoluteFilePath(const APath: string): Boolean;
-begin
-  Result := (APath <> '') and ((APath[1] = PathDelim) or
-    ((Length(APath) >= 2) and (APath[2] = ':')));
 end;
 
 { ── Config file bridge parsers ─────────────────────────────── }
@@ -1302,15 +1300,23 @@ begin
     else if not TryFindConfigEntry(AEntries, Option.LongName, Entry) then
       Continue;
     { Relative to the file that wrote it, like a permission scope. }
-    if IsAbsoluteFilePath(Value) then
-      Path := ExpandHostFileName(Value)
-    else
-      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
-        ExtractFileDir(Entry.SourcePath)) + Value);
+    Path := ResolveConfigPath(Value, Entry.SourcePath);
     ConfineConfigOutputPath(Value, Path, Entry.SourcePath, Key,
       Option.LongName);
     TStringOption(Option).Apply(Path);
   end;
+end;
+
+procedure TGocciaCLIApplication.ResolveConfigImportMapPath;
+var
+  Entries: TConfigEntryArray;
+begin
+  if not Assigned(FEngineOptions) then
+    Exit;
+  Entries := ConfigNamedEntries(FEngineOptions.ImportMap);
+  if Entries <> nil then
+    FEngineOptions.ImportMap.Apply(
+      ResolveConfigPath(Entries[0].Value, Entries[0].SourcePath));
 end;
 
 function TGocciaCLIApplication.ConfigNamedEntries(
@@ -1730,7 +1736,6 @@ procedure TGocciaCLIApplication.AddOptionInputs(const AInputs: TStrings;
 var
   Entries: TConfigEntryArray;
   I: Integer;
-  Path: string;
 begin
   if not AOption.Present then
     Exit;
@@ -1746,45 +1751,42 @@ begin
   end;
   Entries := ConfigNamedEntries(AOption);
   for I := 0 to High(Entries) do
-  begin
-    if IsAbsoluteFilePath(Entries[I].Value) then
-      Path := ExpandHostFileName(Entries[I].Value)
-    else
-      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
-        ExtractFileDir(Entries[I].SourcePath)) + Entries[I].Value);
-    AInputs.Add(AOption.LongName + '=' + Path);
-  end;
+    AInputs.Add(AOption.LongName + '=' +
+      ResolveConfigPath(Entries[I].Value, Entries[I].SourcePath));
 end;
 
 procedure TGocciaCLIApplication.AddEngineOptionInputs(const AInputs: TStrings);
 begin
-  { an import map is read against the working directory wherever it is named
-    (ConfigureModuleResolver) }
-  if FEngineOptions.ImportMap.Present then
-    AInputs.Add(FEngineOptions.ImportMap.LongName + '=' +
-      FEngineOptions.ImportMap.Value);
-  AddOptionInputs(AInputs, FEngineOptions.ModuleManifests);
+  AddOptionInputs(AInputs, FEngineOptions.ImportMap);
+  if FEngineOptions.ModuleManifests.FromCommandLine then
+    AddOptionInputs(AInputs, FEngineOptions.ModuleManifests);
   AddRootConfigManifestInputs(AInputs);
 end;
 
 procedure TGocciaCLIApplication.AddRootConfigManifestInputs(
   const AInputs: TStrings);
 var
+  Cleared: Boolean;
+  Entry: TConfigEntry;
   I: Integer;
-  Path: string;
 begin
+  { The nearest config's entries come first. As in the engine, only an empty
+    array clears the configs one extends, not another value without a path, and
+    of two equal keys in one config the last decides. }
+  Cleared := False;
   for I := 0 to High(FRootConfigEntries) do
-    if (FRootConfigEntries[I].Key = FEngineOptions.ModuleManifests.LongName) and
-       (FRootConfigEntries[I].Kind = cvkString) and
-       (FRootConfigEntries[I].Value <> '') then
-    begin
-      if IsAbsoluteFilePath(FRootConfigEntries[I].Value) then
-        Path := ExpandHostFileName(FRootConfigEntries[I].Value)
-      else
-        Path := ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
-          FRootConfigEntries[I].SourcePath)) + FRootConfigEntries[I].Value);
-      AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' + Path);
-    end;
+  begin
+    Entry := FRootConfigEntries[I];
+    if Cleared and
+       (Entry.SourcePath <> FRootConfigEntries[I - 1].SourcePath) then
+      Break;
+    if Entry.Key <> FEngineOptions.ModuleManifests.LongName then
+      Continue;
+    Cleared := Entry.Kind = cvkEmptyArray;
+    if (Entry.Kind = cvkString) and (Entry.Value <> '') then
+      AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' +
+        ResolveConfigPath(Entry.Value, Entry.SourcePath));
+  end;
 end;
 
 procedure TGocciaCLIApplication.ConfigureResolver(
@@ -2164,10 +2166,11 @@ begin
           (Paths.Count = 1) and IsStdinPath(Paths[0]),
           IsInputTerminal) = sdShowUsage) then
     begin
+      { first, so help that cannot be written changes nothing about it }
+      ExitCode := EXIT_CODE_USAGE;
       Write(ErrOutput, BuildHelpText);
       WriteLn(ErrOutput);
       Write(ErrOutput, NoInputAtTerminalMessage(Name, StdinUsage));
-      ExitCode := EXIT_CODE_USAGE;
       Exit;
     end;
 
@@ -2229,6 +2232,7 @@ begin
         engine through the governing config's trust verdict. }
       ApplyConfigEntries(RootConfigEntries, FAllOptions);
       ConfineConfigOutputPaths(RootConfigEntries);
+      ResolveConfigImportMapPath;
       { A malformed permissions block fails the run before anything else. }
       ReadConfigPermissionRequest(RootConfigEntries, ConfigPath);
     end

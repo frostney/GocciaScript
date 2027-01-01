@@ -104,6 +104,13 @@ true
 STEP
 SCRIPT
 
+# in a long pipe the signal comes before the last command has started
+check 143 "" <<'SCRIPT'
+step "one" <<'STEP' | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat | cat
+true
+STEP
+SCRIPT
+
 # a test that lost its last line does not swallow the next one, and an option after the name is refused
 check 2 "" <<'SCRIPT'
 step "one" <<'STEP'

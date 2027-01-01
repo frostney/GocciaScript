@@ -22,6 +22,7 @@ T262_USAGE='Usage: goccia --test262 [--strict] [--module] [--harness <file>]... 
 
 printf 'console.log("a-ran");\n' > "$D/a.js"
 printf 'console.log("b-ran");\n' > "$D/b.js"
+printf 'console.log("apostrophe-ran");\n' > "$D/it's.js"
 printf 'console.log("dash-ran");\n' > "$D/-dash.js"
 printf 'console.log("ddash-ran");\n' > "$D/--ddash.js"
 printf '(typeof print === "function" ? print : console.log)("ddash-file-ran");\n' > "$D/--"
@@ -44,14 +45,18 @@ printf 'print("t262-ok");\n' > "$D/t262.js"
 printf 'print("t262-b");\n' > "$D/t262-b.js"
 printf 'print("t262-dash");\n' > "$D/-t262.js"
 printf 'var HARNESS_LOADED = 42;\n' > "$D/harness.js"
+cp "$D/harness.js" "$D/har'ness.js"
 printf 'if (HARNESS_LOADED !== 42) throw new Error("missing harness"); print("harness-ok");\n' > "$D/t262-uses-harness.js"
 printf 'var isStrict = (function () { return this === undefined; })(); if (!isStrict) throw new Error("not strict"); print("strict-ok");\n' > "$D/t262-strict.js"
 printf 'export const v = 7; print("module-ok");\n' > "$D/t262-module.js"
 
-# run_in_d ARGS...: runs ENGINE in $D, recording stdout in $D/out, stderr in $D/err, status in LAST_RC
+# run_in_d ARGS...: runs ENGINE in $D, recording stdout in $D/out, stderr in $D/err, status in LAST_RC. Windows ends a
+# line with CR LF; the files hold LF.
 run_in_d() {
-  (cd "$D" && "$ENGINE" "$@" > "$D/out" 2> "$D/err")
+  (cd "$D" && "$ENGINE" "$@" > "$D/out.raw" 2> "$D/err.raw")
   LAST_RC=$?
+  tr -d '\r' < "$D/out.raw" > "$D/out"
+  tr -d '\r' < "$D/err.raw" > "$D/err"
 }
 
 fail_case() {
@@ -163,6 +168,14 @@ check_stderr_line ddash-no-file "$MAIN_USAGE" -- --
 check_ok ddash-allows-dash-file "dash-ran" -- -- -dash.js
 check_ok ddash-allows-double-dash-file "ddash-ran" -- -- --ddash.js
 check_ok ddash-second-is-file "ddash-file-ran" -- -- --
+
+# --- The Windows runtime's own splitter takes an apostrophe for a quote character: the file name lost it, and the option
+# after it became part of the name (#2856). ---
+check_ok apostrophe-file "apostrophe-ran" -- "it's.js" --gc-verify
+check_ok apostrophe-t262 "harness-ok" -- --test262 --harness "har'ness.js" t262-uses-harness.js
+WANT_RC=1 check_stderr_line option-after-apostrophe \
+  "Invalid value for --max-memory: --max-memory=bogus (use a whole number of bytes, KiB, MiB, or GiB)" \
+  -- "it's.js" --max-memory=bogus
 
 # --- Main mode: --help and -h ---
 check_main_help() {

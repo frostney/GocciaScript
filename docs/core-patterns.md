@@ -32,7 +32,7 @@ begin
 end;
 ```
 
-- `PushRoot`, `RootAt` and `PopRoots` (`Goccia.Core`) are inline and work on `TempRoots`, a stack of up to 4 Mi values whose pages are committed as they are touched. Pop exactly what you pushed on every exit path.
+- `PushRoot`, `RootAt` and `PopRoots` (`Goccia.Core`) are inline and work on `TempRoots`, a stack of up to 4 Mi values whose pages are committed as they are touched, on Windows by `PushRoot` ([ADR 0437](adr/0437-windows-commits-an-engine-s-stacks-in-steps.md)). Pop exactly what you pushed on every exit path.
 - A threadvar that holds a `TValue` for longer than one call (a prototype, a cached function) is registered once with `AddRoot` (`Goccia.VM`); `AddRootRange` registers several. Host units that register on first use guard it with `FirstInEngine`, so a thread's next engine registers again.
 - Atoms (interned property keys), shapes and function templates live outside the collected heap and do not move.
 - Storing a young value into an old cell goes through the write barrier (`WriteBarrier`, `ValueArrayStore`, `SetSlot`), which remembers the old cell for the next minor collection.
@@ -63,7 +63,7 @@ begin
 end;
 ```
 
-`ThrowError(Kind, Msg)` and `ThrowTypeError` (`Goccia.VM`) make the error in the running realm, set `Pending` and return `False`, so `Exit(ThrowTypeError(...))` is the idiom. There is no arity validator: a built-in checks what its algorithm checks, in the order the specification takes the steps. A native that loops as often as the script says (an array-like's `length` up to 2^53 - 1) polls the run's limits each step with `PollInterrupt`. A native loop over a regular expression's matches looks every 1,024 matches instead (`PollMatchLoop`), charging one instruction unit per match ([ADR 0317](adr/0317-regexp-searches-look-at-the-run-limits.md)), `repeat` and the pads look after every 65,536 code units they write, for one unit (`RepeatCodeUnits`), and long-string built-ins poll the deadline and host abort with `PollDeadlineLimits` without charging instruction units. Code below the engine in `source/units` polls `CheckNativeWork` (`Goccia.NativeLimits`), which reaches the same limits through the hook the engine installs ([Execution limits](engine/README.md#execution-limits)). Per-function data rides on the function object: `NewNativeFunctionData` stores a small integer the native reads from `NativeData` ([24 bits at most](raw-values.md#a-native-function); the Set methods that share Map's natives pass 1).
+`ThrowError(Kind, Msg)` and `ThrowTypeError` (`Goccia.VM`) make the error in the running realm, set `Pending` and return `False`, so `Exit(ThrowTypeError(...))` is the idiom. There is no arity validator: a built-in checks what its algorithm checks, in the order the specification takes the steps. A native that loops as often as the script says (an array-like's `length` up to 2^53 - 1) polls the run's limits each step with `PollInterrupt`. A native loop over a regular expression's matches looks every 1,024 matches instead (`PollMatchLoop`), charging one instruction unit per match ([ADR 0317](adr/0317-regexp-searches-look-at-the-run-limits.md)), a spread of an array looks every 1,024 values, `repeat` and the pads look after every 65,536 code units they write, for one unit (`RepeatCodeUnits`), and long-string built-ins poll the deadline and host abort with `PollDeadlineLimits` without charging instruction units. Code below the engine in `source/units` polls `CheckNativeWork` (`Goccia.NativeLimits`), which reaches the same limits through the hook the engine installs ([Execution limits](engine/README.md#execution-limits)). Per-function data rides on the function object: `NewNativeFunctionData` stores a small integer the native reads from `NativeData` ([24 bits at most](raw-values.md#a-native-function); the Set methods that share Map's natives pass 1).
 
 ### Builder pattern (built-in registration)
 
@@ -173,7 +173,7 @@ is registered for that in a generated `<Unit>.ThreadState.inc`, which the unit i
 - A threadvar without a mark is the engine's: an image holds it, and it moves with its engine.
 - One that a host may set before the engine exists (a sandbox, a file source) gets a `{ pre-engine: why }` comment
   directly above it. It moves with its engine too, but no image holds it.
-- One that is the thread's, or holds what is true for every engine (the native stack's bounds, a table of Pascal
+- One that is the thread's, or holds what is true for every engine (how many engines it has, a table of Pascal
   classes), gets a `{ thread-owned: why }` comment directly above it, and is never copied. It must not name an
   engine's memory. A large table that does not differ between engines belongs here, since every byte that moves takes
   time at each change of engine.
@@ -274,7 +274,7 @@ const
 
 ### Inlining Hot-Path Routines
 
-The engine's units compile with `{$INLINE ON}`, and the small routines every instruction or native uses are `inline`: the value helpers of `Goccia.Core`, `PushRoot` / `RootAt` / `PopRoots`, `WriteBarrier`, the per-unit `Arg`, and the VM's frame-bound check (`FramesFull`). Routines on cold paths are marked `noinline` so they stay out of their callers: the abort of a spent limit (`XAbort`), the refusal of a memory limit (`DeliverMemoryRefusal`), a bad operand in code read from a file (`XBadOperand`).
+The engine's units compile with `{$INLINE ON}`, and the small routines every instruction or native uses are `inline`: the value helpers of `Goccia.Core`, `PushRoot` / `RootAt` / `PopRoots`, `WriteBarrier`, the per-unit `Arg`, and the VM's bound checks (`FramesFull`, `StackOver`; in `FastLoop` `FramesShort` and `StackShort`, which never call, [ADR 0437](adr/0437-windows-commits-an-engine-s-stacks-in-steps.md)). Routines on cold paths are marked `noinline` so they stay out of their callers: the abort of a spent limit (`XAbort`), the refusal of a memory limit (`DeliverMemoryRefusal`), a bad operand in code read from a file (`XBadOperand`).
 
 **Why selective inlining?**
 

@@ -55,7 +55,7 @@ implementation
 
 uses
   SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Snapshot, Goccia.IntlTypes, Goccia.BCP47, Goccia.IntlLocaleResolver,
-  Goccia.IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, Goccia.TextSemantics, Goccia.LazySetup, Goccia.RegExpV;
+  Goccia.IntlICU, Goccia.TextEncoding, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, Goccia.TextSemantics, Goccia.LazySetup, Goccia.RegExpV;
 
 {$I Goccia.Intl.inc}
 
@@ -108,43 +108,56 @@ begin
   PopRoots(1);
 end;
 
-{ a number the host ICU formatted with ASCII digits for a numbering system it does not know (one newer than its
-  data): the system's own digits, from its zero digit (hanidec's are not contiguous: ICU knows it) }
-function MapDigits(const S, NS: string): string;
-var Z: UnicodeString; Zero, CP: Cardinal; I: Integer;
+const
+  { Tai Laing: each ICU the engine accepts has it, and its digits are one UTF-16 unit each. No locale has separators or
+    patterns of its own for it, so they are those of the locale's Latin numbers, as they are for a system new to ICU. No
+    name contains its digits, so that what MapDigits replaces is a number that ICU wrote. ASCII digits also stand in
+    names, such as the month "M02" and the currency "Angolan readjusted kwanzas (1995-1999)" }
+  BORROWED_NUMBERING_SYSTEM = 'mymrtlng';
+  BORROWED_ZERO = WideChar($A9F0);
+  BORROWED_NINE = WideChar($A9F9);
+
+{ the numbering system whose digits MapDigits puts in the text, '' when ICU writes them itself. ICU fails with one that is
+  newer than its data: it is then asked for the borrowed one, in NS and in Loc's numbers keyword (icuLocale) }
+function BorrowDigits(var Loc, NS: string): string;
 begin
-  Result := S;
-  if (NS = '') or (NS = 'latn') or (NS = 'hanidec') then Exit;
-  for I := 1 to Length(S) do
-    if (S[I] >= '0') and (S[I] <= '9') then Break
-    else if I = Length(S) then Exit;
-  Z := DateTimeZeroDigit(UnicodeString(NS));
-  if Z = '' then Exit;
-  if (Length(Z) = 2) and (Ord(Z[1]) >= $D800) and (Ord(Z[1]) <= $DBFF) then
-    Zero := $10000 + (Cardinal(Ord(Z[1])) - $D800) shl 10 + (Cardinal(Ord(Z[2])) - $DC00)
+  if ICUHasNumberingSystem(NS) then Exit('');
+  Result := NS;
+  NS := BORROWED_NUMBERING_SYSTEM;
+  Loc := StringReplace(Loc, '@numbers=' + Result, '@numbers=' + NS, []);
+end;
+
+{ S with the borrowed digits replaced by those of NS }
+function MapDigits(const S, NS: string): string;
+var Z: string; Zero: Cardinal; I: Integer;
+begin
+  if NS = '' then Exit(S);
+  Z := DateTimeZeroDigit(NS);
+  if Length(Z) = 2 then Zero := $10000 + (Cardinal(Ord(Z[1])) - $D800) shl 10 + (Cardinal(Ord(Z[2])) - $DC00)
   else Zero := Ord(Z[1]);
   Result := '';
   for I := 1 to Length(S) do
-    if (S[I] >= '0') and (S[I] <= '9') then
-    begin
-      CP := Zero + Cardinal(Ord(S[I]) - Ord('0'));
-      if CP >= $10000 then
-        Result := Result + WideChar($D800 + ((CP - $10000) shr 10)) +
-          WideChar($DC00 + ((CP - $10000) and $3FF))
-      else Result := Result + WideChar(CP);
-    end
+    if (S[I] >= BORROWED_ZERO) and (S[I] <= BORROWED_NINE) then
+      Result := Result + CodePointToUTF16(Zero + Cardinal(Ord(S[I]) - Ord(BORROWED_ZERO)))
     else Result := Result + S[I];
 end;
 
 procedure MapPartDigits(var P: TIntlFormatPartArray; const NS: string);
 var I: Integer;
 begin
-  for I := 0 to High(P) do P[I].Value := MapDigits(P[I].Value, NS);
+  if NS <> '' then
+    for I := 0 to High(P) do P[I].Value := MapDigits(P[I].Value, NS);
 end;
 
 function PartsArray(var Refused: Boolean; const P: TIntlFormatPartArray): TValue;
 var I: Integer; V: TValue;
 begin
+  { ListFormat's list decides how many parts there are }
+  if not ReserveElements(Length(P) + 1) then
+  begin
+    Refused := True;
+    Exit(VUndefined);
+  end;
   PushRoot(MkPtr(NewArray(0, Length(P) + 1)));
   for I := 0 to High(P) do
   begin
@@ -360,45 +373,72 @@ begin
   else Result := cmrDefault;
 end;
 
-{ intlOp 20: a number (or a decimal string) formatted, as a string or parts. A numbering system newer than the
-  host ICU's data fails there: the number is then formatted in Latin digits and mapped to the system's }
+{ intlOp 20: a number (or a decimal string) formatted, as a string or parts }
 procedure FormatNumberOp(var Refused: Boolean; Args: TArgs; Argc: Integer; var Res: TValue);
-var Loc, NS, S: string; Opts: TIntlNumberFormatOptions; P: TIntlFormatPartArray; Dec, Parts, Ok: Boolean; Pass: Integer;
+var Loc, Digits, S: string; Opts: TIntlNumberFormatOptions; P: TIntlFormatPartArray; Dec, Ok: Boolean;
 begin
   Loc := SArg(Args, Argc, 2);
   Opts := NumOpts(Args[3]);
-  NS := Opts.NumberingSystem;
+  Digits := BorrowDigits(Loc, Opts.NumberingSystem);
   Dec := (Argc >= 5) and ToBool(Args[5]);
-  Parts := (Argc >= 6) and ToBool(Args[6]);
-  for Pass := 0 to 1 do
+  if (Argc >= 6) and ToBool(Args[6]) then
   begin
-    if Pass = 1 then
-    begin
-      if (NS = '') or (DateTimeZeroDigit(UnicodeString(NS)) = '') then Exit;
-      Opts.NumberingSystem := '';
-      Loc := StringReplace(Loc, '@numbers=' + NS, '', []);
-    end;
-    if Parts then
-    begin
-      if Dec then Ok := TryICUFormatNumberDecimalToParts(Loc, SArg(Args, Argc, 4), Opts, P)
-      else Ok := TryICUFormatNumberToParts(Loc, DArg(Args, Argc, 4), Opts, P);
-      if Ok then
-      begin
-        MapPartDigits(P, NS);
-        Res := PartsArray(Refused, P);
-        Exit;
-      end;
-    end
-    else
-    begin
-      if Dec then Ok := TryICUFormatNumberDecimal(Loc, SArg(Args, Argc, 4), Opts, S)
-      else Ok := TryICUFormatNumber(Loc, DArg(Args, Argc, 4), Opts, S);
-      if Ok then
-      begin
-        Res := UStr(Refused, MapDigits(S, NS));
-        Exit;
-      end;
-    end;
+    if Dec then Ok := TryICUFormatNumberDecimalToParts(Loc, SArg(Args, Argc, 4), Opts, P)
+    else Ok := TryICUFormatNumberToParts(Loc, DArg(Args, Argc, 4), Opts, P);
+    MapPartDigits(P, Digits);
+    if Ok then Res := PartsArray(Refused, P);
+  end
+  else
+  begin
+    if Dec then Ok := TryICUFormatNumberDecimal(Loc, SArg(Args, Argc, 4), Opts, S)
+    else Ok := TryICUFormatNumber(Loc, DArg(Args, Argc, 4), Opts, S);
+    if Ok then Res := UStr(Refused, MapDigits(S, Digits));
+  end;
+end;
+
+{ intlOp 21: a range of numbers (or of decimal strings) formatted, as a string or parts }
+procedure FormatNumberRangeOp(var Refused: Boolean; Args: TArgs; Argc: Integer; var Res: TValue);
+var Loc, Digits, S: string; Opts: TIntlNumberFormatOptions; P: TIntlFormatPartArray; Dec, Ok: Boolean;
+begin
+  Loc := SArg(Args, Argc, 2);
+  Opts := NumOpts(Args[3]);
+  Digits := BorrowDigits(Loc, Opts.NumberingSystem);
+  Dec := (Argc >= 6) and ToBool(Args[6]);
+  if (Argc >= 7) and ToBool(Args[7]) then
+  begin
+    if Dec then Ok := TryICUFormatNumberDecimalRangeToParts(Loc, SArg(Args, Argc, 4), SArg(Args, Argc, 5), Opts, P)
+    else Ok := TryICUFormatNumberRangeToParts(Loc, DArg(Args, Argc, 4), DArg(Args, Argc, 5), Opts, P);
+    MapPartDigits(P, Digits);
+    if Ok then Res := PartsArray(Refused, P);
+  end
+  else
+  begin
+    if Dec then Ok := TryICUFormatNumberDecimalRange(Loc, SArg(Args, Argc, 4), SArg(Args, Argc, 5), Opts, S)
+    else Ok := TryICUFormatNumberRange(Loc, DArg(Args, Argc, 4), DArg(Args, Argc, 5), Opts, S);
+    if Ok then Res := UStr(Refused, MapDigits(S, Digits));
+  end;
+end;
+
+{ intlOps 30 and 31: a date, or a range of two, formatted as a string or parts }
+procedure FormatDateOp(var Refused: Boolean; Args: TArgs; Argc: Integer; IsRange: Boolean; var Res: TValue);
+var Loc, Digits, S: string; Opts: TIntlDateTimeFormatOptions; P: TIntlFormatPartArray; Ok: Boolean; PartsArg: Integer;
+begin
+  Loc := SArg(Args, Argc, 2);
+  Opts := DTOpts(Args[3]);
+  Digits := BorrowDigits(Loc, Opts.NumberingSystem);
+  PartsArg := 5 + Ord(IsRange);
+  if (Argc >= PartsArg) and ToBool(Args[PartsArg]) then
+  begin
+    if IsRange then Ok := TryICUFormatDateTimeRangeToParts(Loc, DArg(Args, Argc, 4), DArg(Args, Argc, 5), Opts, P)
+    else Ok := TryICUFormatDateTimeToParts(Loc, DArg(Args, Argc, 4), Opts, P);
+    MapPartDigits(P, Digits);
+    if Ok then Res := PartsArray(Refused, P);
+  end
+  else
+  begin
+    if IsRange then Ok := TryICUFormatDateTimeRange(Loc, DArg(Args, Argc, 4), DArg(Args, Argc, 5), Opts, S)
+    else Ok := TryICUFormatDateTime(Loc, DArg(Args, Argc, 4), Opts, S);
+    if Ok then Res := UStr(Refused, MapDigits(S, Digits));
   end;
 end;
 
@@ -457,18 +497,22 @@ begin
       end;
     11:
       begin
-        N := 0;
-        SetLength(A, 0);
-        Ordinal := (Argc >= 3) and ToBool(Args[3]);
-        if TryGetPluralRules(SArg(Args, Argc, 2), not Ordinal, Rules) then
+        { from ICU, whose rules operations 10 and 28 select by: the embedded data can be another CLDR version's }
+        if (Argc >= 3) and ToBool(Args[3]) then PluralType := iptOrdinal else PluralType := iptCardinal;
+        if not TryICUGetPluralCategories(SArg(Args, Argc, 2), PluralType, A) then
         begin
-          if Rules.Zero <> '' then Add('zero');
-          if Rules.One <> '' then Add('one');
-          if Rules.Two <> '' then Add('two');
-          if Rules.Few <> '' then Add('few');
-          if Rules.Many <> '' then Add('many');
+          N := 0;
+          SetLength(A, 0);
+          if TryGetPluralRules(SArg(Args, Argc, 2), PluralType = iptCardinal, Rules) then
+          begin
+            if Rules.Zero <> '' then Add('zero');
+            if Rules.One <> '' then Add('one');
+            if Rules.Two <> '' then Add('two');
+            if Rules.Few <> '' then Add('few');
+            if Rules.Many <> '' then Add('many');
+          end;
+          Add('other');
         end;
-        Add('other');
         Res := StrArray(Refused, A);
       end;
     12:
@@ -495,24 +539,7 @@ begin
     18:
       if TryICUGetCurrencyCodes(A) then Res := StrArray(Refused, A);
     20: FormatNumberOp(Refused, Args, Argc, Res);
-    21:
-      if (Argc >= 6) and ToBool(Args[6]) then
-      begin
-        if (Argc >= 7) and ToBool(Args[7]) then
-        begin
-          if TryICUFormatNumberDecimalRangeToParts(SArg(Args, Argc, 2), SArg(Args, Argc, 4), SArg(Args, Argc, 5),
-             NumOpts(Args[3]), P) then Res := PartsArray(Refused, P);
-        end
-        else if TryICUFormatNumberDecimalRange(SArg(Args, Argc, 2), SArg(Args, Argc, 4), SArg(Args, Argc, 5),
-          NumOpts(Args[3]), S) then Res := UStr(Refused, S);
-      end
-      else if (Argc >= 7) and ToBool(Args[7]) then
-      begin
-        if TryICUFormatNumberRangeToParts(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
-           NumOpts(Args[3]), P) then Res := PartsArray(Refused, P);
-      end
-      else if TryICUFormatNumberRange(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
-        NumOpts(Args[3]), S) then Res := UStr(Refused, S);
+    21: FormatNumberRangeOp(Refused, Args, Argc, Res);
     22:
       if TryGetCurrencyInfo('en', SArg(Args, Argc, 2), Sym1, Sym2, Dg) then Res := MkInt(Dg) else Res := MkInt(2);
     50:
@@ -598,21 +625,7 @@ begin
           Res := UStr(Refused, S);
       end;
     29: Res := MkBool(HasAvailableLocales);
-    30:
-      if (Argc >= 5) and ToBool(Args[5]) then
-      begin
-        if TryICUFormatDateTimeToParts(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DTOpts(Args[3]), P) then
-          Res := PartsArray(Refused, P);
-      end
-      else if TryICUFormatDateTime(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DTOpts(Args[3]), S) then Res := UStr(Refused, S);
-    31:
-      if (Argc >= 6) and ToBool(Args[6]) then
-      begin
-        if TryICUFormatDateTimeRangeToParts(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
-           DTOpts(Args[3]), P) then Res := PartsArray(Refused, P);
-      end
-      else if TryICUFormatDateTimeRange(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
-        DTOpts(Args[3]), S) then Res := UStr(Refused, S);
+    30, 31: FormatDateOp(Refused, Args, Argc, IArg(Args, Argc, 1) = 31, Res);
     32: Res := MkBool((Argc >= 2) and IsObject(Args[2]) and (ObjOf(Args[2])^.OKind = okDate));
     23:
       if TryGetLocaleTimeZones(SArg(Args, Argc, 2), A) then Res := StrArray(Refused, A);

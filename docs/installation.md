@@ -106,14 +106,15 @@ xattr -dr com.apple.quarantine gocciascript-0.21.0-macos-arm64
 ## The shared library
 
 <!-- search: libgoccia, C header, DLL, dylib, so, embed from Rust, C#, Nim -->
-A program in C, or in a language that calls C, uses the engine as a shared library. It has archives of its own, named `libgoccia-<version>-<system>-<processor>`, from 0.24.0 on for macOS, Linux and Windows. They hold:
+A program in C, or in a language that calls C, uses the engine as a shared library. It has archives of its own, named `libgoccia-<version>-<system>-<processor>`, for macOS, Linux and Windows. The first release that has them is 0.25.0, and [the nightly builds](https://github.com/frostney/GocciaScript/releases/tag/nightly) have them too. They hold:
 
 - `include/goccia.h`, the [header](../source/library/goccia.h), which describes every function
+- `examples`, with programs in C, Rust, C# and Nim
 - `lib`, with the library on macOS and Linux and, on Windows, `goccia.lib` for the linker
 - `bin`, on Windows, with `goccia-1.dll` and the ICU libraries for `Intl`, which stay in one directory
 - the licences of GocciaScript and of what it contains
 
-On macOS and Linux, compile with `-I<directory>/include -L<directory>/lib -lgoccia`. The program needs to find the library when it runs, for example through `-Wl,-rpath,<directory>/lib`.
+[Your First Program with libgoccia](libgoccia-tutorial.md) goes from the download to a script that calls your function, with the commands for each system. [Embedding with libgoccia](libgoccia.md) explains the rest, and [the reference](libgoccia-reference.md) has every function.
 
 The number in the library's file name is [the interface's own](contributing/library-interface.md#numbers). It is not GocciaScript's version, and changes when a program has to be compiled again.
 
@@ -125,5 +126,6 @@ The number in the library's file name is [the interface's own](contributing/libr
 
 - [Your First GocciaScript Program](tutorial.md) — from hello world to a program of several files
 - [WebAssembly](webassembly.md) — the runner as a module, in Wasmtime, a browser or another host
-- [Embedding the Engine](embedding.md) — GocciaScript inside your own program
+- [Embedding the Engine](embedding.md) — GocciaScript inside your own Pascal program
+- [Embedding with libgoccia](libgoccia.md) — the same for C and languages that call C
 - [Build System](build-system.md) — every target and option of a build from source

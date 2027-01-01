@@ -13,7 +13,6 @@ type
 
 function IntlICUAvailable: Boolean;
 
-function TryICUCanonicalizeLocale(const ATag: string; out ACanonical: string): Boolean;
 function TryICUGetAvailableLocales(out ALocales: Goccia.IntlTypes.TStringArray): Boolean;
 function TryICUMaximizeLocale(const ATag: string; out AMaximized: string): Boolean;
 function TryICUMinimizeLocale(const ATag: string; out AMinimized: string): Boolean;
@@ -70,6 +69,11 @@ function TryICUSelectPlural(const ALocale: string; AValue: Double;
 function TryICUSelectPluralDecimal(const ALocale, AValue: string;
   const AOptions: TIntlNumberFormatOptions; APluralType: TIntlPluralType;
   out ACategory: string): Boolean;
+// The categories the locale's plural rules can select, "other" among them, in the
+// order of ICU's rules.
+function TryICUGetPluralCategories(const ALocale: string;
+  const APluralType: TIntlPluralType;
+  out ACategories: Goccia.IntlTypes.TStringArray): Boolean;
 
 function TryICUGetDisplayName(const ALocale, ACode: string;
   ADisplayType: TIntlDisplayNameType; AStyle: TIntlDisplayNameStyle;
@@ -105,9 +109,12 @@ function TryICUGetDefaultLocale(out ALocale: string): Boolean;
 function TryICUNormalize(const AForm, AStr: string; out AResult: string): Boolean;
 
 // The zero digit of a numbering system with contiguous decimal digits (UTF-16,
-// one code point), '' when there is none. Lets a caller map ASCII digits when
-// the host ICU predates the numbering system.
+// one code point). Lets a caller write the digits of a numbering system that the
+// host ICU predates (ICUHasNumberingSystem).
 function DateTimeZeroDigit(const ANumberingSystem: string): string;
+// Whether the loaded ICU has the numbering system. One newer than its data
+// fails every formatter that is opened with it. True when ICU cannot be asked.
+function ICUHasNumberingSystem(const ANumberingSystem: string): Boolean;
 
 type
   // Temporal's date in a Chinese or Dangi calendar (ACalendar) for an ISO
@@ -132,12 +139,6 @@ implementation
 
 function IntlICUAvailable: Boolean;
 begin
-  Result := False;
-end;
-
-function TryICUCanonicalizeLocale(const ATag: string; out ACanonical: string): Boolean;
-begin
-  ACanonical := '';
   Result := False;
 end;
 
@@ -310,6 +311,14 @@ begin
   Result := False;
 end;
 
+function TryICUGetPluralCategories(const ALocale: string;
+  const APluralType: TIntlPluralType;
+  out ACategories: Goccia.IntlTypes.TStringArray): Boolean;
+begin
+  SetLength(ACategories, 0);
+  Result := False;
+end;
+
 function TryICUGetDisplayName(const ALocale, ACode: string;
   ADisplayType: TIntlDisplayNameType; AStyle: TIntlDisplayNameStyle;
   out AName: string): Boolean;
@@ -396,6 +405,11 @@ end;
 function DateTimeZeroDigit(const ANumberingSystem: string): string;
 begin
   Result := '';
+end;
+
+function ICUHasNumberingSystem(const ANumberingSystem: string): Boolean;
+begin
+  Result := True;
 end;
 
 {$ELSE}
@@ -734,6 +748,8 @@ type
   TUplrulesSelectFormatted = function(ARules: Pointer; const ANumber: Pointer;
     AKeyword: PUChar; ACapacity: LongInt;
     var AStatus: TICUErrorCode): LongInt; cdecl;
+  TUplrulesGetKeywords = function(ARules: Pointer;
+    var AStatus: TICUErrorCode): Pointer; cdecl;
   TUbrkOpen = function(AType: LongInt; const ALocale: PAnsiChar;
     const AText: PUChar; ATextLength: LongInt;
     var AStatus: TICUErrorCode): Pointer; cdecl;
@@ -870,6 +886,7 @@ type
     UplrulesClose: TUplrulesClose;
     UplrulesSelect: TUplrulesSelect;
     UplrulesSelectFormatted: TUplrulesSelectFormatted;
+    UplrulesGetKeywords: TUplrulesGetKeywords;
     UbrkOpen: TUbrkOpen;
     UbrkClose: TUbrkClose;
     UbrkNext: TUbrkNext;
@@ -908,6 +925,7 @@ type
   TIndexArray = array of Integer;
   TSortKeyArray = array of Int64;
   TICUFieldTypeMapper = function(AField: Integer): string;
+  TICUClose = procedure(AHandle: Pointer); cdecl;
 
 var
   IntlFunctions: TIntlICUFunctions;
@@ -938,10 +956,28 @@ threadvar
     TCachedDateTimeFormatter;
   { thread-owned: DateTimeFormatterCache's next slot }
   DateTimeFormatterCacheNext: Integer;
+  { thread-owned: the last numbering system ICUHasNumberingSystem was asked for;
+    cleared with the cache above }
+  LastNumberingSystem: string;
+  { thread-owned: the answer for LastNumberingSystem }
+  LastNumberingSystemKnown: Boolean;
 
 function ICUSucceeded(const AStatus: TICUErrorCode): Boolean;
 begin
   Result := AStatus <= ICU_SUCCESS;
+end;
+
+{ Whether ICU opened AHandle. ICU can return an object together with an error,
+  as unumf_openForSkeletonAndLocale does: that object is closed here. }
+function ICUOpened(const AStatus: TICUErrorCode; var AHandle: Pointer;
+  const AClose: TICUClose): Boolean;
+begin
+  Result := ICUSucceeded(AStatus) and Assigned(AHandle);
+  if not Result and Assigned(AHandle) then
+  begin
+    AClose(AHandle);
+    AHandle := nil;
+  end;
 end;
 
 function TryEncodeASCIIBytes(const AText: string;
@@ -1229,6 +1265,8 @@ begin
   if Assigned(S) then F.UplrulesSelect := TUplrulesSelect(S);
   S := ResolveSymbol(AHandle, 'uplrules_selectFormatted');
   if Assigned(S) then F.UplrulesSelectFormatted := TUplrulesSelectFormatted(S);
+  S := ResolveSymbol(AHandle, 'uplrules_getKeywords');
+  if Assigned(S) then F.UplrulesGetKeywords := TUplrulesGetKeywords(S);
   S := ResolveSymbol(AHandle, 'ubrk_open');
   if Assigned(S) then F.UbrkOpen := TUbrkOpen(S);
   S := ResolveSymbol(AHandle, 'ubrk_close');
@@ -1352,6 +1390,17 @@ begin
 end;
 
 { AParts has room for one more after ACount }
+procedure AddFormatPart(var AParts: TIntlFormatPartArray;
+  var ACount: Integer; const APartType, AValue, ASource: string);
+begin
+  AParts[ACount].PartType := APartType;
+  AParts[ACount].Value := AValue;
+  AParts[ACount].Source := ASource;
+  AParts[ACount].UnitIdentifier := '';
+  Inc(ACount);
+end;
+
+{ adds the text to the last part when that is of the same type and source }
 procedure AppendFormatPart(var AParts: TIntlFormatPartArray;
   var ACount: Integer; const APartType, AValue, ASource: string);
 var
@@ -1360,16 +1409,9 @@ begin
   Index := ACount - 1;
   if (Index >= 0) and (AParts[Index].PartType = APartType) and
      (AParts[Index].Source = ASource) then
-  begin
-    AParts[Index].Value := AParts[Index].Value + AValue;
-    Exit;
-  end;
-
-  AParts[ACount].PartType := APartType;
-  AParts[ACount].Value := AValue;
-  AParts[ACount].Source := ASource;
-  AParts[ACount].UnitIdentifier := '';
-  Inc(ACount);
+    AParts[Index].Value := AParts[Index].Value + AValue
+  else
+    AddFormatPart(AParts, ACount, APartType, AValue, ASource);
 end;
 
 { ASpans grows ahead of ACount: whoever collects the spans cuts it to ACount }
@@ -1626,7 +1668,7 @@ function BuildPartsFromFieldSpans(const AFormatted: string;
 var
   Starts, FieldSpans, RangeSpans: TIndexArray;
   I, Count: Integer;
-  Value, Source: string;
+  PartType, Value, Source: string;
 begin
   Starts := SegmentStarts(ASpans, Length(AFormatted));
   FieldSpans := ContainingSpans(ASpans, SpansByLength(ASpans), AFieldCategory,
@@ -1649,8 +1691,13 @@ begin
           1: Source := 'endRange';
         end;
     end;
-    AppendFormatPart(AParts, Count,
-      SegmentPartType(ASpans, FieldSpans[I], Value, AMapper), Value, Source);
+    PartType := SegmentPartType(ASpans, FieldSpans[I], Value, AMapper);
+    // two items of a list with nothing between them are two parts
+    if (PartType = 'element') and (I > 0) and
+       (FieldSpans[I] <> FieldSpans[I - 1]) then
+      AddFormatPart(AParts, Count, PartType, Value, Source)
+    else
+      AppendFormatPart(AParts, Count, PartType, Value, Source);
   end;
   SetLength(AParts, Count);
   Result := True;
@@ -1796,42 +1843,6 @@ begin
   Result := FormattedValueToFieldSpans(AFormattedValue, AFormatted, Spans) and
     BuildPartsFromFieldSpans(AFormatted, Spans, AFieldCategory,
       ARangeSpanCategory, AMapper, AParts);
-end;
-
-function TryICUCanonicalizeLocale(const ATag: string; out ACanonical: string): Boolean;
-var
-  Status: TICUErrorCode;
-  LocaleId: array[0..LOCALE_ID_CAPACITY - 1] of AnsiChar;
-  TagBuf: array[0..LOCALE_ID_CAPACITY - 1] of AnsiChar;
-  ParsedLen, ResultLen: LongInt;
-  TagBytes: TBytes;
-begin
-  Result := False;
-  ACanonical := '';
-
-  if not EnsureLoaded then
-    Exit;
-
-  if not TryEncodeASCIIBytes(ATag, TagBytes) then
-    Exit;
-  FillChar(LocaleId, SizeOf(LocaleId), 0);
-  Status := ICU_SUCCESS;
-  ParsedLen := 0;
-
-  IntlFunctions.UlocForLanguageTag(BytePointer(TagBytes), @LocaleId[0],
-    LOCALE_ID_CAPACITY, ParsedLen, Status);
-  if not ICUSucceeded(Status) then
-    Exit;
-
-  FillChar(TagBuf, SizeOf(TagBuf), 0);
-  Status := ICU_SUCCESS;
-  ResultLen := IntlFunctions.UlocToLanguageTag(@LocaleId[0], @TagBuf[0],
-    LOCALE_ID_CAPACITY, True, Status);
-  if not ICUSucceeded(Status) or (ResultLen <= 0) then
-    Exit;
-
-  ACanonical := DecodeASCIIZ(@TagBuf[0]);
-  Result := ACanonical <> '';
 end;
 
 // ICU's available locales as BCP 47 tags: uloc_getAvailable gives ICU locale
@@ -2536,12 +2547,22 @@ begin
     inugAlways: AddSkeletonToken(Result, 'group-on-aligned');
   end;
 
-  case AOptions.SignDisplay of
-    insdNever: AddSkeletonToken(Result, 'sign-never');
-    insdAlways: AddSkeletonToken(Result, 'sign-always');
-    insdExceptZero: AddSkeletonToken(Result, 'sign-except-zero');
-    insdNegative: AddSkeletonToken(Result, 'sign-negative');
-  end;
+  if (AOptions.Style = insCurrency) and
+     (AOptions.CurrencySign = incsAccounting) then
+    case AOptions.SignDisplay of
+      insdAuto: AddSkeletonToken(Result, 'sign-accounting');
+      insdNever: AddSkeletonToken(Result, 'sign-never');
+      insdAlways: AddSkeletonToken(Result, 'sign-accounting-always');
+      insdExceptZero: AddSkeletonToken(Result, 'sign-accounting-except-zero');
+      insdNegative: AddSkeletonToken(Result, 'sign-accounting-negative');
+    end
+  else
+    case AOptions.SignDisplay of
+      insdNever: AddSkeletonToken(Result, 'sign-never');
+      insdAlways: AddSkeletonToken(Result, 'sign-always');
+      insdExceptZero: AddSkeletonToken(Result, 'sign-except-zero');
+      insdNegative: AddSkeletonToken(Result, 'sign-negative');
+    end;
 
   case AOptions.RoundingMode of
     inrmCeil: AddSkeletonToken(Result, 'rounding-mode-ceiling');
@@ -2666,7 +2687,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
     Length(Skeleton), BytePointer(LocaleBytes), Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumfClose) then
     Exit;
 
   try
@@ -2726,7 +2747,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
     Length(Skeleton), BytePointer(LocaleBytes), Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumfClose) then
     Exit;
 
   try
@@ -2782,7 +2803,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumOpen(ICUStyle, nil, 0,
     BytePointer(LocaleBytes), nil, Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumClose) then
     Exit;
 
   try
@@ -2856,7 +2877,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
     Length(Skeleton), BytePointer(LocaleBytes), Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumfClose) then
     Exit;
 
   try
@@ -2913,7 +2934,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
     Length(Skeleton), BytePointer(LocaleBytes), Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumfClose) then
     Exit;
 
   try
@@ -2972,7 +2993,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumOpen(ICUStyle, nil, 0,
     BytePointer(LocaleBytes), nil, Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumClose) then
     Exit;
 
   try
@@ -3065,7 +3086,7 @@ begin
     PWideChar(Skeleton), Length(Skeleton), UNUM_RANGE_COLLAPSE_AUTO,
     UNUM_IDENTITY_FALLBACK_APPROXIMATELY, BytePointer(LocaleBytes), nil,
     Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumrfClose) then
     Exit;
 
   try
@@ -3354,6 +3375,34 @@ begin
   Result := Goccia.TextEncoding.CodePointToUTF16(CodePoint);
 end;
 
+function ICUHasNumberingSystem(const ANumberingSystem: string): Boolean;
+var
+  Status: TICUErrorCode;
+  Formatter: Pointer;
+  LocaleBytes: TBytes;
+  Skeleton: string;
+begin
+  Result := True;
+  if (ANumberingSystem = '') or (ANumberingSystem = 'latn') then
+    Exit;
+  if ANumberingSystem = LastNumberingSystem then
+    Exit(LastNumberingSystemKnown);
+  if not EnsureLoaded or
+     not Assigned(IntlFunctions.UnumfOpenForSkeletonAndLocale) or
+     not Assigned(IntlFunctions.UnumfClose) or
+     not TryEncodeASCIIBytes('en', LocaleBytes) then
+    Exit;
+  Skeleton := 'numbering-system/' + ANumberingSystem;
+  Status := ICU_SUCCESS;
+  Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
+    Length(Skeleton), BytePointer(LocaleBytes), Status);
+  Result := ICUOpened(Status, Formatter, IntlFunctions.UnumfClose);
+  if Result then
+    IntlFunctions.UnumfClose(Formatter);
+  LastNumberingSystem := ANumberingSystem;
+  LastNumberingSystemKnown := Result;
+end;
+
 function PadTwoDigitHourFormatted(const AFormatted: string;
   const AOptions: TIntlDateTimeFormatOptions): string;
 var
@@ -3538,7 +3587,7 @@ begin
   Formatter := IntlFunctions.UdatOpen(UDAT_PATTERN, UDAT_PATTERN,
     BytePointer(LocaleBytes), PWideChar(TzUnicode), Length(TzUnicode),
     PWideChar(PatternUnicode), Length(PatternUnicode), Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UdatClose) then
     Exit;
   try
     Status := ICU_SUCCESS;
@@ -3738,7 +3787,7 @@ begin
   AFormatter := IntlFunctions.UdatOpen(ICUTimeStyle, ICUDateStyle,
     BytePointer(LocaleBytes), TzPtr, TzLen, PWideChar(Pattern),
     Length(Pattern), Status);
-  Result := ICUSucceeded(Status) and Assigned(AFormatter);
+  Result := ICUOpened(Status, AFormatter, IntlFunctions.UdatClose);
   if Result then
     MakeProlepticGregorian(AFormatter);
 end;
@@ -3832,6 +3881,7 @@ begin
     DateTimeFormatterCache[Index].Key := '';
   end;
   DateTimeFormatterCacheNext := 0;
+  LastNumberingSystem := '';
 end;
 
 { Era names where ICU's calendars and current CLDR differ. ICU's Islamic
@@ -4514,7 +4564,7 @@ begin
   Status := ICU_SUCCESS;
   AFormatter := IntlFunctions.UdtitvfmtOpen(BytePointer(LocaleBytes),
     PWideChar(SkeletonUnicode), Length(SkeletonUnicode), TzPtr, TzLen, Status);
-  Result := ICUSucceeded(Status) and Assigned(AFormatter);
+  Result := ICUOpened(Status, AFormatter, IntlFunctions.UdtitvfmtClose);
 end;
 
 // A calendar of ALocale's calendar type in the options' time zone at AMillis,
@@ -4710,6 +4760,32 @@ begin
   end;
 end;
 
+{ ALocale's plural rules, which the caller closes with UplrulesClose; nil when
+  ICU cannot give them }
+function OpenICUPluralRules(const ALocale: string;
+  const APluralType: TIntlPluralType): Pointer;
+var
+  Status: TICUErrorCode;
+  LocaleBytes: TBytes;
+  ICUType: LongInt;
+begin
+  Result := nil;
+  if not Assigned(IntlFunctions.UplrulesOpenForType) or
+     not Assigned(IntlFunctions.UplrulesClose) then
+    Exit;
+  if not TryEncodeASCIIBytes(ALocale, LocaleBytes) then
+    Exit;
+  if APluralType = iptOrdinal then
+    ICUType := UPLURAL_TYPE_ORDINAL
+  else
+    ICUType := UPLURAL_TYPE_CARDINAL;
+  Status := ICU_SUCCESS;
+  Result := IntlFunctions.UplrulesOpenForType(BytePointer(LocaleBytes),
+    ICUType, Status);
+  if not ICUSucceeded(Status) then
+    Result := nil;
+end;
+
 function TryICUSelectPlural(const ALocale: string; AValue: Double;
   APluralType: TIntlPluralType; out ACategory: string): Boolean;
 var
@@ -4717,8 +4793,6 @@ var
   Rules: Pointer;
   Buffer: array[0..PLURAL_KEYWORD_CAPACITY - 1] of WideChar;
   ResultLen: LongInt;
-  LocaleBytes: TBytes;
-  ICUType: LongInt;
 begin
   Result := False;
   ACategory := 'other';
@@ -4726,24 +4800,11 @@ begin
   if not EnsureLoaded then
     Exit;
 
-  if not Assigned(IntlFunctions.UplrulesOpenForType) or
-     not Assigned(IntlFunctions.UplrulesClose) or
-     not Assigned(IntlFunctions.UplrulesSelect) then
+  if not Assigned(IntlFunctions.UplrulesSelect) then
     Exit;
 
-  if not TryEncodeASCIIBytes(ALocale, LocaleBytes) then
-    Exit;
-  case APluralType of
-    iptCardinal: ICUType := UPLURAL_TYPE_CARDINAL;
-    iptOrdinal: ICUType := UPLURAL_TYPE_ORDINAL;
-  else
-    ICUType := UPLURAL_TYPE_CARDINAL;
-  end;
-
-  Status := ICU_SUCCESS;
-  Rules := IntlFunctions.UplrulesOpenForType(BytePointer(LocaleBytes),
-    ICUType, Status);
-  if not ICUSucceeded(Status) or not Assigned(Rules) then
+  Rules := OpenICUPluralRules(ALocale, APluralType);
+  if not Assigned(Rules) then
     Exit;
 
   try
@@ -4770,16 +4831,13 @@ var
   Buffer: array[0..PLURAL_KEYWORD_CAPACITY - 1] of WideChar;
   ResultLen: LongInt;
   LocaleBytes, ValueBytes: TBytes;
-  ICUType: LongInt;
   Skeleton: string;
 begin
   Result := False;
   ACategory := 'other';
   if not EnsureLoaded then
     Exit;
-  if not Assigned(IntlFunctions.UplrulesOpenForType) or
-     not Assigned(IntlFunctions.UplrulesClose) or
-     not Assigned(IntlFunctions.UplrulesSelectFormatted) or
+  if not Assigned(IntlFunctions.UplrulesSelectFormatted) or
      not Assigned(IntlFunctions.UnumfOpenForSkeletonAndLocale) or
      not Assigned(IntlFunctions.UnumfOpenResult) or
      not Assigned(IntlFunctions.UnumfFormatDecimal) or
@@ -4789,10 +4847,6 @@ begin
   if not TryEncodeASCIIBytes(ALocale, LocaleBytes) or
      not TryEncodeASCIIBytes(AValue, ValueBytes) then
     Exit;
-  if APluralType = iptOrdinal then
-    ICUType := UPLURAL_TYPE_ORDINAL
-  else
-    ICUType := UPLURAL_TYPE_CARDINAL;
 
   { the plural operands (visible fraction digits, a compact exponent) come
     from the number as the digit options round it, not from the value }
@@ -4800,7 +4854,7 @@ begin
   Status := ICU_SUCCESS;
   Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
     Length(Skeleton), BytePointer(LocaleBytes), Status);
-  if not ICUSucceeded(Status) or not Assigned(Formatter) then
+  if not ICUOpened(Status, Formatter, IntlFunctions.UnumfClose) then
     Exit;
   Formatted := nil;
   Rules := nil;
@@ -4812,9 +4866,8 @@ begin
       Length(ValueBytes) - 1, Formatted, Status);
     if not ICUSucceeded(Status) then
       Exit;
-    Rules := IntlFunctions.UplrulesOpenForType(BytePointer(LocaleBytes),
-      ICUType, Status);
-    if not ICUSucceeded(Status) or not Assigned(Rules) then
+    Rules := OpenICUPluralRules(ALocale, APluralType);
+    if not Assigned(Rules) then
       Exit;
     FillChar(Buffer, SizeOf(Buffer), 0);
     ResultLen := IntlFunctions.UplrulesSelectFormatted(Rules, Formatted,
@@ -4829,6 +4882,34 @@ begin
     if Assigned(Formatted) then
       IntlFunctions.UnumfCloseResult(Formatted);
     IntlFunctions.UnumfClose(Formatter);
+  end;
+end;
+
+function TryICUGetPluralCategories(const ALocale: string;
+  const APluralType: TIntlPluralType;
+  out ACategories: Goccia.IntlTypes.TStringArray): Boolean;
+var
+  Status: TICUErrorCode;
+  Rules, Enumeration: Pointer;
+begin
+  Result := False;
+  SetLength(ACategories, 0);
+
+  if not EnsureLoaded or
+     (not Assigned(IntlFunctions.UplrulesGetKeywords)) then
+    Exit;
+
+  Rules := OpenICUPluralRules(ALocale, APluralType);
+  if not Assigned(Rules) then
+    Exit;
+  try
+    Status := ICU_SUCCESS;
+    Enumeration := IntlFunctions.UplrulesGetKeywords(Rules, Status);
+    if not ICUSucceeded(Status) or not Assigned(Enumeration) then
+      Exit;
+    Result := TryICUEnumerationToArray(Enumeration, ACategories);
+  finally
+    IntlFunctions.UplrulesClose(Rules);
   end;
 end;
 
@@ -5064,7 +5145,7 @@ begin
   Status := ICU_SUCCESS;
   Listfmt := IntlFunctions.UlistfmtOpenForType(BytePointer(LocaleBytes),
     ListTypeToICU(AListType), ListStyleToICU(AListStyle), Status);
-  if not ICUSucceeded(Status) or not Assigned(Listfmt) then
+  if not ICUOpened(Status, Listfmt, IntlFunctions.UlistfmtClose) then
     Exit;
 
   try
@@ -5132,7 +5213,7 @@ begin
   Status := ICU_SUCCESS;
   Listfmt := IntlFunctions.UlistfmtOpenForType(BytePointer(LocaleBytes),
     ListTypeToICU(AListType), ListStyleToICU(AListStyle), Status);
-  if not ICUSucceeded(Status) or not Assigned(Listfmt) then
+  if not ICUOpened(Status, Listfmt, IntlFunctions.UlistfmtClose) then
     Exit;
 
   try
@@ -5237,7 +5318,7 @@ begin
   Status := ICU_SUCCESS;
   Reldatefmt := IntlFunctions.UreldatefmtOpen(BytePointer(LocaleBytes),
     nil, RelativeTimeStyleToICU(AStyle), 0, Status);
-  if not ICUSucceeded(Status) or not Assigned(Reldatefmt) then
+  if not ICUOpened(Status, Reldatefmt, IntlFunctions.UreldatefmtClose) then
     Exit;
 
   try
@@ -5293,7 +5374,7 @@ begin
   Status := ICU_SUCCESS;
   Reldatefmt := IntlFunctions.UreldatefmtOpen(BytePointer(LocaleBytes),
     nil, RelativeTimeStyleToICU(AStyle), 0, Status);
-  if not ICUSucceeded(Status) or not Assigned(Reldatefmt) then
+  if not ICUOpened(Status, Reldatefmt, IntlFunctions.UreldatefmtClose) then
     Exit;
 
   try

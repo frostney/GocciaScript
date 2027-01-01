@@ -80,7 +80,7 @@ type
     { a file that did not load or run its suites: why (also printed on stderr) }
     ErrorMessage: string;
     { the structured error for a failed Engine.Run or aborted Engine.RunTests (ErrorInfoOf / AbortErrorInfoOf):
-      type, message, line, column and fileName, and the ErrorMessage it was stored with. The JSON reporter writes
+      type, message, line, column, fileName and feature, and the ErrorMessage it was stored with. The JSON reporter writes
       it only while ErrorMessage is still that text: a later failure that replaces the message (a host exception,
       a snapshot that cannot be written) is reported without the type and position of the earlier one }
     HasErrorInfo: Boolean;

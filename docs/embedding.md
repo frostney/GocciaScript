@@ -2,7 +2,7 @@
 # Embedding the Engine
 
 <!-- search: run scripts from your own application, host program -->
-*For Pascal developers who want to embed the GocciaScript engine in their own applications. For other languages, there is [a shared library](installation.md#the-shared-library) with a C header.*
+*For Pascal developers who want to embed the GocciaScript engine in their own applications. For other languages, there is [a shared library](libgoccia.md) with a C header.*
 
 ## Executive Summary
 
@@ -28,7 +28,7 @@ units = ["source"]
 
 # lwpt.toml has to be among the files: it names the engine's unit directories and its own dependencies.
 [dependencies]
-gocciascript = { source = "frostney/GocciaScript", version = "^0.24.0", include = ["lwpt.toml", "source/**", "scripts/hooks/prelude-snapshot.pas"], exclude = ["**/*.Test.pas"] }
+gocciascript = { source = "frostney/GocciaScript", version = "^0.24.1", include = ["lwpt.toml", "source/**", "scripts/hooks/prelude-snapshot.pas"], exclude = ["**/*.Test.pas"] }
 
 [compiler]
 default = "fpc"
@@ -203,7 +203,7 @@ begin
 end;
 ```
 
-`PromiseResult(Promise, State)` gives what a promise was fulfilled or rejected with. The host has a rejection then, so it is no longer an unhandled one.
+`PromiseResult(Promise, State)` gives what a promise was fulfilled or rejected with. The host has a rejection then, so it is no longer an unhandled one. While you hold a promise as a handle, its rejection is not reported as unhandled, because you can still ask. [Unhandled rejections](#error-handling) says when it is.
 
 `Attach(Object, Tag, Pointer, CleanUp)` ties a pointer to an object, and `Attached(Object, Tag)` gives it back, or `nil` for an object that has none. The tag is an address of yours, such as a variable's. It says what the pointer is, so a script that passes the wrong object is found out. The clean-up runs once: when another pointer takes the place, or after the object is gone, under the same rules as [a function's](#injecting-a-native-function).
 
@@ -222,7 +222,7 @@ A use that fails raises `EGocciaValueError`. Its `Status` says why:
 | `gvsUnset` | It was never given: `Default(TGocciaHandle)` |
 | `gvsRefused`, `gvsTooMany` | The engine cannot do it, or not now (the message says why), or has no room for another handle. A call may have run before that was found |
 
-`ErrorName`, `ErrorText`, `Stack`, `FileName`, `Line` and `Column` describe a thrown error. The other statuses name mistakes of the host's own. Every build checks for them, so a stale handle is an error with a name, and never reads another value.
+`ErrorName`, `ErrorText`, `Stack`, `FileName`, `Line` and `Column` describe a thrown error, and `ErrorFeature` is as in a [run's result](#error-handling). The other statuses name mistakes of the host's own. Every build checks for them, so a stale handle is an error with a name, and never reads another value.
 
 ### Handles on Other Threads
 
@@ -359,7 +359,8 @@ An engine belongs to the thread that made it, and a thread can have [several](se
 
 - Every thread compiles its own hot code, and engines on different threads run compiled code at the same time ([ADR 0399](adr/0399-every-thread-compiles-its-own-code.md)). Compiled code belongs to the thread that compiled it, and the thread's last engine frees what the compiler keeps. `JitInterpretThread(True)` (`Goccia.VM`), called before the thread makes its engine, keeps the thread in the interpreter, which then runs as fast as with `GOCCIA_JIT=0`. `TGocciaSandboxHost` keeps its runs there too, nested ones included, unless [`CompileRuns`](sandbox-host.md#compiled-code) is set. `GocciaRunner --sandbox` leaves it off, so its runs are interpreted.
 - The baseline JIT compiles a function after 20 entries (calls and loop back edges) by default. Each engine counts afresh. Installing intrinsics and preparing the host do not count. A host can set the process-wide threshold with `JitSetCompileThreshold` (`Goccia.VM`) before any engine runs code. `GOCCIA_JIT_HOT` in the environment wins over it.
-- The VM checks the native stack (`Goccia.Core` `NativeStackLow`) and throws `RangeError: Maximum call stack size exceeded` before it runs out, on any stack of 128 KiB or more. The check keeps 512 KiB free, or a quarter of a stack of 1 MiB or less (all but 768 KiB of one between that and 1.25 MiB). A smaller stack than 128 KiB is not supported: a script can still end the process there. The CLI hosts give a file thread a 64 MiB stack (`FILE_THREAD_STACK`), so native recursion reaches deeper there than on the main thread at the usual `ulimit -s` of 8 MiB.
+- The VM checks the native stack (`Goccia.Core` `NativeStackLow`) and throws `RangeError: Maximum call stack size exceeded` before it runs out, on any stack of 128 KiB or more, on Windows too, where the system takes at most 40 KiB of it to report an overflow (the check counts from there). The check keeps 512 KiB free, or a quarter of a stack of 1 MiB or less (all but 768 KiB of one between that and 1.25 MiB). A smaller stack than 128 KiB is not supported: a script can still end the process there. On Linux, glibc takes a thread's own variables from its stack, 84 KiB in a program linked with libgoccia: give the thread those on top. The CLI hosts give a file thread a 64 MiB stack (`FILE_THREAD_STACK`), so native recursion reaches deeper there than on the main thread at the usual `ulimit -s` of 8 MiB.
+- A call can run on another stack than its thread's own, such as a coroutine's or a fiber's, and so can a callback of the host's that calls the engine again. Each use of an engine finds the stack it runs on and puts the limits of the one before back as it ends ([ADR 0445](adr/0445-an-engine-s-stack-limits-follow-the-stack-that-a-call-runs-on.md)). Outside Windows, the host has to provide a page directly below the stack that nobody may access (`PROT_NONE`): the engine takes the memory down to it for the stack. Where it finds none, the use raises `EStackWithoutEnd` (`Goccia.EngineSwitch`), and `Destroy` works. It cannot always tell: when other memory lies below the stack and has such a page, a script can write over that memory. On Linux the engine reads this from `/proc/self/maps`, and without `/proc` it refuses every such stack. Before Linux 6.11, each outermost use from a coroutine therefore takes tens of microseconds more, and more yet in a program with many mappings; a use of the same engine from a callback on the same stack takes no longer than usual. On Windows it has to be a fiber's. A `NativeStackReserve` is taken from each stack anew, so a small one keeps none. The uses of one thread have to end in the reverse order of their beginning, on whichever stacks they run. After `MakeCurrent`, call it again when the raw values are used on another stack; inside a call of the engine on the first stack that raises, and `Engine.Within` works. Raising an exception, Free Pascal walks over the frames above up to the top of the *thread's* stack. The engine turns that off once it is used on another stack (`RaiseMaxFrameCount`), so `ExceptFrames` stays empty then; a program that raises on such a stack before has to do it itself.
 - `-dPRODUCTION` compiles `Goccia.NativeStackBounds` without Free Pascal's stack checking, and the VM may then use a thread's whole stack. Code compiled with stack checking raises `EStackOverflow` past the stack the Free Pascal runtime recorded for the thread: at most `ulimit -s` on Linux, and the executable's stack reserve on Windows, whatever the thread's size. Without `-dPRODUCTION` the VM's check therefore stops at that size too. A host that compiles its own units with stack checking has to keep its threads' stacks within that size: where the VM has gone deeper, a callback of the host raises `EStackOverflow`.
 
 ### Engine Templates
@@ -761,6 +762,7 @@ Engine.AuditSink := Log.Record_;
 | `ErrorFile`, `ErrorLine`, `ErrorColumn` | Where it was made: the first frame of its stack, or where the source was rejected (`ErrorLine` 0 when unknown); for a limit the host environment module spent, that module's file |
 | `ErrorStack` | The stack it was made with |
 | `ErrorSuggestion` | The parser's or the host's suggestion |
+| `ErrorFeature` | For a form that is off by default, the switch that turns it on, by its name in `goccia.json` (`compat-var`); empty for any other error ([Errors — Suggestions](errors.md#suggestions)) |
 | `ErrorResolvedPath` | For a static import that failed to load, the path its resolution tried, or the address for a relative import in a virtual module |
 
 ```pascal
@@ -778,7 +780,7 @@ if not R.Ok then
 
 `FailureText` (`Goccia.CLI.FileEngine`) formats a failed run as `GocciaRunner` prints it, with a code frame.
 
-**Unhandled rejections.** A promise left rejected with no handler (ES2026 §27.2.1.9 HostPromiseRejectionTracker) fails the run only when `FailOnUnhandledRejection` is set; its reason is then the uncaught error. It is off by default, so an embedder that wants the CLI behaviour ([ADR 0124](adr/0124-unhandled-rejections-fail-the-run.md)) sets it, as `GocciaRunner`, `GocciaREPL` and `TGocciaSandboxHost` do. `OnUnhandledRejection` is told of each such promise instead, and none of them fails the run then. Where the host's global events are installed, such a promise fires `unhandledrejection` at the global object first, and one whose event a listener canceled does not fail the run ([ADR 0282](adr/0282-global-object-fires-promise-rejection-events.md)). What a run left rejected is cleared with it, so the next run on the engine is not blamed; a run that fails also takes its other pending work with it ([Execution Limits](#execution-limits)).
+**Unhandled rejections.** A promise left rejected with no handler (ES2026 §27.2.1.9 HostPromiseRejectionTracker) fails the run only when `FailOnUnhandledRejection` is set; its reason is then the uncaught error. It is off by default, so an embedder that wants the CLI behaviour ([ADR 0124](adr/0124-unhandled-rejections-fail-the-run.md)) sets it, as `GocciaRunner`, `GocciaREPL` and `TGocciaSandboxHost` do. `OnUnhandledRejection` is told of each such promise instead, and none of them fails the run then. It is not told of a promise that the host holds as a handle, or that is the result `grfValue` gives it: ask with [`PromiseResult`](#promises-and-pointers), and the rejection is handled. When you let go of the last handle without having asked, it is told in the engine's next entry, so a host that keeps every result and never asks hears of nothing until it lets go. Freeing the engine tells it of nothing: a host that wants to hear of what it let go of last calls `RunPending(0)` before. Up to 0.24, the hook was told of these promises too, inside the entry in which they failed ([ADR 0444](adr/0444-a-promise-the-host-holds-is-not-reported-as-unhandled.md)). Where the host's global events are installed, such a promise fires `unhandledrejection` at the global object first, and one whose event a listener canceled does not fail the run ([ADR 0282](adr/0282-global-object-fires-promise-rejection-events.md)). What a run left rejected is cleared with it, so the next run on the engine is not blamed, but for the promises of handles: one that you let go of without having asked fails the next run under `FailOnUnhandledRejection`. A run that fails also takes its other pending work with it ([Execution Limits](#execution-limits)).
 
 **Timer callbacks.** A timer callback that throws, whether a script's `setTimeout` or the host's own `AbortSignal.timeout`, fails the run with its exception, as a throwing queued callback does: `Run` returns it as the run's uncaught error, located where it was thrown, with no completion value, and the work still pending goes with the run, so no later timer fires. Only a test runner keeps it for the test, hook or file that scheduled the timer, until the file's report is done ([Errors — Timer callbacks](errors.md#timer-callbacks)).
 
@@ -957,7 +959,7 @@ Every application in `source/app` embeds the engine through `TGocciaEngine`, exc
 
 ## Application Base Class
 
-`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without the command-line layer of `source/app` (it takes `TCLIUsageError` and its exit code from lwpt's `cli` package, so it needs [`-dCLI_UNICODE_STRINGS`](#building-an-embedding)): `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`).
+`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without the command-line layer of `source/app` (it takes `TCLIUsageError` and its exit code from lwpt's `cli` package, so it needs [`-dCLI_UNICODE_STRINGS`](#building-an-embedding)): `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`). On Windows it first turns the system's error boxes off for the process (`SetErrorMode` with `SEM_FAILCRITICALERRORS`), so that `FFI.open` of a DLL that does not fit throws instead of waiting for somebody to close a box. A host that starts otherwise does that itself.
 
 ```pascal
 type
