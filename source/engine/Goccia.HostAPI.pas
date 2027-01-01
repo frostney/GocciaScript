@@ -71,7 +71,8 @@ type
 procedure SetConsoleSink(Sink: TConsoleSink);
 type
   { told of a promise rejected with Reason that nothing had handled once the ready promise callbacks and the rejection
-    events had run. False, with an exception pending, ends the run }
+    events had run, and calls TakeFoundRejection (Goccia.Promise) once it has all it needs to tell the host. False, with
+    an exception pending, ends the run }
   TRejectionSink = function(Reason: TValue): Boolean of object;
 { this thread's sink of unhandled rejections (nil: none); each rejection it is given is the host's from then on. AHolds:
   the promises that the host holds, which it is not told of (Goccia.Promise THostHolds) }
@@ -5773,8 +5774,8 @@ var Ran, Told: Boolean; Reason: TValue;
   var Sink: TRejectionSink; V: TValue;
   begin
     Sink := RejectionSink;
-    Ran := Assigned(Sink) and (TakeNextRejection(RejectionHolds, V) or
-      (Told and TakeNextRejection(RejectionHolds, V)));
+    Ran := Assigned(Sink) and (FindNextRejection(RejectionHolds, V) or
+      (Told and FindNextRejection(RejectionHolds, V)));
     Told := Ran;
     Result := not Ran or Sink(V);
   end;

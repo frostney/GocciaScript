@@ -7,7 +7,8 @@ program SetupNoMemoryTest;
   finds the built-in as if nothing had happened. The last one checks what the built-in does, also across realms: a
   realm's built-ins know another realm's values, and take their prototypes from the other realm, by what every realm's
   set-up makes in the same order, which a set-up that ran again must not disturb. The modules a run loads are checked in
-  the same way: a load that was refused memory runs again at the next import. CI runs it with GOCCIA_GC_VERIFY=1, where
+  the same way: a load that was refused memory runs again at the next import. The host is told once of every rejection
+  that is its own, also when memory is refused while it is told (ADR 0444). CI runs it with GOCCIA_GC_VERIFY=1, where
   a collection checks the heap. With the JIT on, a refused run may also finish, with the value it has without a refusal:
   the JIT leaves a function that it has no memory for to the interpreter. With GOCCIA_JIT=0 none may, so CI runs both.
   An argument names the one case to run. Prints "set-up without memory: ok". }
@@ -22,6 +23,7 @@ uses
   Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed,
+  Goccia.Handles,
   Goccia.HostAPI,
   Goccia.LazySetup,
   Goccia.VM,
@@ -539,6 +541,128 @@ begin
   Report(ACase.Name, Refusals);
 end;
 
+type
+  { the numbers of the rejections that a host is told of }
+  TListener = class
+  public
+    Values: IGocciaValues;
+    Told: string;
+    procedure Tell(const AReason: TGocciaHandle);
+  end;
+
+{ nothing that is refused is the host's own }
+procedure TListener.Tell(const AReason: TGocciaHandle);
+var
+  WasArmed: Boolean;
+begin
+  WasArmed := Armed;
+  Armed := False;
+  Told := Told + IntToStr(Round(Values.ToNumber(AReason))) + ';';
+  Armed := WasArmed;
+end;
+
+{ promises that the host held when they rejected, and let go of but for each third. What the system refuses memory for
+  while the host is told of them ends that call; the calls after it tell of each that was not told, in the same order }
+procedure CheckRejections;
+const
+  PROMISES = 12;
+  { the first block of the table of handles, which grows with the next one }
+  HANDLES = 256;
+var
+  Engine: TGocciaEngine;
+  Listener: TListener;
+  Held: array[0..PROMISES - 1] of TGocciaHandle;
+  Settler, Reason: TGocciaHandle;
+  Expected: string;
+  Refusals, I: Integer;
+  Full: Boolean;
+
+  procedure RunPending(const AWhat: string);
+  var
+    R: TGocciaRunResult;
+  begin
+    try
+      R := Engine.RunPending(0);
+      if R.ErrorMessage <> '' then Fail(UnicodeString(AWhat) + ': ' + R.ErrorMessage);
+    except
+      on E: EOutOfMemory do if not Refused then raise;
+    end;
+    Armed := False;
+  end;
+
+  procedure ExpectTold(const AWanted, AWhat: string);
+  begin
+    if Listener.Told <> AWanted then
+      Fail(UnicodeString('rejections, allocation ' + IntToStr(RefuseAt) + ' refused, ' + AWhat + ': ' + Listener.Told));
+  end;
+
+begin
+  Refusals := 0;
+  for Full := False to True do
+  begin
+    RefuseAt := 1;
+    while Failures <= 5 do
+    begin
+      Listener := TListener.Create;
+      Engine := NewEngine;
+      try
+        Listener.Values := Engine.Values;
+        Engine.OnUnhandledRejection := Listener.Tell;
+        for I := 0 to PROMISES - 1 do
+        begin
+          Held[I] := Listener.Values.NewPromise(Settler);
+          Reason := Listener.Values.NewNumber(I);
+          Listener.Values.SettlePromise(Settler, Reason, True);
+          Listener.Values.Release(Reason);
+          Listener.Values.Release(Settler);
+        end;
+        Refused := False;
+        RunPending('the host holds them all');
+        ExpectTold('', 'while the host held them all');
+        Expected := '';
+        for I := 0 to PROMISES - 1 do
+          if I mod 3 <> 2 then
+          begin
+            Listener.Values.Release(Held[I]);
+            Expected := Expected + IntToStr(I) + ';';
+          end;
+        { every handle of the first block is held }
+        if Full then
+          for I := PROMISES div 3 to HANDLES - 1 do Listener.Values.NewNumber(I);
+        ArmNow;
+        RunPending('the host let go of some');
+        if Refused then
+        begin
+          Inc(Refusals);
+          CollectMinor;
+          CollectMajor;
+          RunPending('the call after the refused one');
+        end;
+        ExpectTold(Expected, 'those that the host let go of');
+        for I := 0 to PROMISES - 1 do
+          if I mod 3 = 2 then
+          begin
+            Listener.Values.Release(Held[I]);
+            Expected := Expected + IntToStr(I) + ';';
+          end;
+        RunPending('the host let go of the others');
+        RunPending('nothing is left');
+        ExpectTold(Expected, 'and the others');
+      finally
+        Listener.Values := nil;
+        Engine.Free;
+        Listener.Free;
+      end;
+      if not Refused then Break;
+      Inc(RefuseAt);
+    end;
+  end;
+  { the list of the callback's handles, and the next block of the table }
+  if Refusals < 2 then Fail('rejections: only ' + IntToStr(Refusals) + ' refusals');
+  Finished := 0;
+  Report('rejections that the host is told of', Refusals);
+end;
+
 var
   { a case ran }
   Any: Boolean = False;
@@ -563,6 +687,7 @@ begin
   for I := Low(CASES) to High(CASES) do
     if Wanted(CASES[I].Name) then CheckCase(CASES[I]);
   if Wanted('global names') then CheckGlobals;
+  if Wanted('rejections') then CheckRejections;
   Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-setup-no-memory-'));
   try
     WriteModules;

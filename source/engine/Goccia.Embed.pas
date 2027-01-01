@@ -386,7 +386,8 @@ type
     function LoadEntryArtifact(const FileName: string; var T: PFuncTemplate; var EntryKey: UnicodeString;
       var R: TGocciaRunResult): Boolean;
     { Goccia.HostAPI's rejection sink }
-    function TellRejection(AReason: TValue): Boolean;
+    function TellRejection(AReason: TValue; AFound: Boolean): Boolean;
+    function TellFoundRejection(AReason: TValue): Boolean;
     { its THostHolds: a handle holds P, or P is the result of the entry under way }
     function HoldsPromise(P: TValue; var APlace: Int32): Boolean;
     { whether RunPending will return P to the host, as what a callback threw or a waiting entry failed with }
@@ -1530,8 +1531,15 @@ begin
 end;
 
 { the host's part of the end of a microtask checkpoint (Goccia.HostAPI Checkpoint) }
-function TGocciaEngine.TellRejection(AReason: TValue): Boolean;
-var Code: THostCode;
+function TGocciaEngine.TellFoundRejection(AReason: TValue): Boolean;
+begin
+  Result := TellRejection(AReason, True);
+end;
+
+{ AFound: the rejection is the one that FindNextRejection found. It is taken once its reason has a handle: one that the
+  system has no memory for is told in the next entry, if the host is to hear of it then }
+function TGocciaEngine.TellRejection(AReason: TValue; AFound: Boolean): Boolean;
+var Code: THostCode; Reason: TGocciaHandle;
 begin
   Result := False;
   PushRoot(AReason);
@@ -1540,7 +1548,9 @@ begin
   FTable.BeginHostCode(Code);
   try
     try
-      FOnUnhandledRejection(FTable.FromRaw(RootAt(TempTop - 1)));
+      Reason := FTable.FromRaw(RootAt(TempTop - 1));
+      if AFound then TakeFoundRejection;
+      FOnUnhandledRejection(Reason);
       Result := True;
     except
       on E: Exception do
@@ -1963,7 +1973,7 @@ end;
 
 procedure TGocciaEngine.ApplyRejectionSink;
 begin
-  if Assigned(FOnUnhandledRejection) then SetRejectionSink(TellRejection, HoldsPromise)
+  if Assigned(FOnUnhandledRejection) then SetRejectionSink(TellFoundRejection, HoldsPromise)
   else SetRejectionSink(nil, HoldsPromise);
 end;
 
@@ -2013,7 +2023,7 @@ begin
   { the run fails with what it failed with, unless the host's callback fails too }
   PushRoot(Pending);
   Pending := VUndefined;
-  if TellRejection(Reason) then Pending := RootAt(TempTop - 1);
+  if TellRejection(Reason, False) then Pending := RootAt(TempTop - 1);
   PopRoots(1);
 end;
 

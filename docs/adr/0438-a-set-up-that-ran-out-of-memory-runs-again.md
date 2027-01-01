@@ -32,9 +32,13 @@ know another realm's objects.
   run. What a script itself waits for in the work that ended stays pending, as any promise nobody settles.
 - What the engine shares between runs changes only once the memory for it is there: a table that grows is built beside
   the one in use, a hidden class is made known last, and a system library counts as tried only after the attempt.
+- A rejection that the host is to be told of stays on the engine's list until its reason has a handle. One that there
+  was no memory for is told in the next entry, if the host held its promise before
+  ([ADR 0444](0444-a-promise-the-host-holds-is-not-reported-as-unhandled.md)), and none is told twice.
 
 `scripts/engine/setup-no-memory-test.pas` holds this. Its memory manager refuses one allocation of a first use, then
-the next one in the following run, and so on through the whole set-up, and checks the engine after each.
+the next one in the following run, and so on through the whole set-up, and checks the engine after each. It does the
+same while a host is told of rejections.
 
 Alternatives considered:
 
