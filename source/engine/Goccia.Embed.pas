@@ -506,6 +506,7 @@ type
     { around a call or a turn }
     function BeginStep(var R: TGocciaRunResult; Stepping: Boolean = True): Boolean;
     procedure EndStep(var R: TGocciaRunResult; const EntryKey: UnicodeString; const FileName: string);
+    procedure SupersedeCutStep;
     procedure LeaveStep;
     function RunReadyCallbacks(Ok: Boolean): Boolean;
     procedure AddWaiting(const Key: UnicodeString; const FileName: string; Template: PFuncTemplate; Imports: TObject;
@@ -4011,7 +4012,7 @@ begin
           run that failed on its own throw leaves its error in them (DiscardFailedRunWork), as ECMA-262 does. It reads
           the abort, which DisarmLimits clears }
         if (AbortKind <> 0) or not (Reported or Steps) then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark)
-        else if not Reported then SupersedeStoppedModules(FStepEvaluationMark);
+        else if not Reported then SupersedeCutStep;
       finally
         ProfileStop;
         SetProvidedSource('', '');
@@ -4142,6 +4143,14 @@ begin
   Pending := VUndefined;
 end;
 
+{ (while the exception that ended a step in the middle goes on to the host) what the step cut: a module's evaluation
+  starts again, and a request does not wait for what is not coming }
+procedure TGocciaEngine.SupersedeCutStep;
+begin
+  if (ExceptObject <> nil) and (ExceptObject is EOutOfMemory) then FetchStepRefused;
+  SupersedeStoppedModules(FStepEvaluationMark);
+end;
+
 procedure TGocciaEngine.LeaveStep;
 begin
   { each step runs whatever the one before it did, as at the end of RunEntry }
@@ -4151,7 +4160,7 @@ begin
   finally
     try
       if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark)
-      else if not FStepReported then SupersedeStoppedModules(FStepEvaluationMark);
+      else if not FStepReported then SupersedeCutStep;
     finally
       ProfileStop;
       DisarmLimits;

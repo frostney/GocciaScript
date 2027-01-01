@@ -557,7 +557,7 @@ end;
 
 { 25.4.14 Atomics.waitAsync }
 function Atomics_WaitAsync(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var O: PObj; ByteIdx: Int64; D, T: Double; Cell: TWaitCell; Token: Integer; Pr: TValue;
+var O: PObj; ByteIdx: Int64; D, T: Double; Cell: TWaitCell; Token: Integer;
 begin
   if not ValidateIntTA(Arg(Args, Argc, 1), True, O) then Exit(False);
   if not IsSharedBuffer(O^.Aux1) then Exit(ThrowTypeError('Atomics.waitAsync requires a shared Int32Array'));
@@ -569,8 +569,9 @@ begin
   Cell.P := TAData(O) + (ByteIdx - O^.Pad);
   if CellValue(Cell) <> Cell.Expected then begin Res := ResultObject(False, StrFromUnicode('not-equal')); Exit(True); end;
   if T = 0 then begin Res := ResultObject(False, StrFromUnicode('timed-out')); Exit(True); end;
-  Pr := NewPendingPromise;
-  PushRoot(Pr);
+  { the result first: a wait that the script did not get would take a notification from one that it has }
+  PushRoot(NewPendingPromise);
+  PushRoot(ResultObject(True, RootAt(TempTop - 1)));
   { every earlier wait ended: their tokens are free }
   if AsyncPending = 0 then
   begin
@@ -580,7 +581,7 @@ begin
   Token := AsyncCount;
   { every list has its room before the wait is added, which nothing takes back: a wait the lists do not know would take
     the token of a later one }
-  if not EnsureElementsCapChecked(ObjOf(AsyncPromises), Token + 1) then begin PopRoots(1); Exit(False); end;
+  if not EnsureElementsCapChecked(ObjOf(AsyncPromises), Token + 1) then begin PopRoots(2); Exit(False); end;
   if AsyncCount = Length(AsyncDeadlines) then
   begin
     SetLength(AsyncLive, AsyncCount * 2 + 8);
@@ -589,17 +590,17 @@ begin
   end;
   if SharedWaitAsyncAdd(SharedBlockOf(ObjOf(Args[1])^.Aux1), ByteIdx, @CellStillHolds, @Cell, Token) = wrNotEqual then
   begin
-    PopRoots(1);
+    PopRoots(2);
     Res := ResultObject(False, StrFromUnicode('not-equal'));
     Exit(True);
   end;
-  ArrayPush(ObjOf(AsyncPromises), RootAt(TempTop - 1));
+  ArrayPush(ObjOf(AsyncPromises), RootAt(TempTop - 2));
   AsyncDeadlines[Token] := WaitDeadline(T);
   AsyncLive[Token] := True;
   Inc(AsyncCount);
   Inc(AsyncPending);
-  Res := ResultObject(True, RootAt(TempTop - 1));
-  PopRoots(1);
+  Res := RootAt(TempTop - 1);
+  PopRoots(2);
   Result := True;
 end;
 

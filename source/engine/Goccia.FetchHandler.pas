@@ -30,6 +30,9 @@ procedure AskHostFetch(AId: Integer; const ARequest: TGocciaFetchTransportReques
 { the script stopped waiting for AId. AAborts: the function's signal for it is aborted when the engine's pending work
   runs next; without it the caller has done that }
 procedure DropFetchQuestion(AId: Integer; AAborts: Boolean);
+{ the requests that the function was called for and has not answered fail: a step that was refused memory in the middle may
+  have cut what was to answer them. Asks for no memory }
+procedure FailAskedQuestions;
 { whether the function is to be called for a request, or a signal of one to be aborted }
 function HostFetchDue: Boolean;
 { does what HostFetchDue says, through ASettle, the prelude's settle function (Goccia.Fetch, fetchRegister), as
@@ -61,8 +64,6 @@ type
     Request: TGocciaFetchTransportRequest;
     Responder: IGocciaFetchResponder;
     Asked: Boolean;
-    { the prelude has the function's answer and is reading it, which ends with fetchAnswer or fetchFail }
-    Answering: Boolean;
   end;
 
 threadvar
@@ -88,7 +89,7 @@ var I: Integer;
 begin
   Result := UnwantedCount > 0;
   for I := 0 to QuestionCount - 1 do
-    if not Questions[I].Asked or Questions[I].Answering then Exit(True);
+    if not Questions[I].Asked then Exit(True);
 end;
 
 procedure AskHostFetch(AId: Integer; const ARequest: TGocciaFetchTransportRequest;
@@ -155,6 +156,15 @@ begin
   Unwanted[UnwantedCount] := AId;
   Inc(UnwantedCount);
   Responder.Fail(REQUEST_WITHOUT_ANSWER);
+end;
+
+{ which of them waits for the code that the refusal cut (an async function's, a timer's) nothing tells }
+procedure FailAskedQuestions;
+var I: Integer;
+begin
+  I := 0;
+  while I < QuestionCount do
+    if Questions[I].Asked then FailUnanswered(Questions[I].Id) else Inc(I);
 end;
 
 { what is pending, as the request's failure; False when it ends the run }
@@ -258,10 +268,6 @@ function RunQuestions(ASettle: Integer): Boolean;
 var I, Limit, Id: Integer;
 begin
   Result := True;
-  { a run that read an answer and was refused memory on the way left it at that }
-  I := 0;
-  while I < QuestionCount do
-    if Questions[I].Answering then FailUnanswered(Questions[I].Id) else Inc(I);
   { one at a time: a script that is stopped in a listener of one signal leaves the others for the next time }
   while UnwantedCount > 0 do
   begin
@@ -413,16 +419,6 @@ begin
   end;
 end;
 
-{ fetchAnswering(id): the answer to request id is about to be read }
-function FetchAnsweringNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
-var I: Integer;
-begin
-  ARes := VUndefined;
-  I := QuestionIndex(Trunc(NumOf(ArgOf(AArgs, AArgc, 1))));
-  if I >= 0 then Questions[I].Answering := True;
-  Result := True;
-end;
-
 { fetchFollow(answer, fulfilled, rejected): whether the function's answer is a promise. If so, one of the two gets what
   becomes of it, and no `then` or `constructor` that a script changed is read on the way }
 function FetchFollowNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
@@ -443,7 +439,6 @@ begin
   DefineNative(RootAt(ANatives), 'fetchAnswer', FetchAnswerNative, 6);
   DefineNative(RootAt(ANatives), 'fetchFail', FetchFailNative, 2);
   DefineNative(RootAt(ANatives), 'fetchFollow', FetchFollowNative, 3);
-  DefineNative(RootAt(ANatives), 'fetchAnswering', FetchAnsweringNative, 1);
 end;
 
 procedure HostFetchDone;

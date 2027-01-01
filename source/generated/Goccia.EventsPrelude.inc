@@ -339,21 +339,22 @@ const
     '      // abort algorithm throws does not stop the other signals'' steps: the first one is thrown after them all.'#10 +
     '      #signalAbort(reason) {'#10 +
     '        if (this.#aborted) return;'#10 +
-    '        // the reason first: an abort that is refused the memory for it has not happened'#10 +
-    '        this.#reason = reason === undefined ? makeDOMException(''This operation was aborted'', ''AbortError'') : reason;'#10 +
-    '        this.#aborted = true;'#10 +
+    '        // what takes memory first: an abort that is refused it has not happened, and one that has is every dependent''s'#10 +
+    '        if (reason === undefined) reason = makeDOMException(''This operation was aborted'', ''AbortError'');'#10 +
     '        const toAbort = [];'#10 +
     '        const dependents = this.#dependents;'#10 +
-    '        for (let i = 0; i < dependents.length; i++) {'#10 +
-    '          const d = dependents[i];'#10 +
-    '          if (d.#aborted) continue;'#10 +
-    '          d.#reason = this.#reason;'#10 +
-    '          d.#aborted = true;'#10 +
-    '          d.#sources = [];'#10 +
-    '          append(toAbort, d);'#10 +
+    '        for (let i = 0; i < dependents.length; i++) if (!dependents[i].#aborted) append(toAbort, dependents[i]);'#10 +
+    '        // (an aborted signal gets no source and no dependent)'#10 +
+    '        const none = [];'#10 +
+    '        this.#reason = reason;'#10 +
+    '        this.#aborted = true;'#10 +
+    '        this.#dependents = none;'#10 +
+    '        this.#sources = none;'#10 +
+    '        for (let i = 0; i < toAbort.length; i++) {'#10 +
+    '          toAbort[i].#reason = reason;'#10 +
+    '          toAbort[i].#aborted = true;'#10 +
+    '          toAbort[i].#sources = none;'#10 +
     '        }'#10 +
-    '        this.#dependents = [];'#10 +
-    '        this.#sources = [];'#10 +
     '        let threw = false, error;'#10 +
     '        const run = (signal) => {'#10 +
     '          try { signal.#runAbortSteps(); } catch (e) { if (!threw) { threw = true; error = e; } }'#10 +
@@ -481,12 +482,7 @@ const
     '              for (let i = 0; i < list.length; i++) {'#10 +
     '                const s = list[i];'#10 +
     '                if (!s.#dependent) consider(s);'#10 +
-    '                else for (let j = 0; j < s.#sources.length; j++) {'#10 +
-    '                  const source = ReflectApply(weakDeref, s.#sources[j], []);'#10 +
-    '                  // its source''s abort was refused memory before it came to s'#10 +
-    '                  if (source !== undefined && source.#aborted) { s.#signalAbort(source.#reason); break; }'#10 +
-    '                  consider(source);'#10 +
-    '                }'#10 +
+    '                else for (let j = 0; j < s.#sources.length; j++) consider(ReflectApply(weakDeref, s.#sources[j], []));'#10 +
     '              }'#10 +
     '              for (let i = 0; i < due.length; i++) if (!due[i].#aborted) due[i].#timeOut();'#10 +
     '            };'#10 +

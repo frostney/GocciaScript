@@ -3584,6 +3584,15 @@ begin
   Result := (Ix^.Data[MIX_ADDR] = MkInt(0)) or (IntOf(Ix^.Data[MIX_EPOCH]) = Int32(GCMinorCount));
 end;
 
+{ M's entries are about to move. Until MapRebuild has the memory for a new index, M is searched without one }
+procedure MapIndexOutdated(M: TValue);
+var Ix: PValueArray;
+begin
+  Ix := MapIndex(M);
+  Ix^.Data[MIX_ADDR] := MkInt(1);
+  Ix^.Data[MIX_EPOCH] := MkInt(Int32(GCMinorCount - 1));
+end;
+
 { makes the hash of a long string key ahead of MapFind and MapAppend, which cannot stop inside it. False with the
   abort of a run that is to stop pending. It allocates only that abort's error }
 function MapKeyHashed(K: TValue): Boolean; inline;
@@ -3703,6 +3712,7 @@ begin
     NE := NewValueArray(E^.Cap);
     M := RootAt(TempTop - 1);
     PopRoots(1);
+    MapIndexOutdated(M);
     E := MapEntries(M);
     J := 0;
     for I := 0 to N - 1 do
@@ -3720,6 +3730,7 @@ begin
     MapRebuild(M, J);
     Exit;
   end;
+  MapIndexOutdated(M);
   J := 0;
   for I := 0 to N - 1 do
     if E^.Data[I * 2] <> VHole then

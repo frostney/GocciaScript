@@ -14,7 +14,8 @@ program HostsNoMemoryTest;
 {$mode delphiunicode}{$H+}
 
 uses
-  {$IFDEF UNIX}cthreads,{$ENDIF}
+  {$IFDEF UNIX}cthreads, dl,{$ENDIF}
+  {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   Classes,
   SysUtils,
 
@@ -22,6 +23,7 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.FFI.CallbackSlots,
+  Goccia.Fetch,
   Goccia.FetchTransport,
   Goccia.Shared,
   HTTPClient.Types,
@@ -35,6 +37,7 @@ const
   LIBC = {$IFDEF MSWINDOWS}'msvcrt.dll'{$ELSE}{$IFDEF DARWIN}'/usr/lib/libSystem.B.dylib'{$ELSE}'libc.so.6'{$ENDIF}{$ENDIF};
   SIZE_T = {$IFDEF CPU64}'u64'{$ELSE}'u32'{$ENDIF};
   FIXTURE = 'FFI.open("./fixtures/ffi/libfixture" + FFI.suffix)';
+  FIXTURE_FILE = 'fixtures/ffi/libfixture.' + {$IFDEF MSWINDOWS}'dll'{$ELSE}{$IFDEF DARWIN}'dylib'{$ELSE}'so'{$ENDIF}{$ENDIF};
   { a script in a loop that does not end is a failure. A right one takes a fraction of a second }
   TIMEOUT_MS = 60 * 1000;
   FAILURES_MAX = 5;
@@ -105,13 +108,13 @@ begin
   end;
 end;
 
-{ steps until no work is left }
-procedure StepToTheEnd(const AEngine: TGocciaEngine; AWaitMs: Integer; var ARefused: Boolean);
+{ steps until no work is left, or until one is cut when AUntilCut }
+procedure StepToTheEnd(const AEngine: TGocciaEngine; AWaitMs: Integer; var ARefused: Boolean; AUntilCut: Boolean = False);
 var
   Steps: Integer;
 begin
   Steps := 0;
-  while Step(AEngine, '', '', AWaitMs, ARefused) do
+  while not (AUntilCut and ARefused) and Step(AEngine, '', '', AWaitMs, ARefused) do
   begin
     Inc(Steps);
     { a run that waits for it would not end either }
@@ -119,37 +122,49 @@ begin
   end;
 end;
 
-const
-  { ask(i, promise) notes the promise i and how it settles. Each has two reactions, so that the one that a refusal cut
-    does not hide it }
-  ASK = 'globalThis.how = []; globalThis.asked = 0; globalThis.ask = (i, p) => { how[i] = ["", ""]; for (let k = 0; k < 2; k++) ' +
-    'p.then((v) => { how[i][k] = typeof v === "string" ? v : "answered"; }, (e) => { how[i][k] = e.name; }); asked = i + 1; }; "";';
-  { how each settled; "never" for one that did not }
-  SETTLED = 'how.slice(0, asked).map(([a, b]) => a || b || "never").join();';
+type
+  { when AskInSteps refuses memory: from the entry on, or only in the steps after it }
+  TRefusing = (rfEntryAndSteps, rfSteps);
 
-{ ASource asks for ACount promises and may be cut by the refusal. AThen runs after it, with memory. In the end each that was
-  asked for has settled, as AExpected says, or as AOrElse when memory was refused }
+const
+  { ask(i, promise) notes the promise i and each time that a reaction of it runs. Each has two reactions, so that the one
+    that a refusal cut does not hide how it settled }
+  ASK = 'globalThis.how = []; globalThis.asked = 0; globalThis.ask = (i, p) => { how[i] = ["", ""]; for (let k = 0; k < 2; k++) ' +
+    'p.then((v) => { how[i][k] += typeof v === "string" ? v : "answered"; }, (e) => { how[i][k] += e.name; }); asked = i + 1; }; "";';
+  { how each settled; "never" for one that did not, and both when its reactions do not agree }
+  SETTLED = 'how.slice(0, asked).map(([a, b]) => a && b && a !== b ? a + " " + b : a || b || "never").join();';
+
+{ ASource asks for ACount promises and may be cut by the refusal. AThen runs after the step that was, with memory. In the end
+  each promise that was asked for has settled once, as AExpected says. After a step that was cut, AOthersMax of them may
+  have settled as AOrElse }
 procedure AskInSteps(const AEngine: TGocciaEngine; const ASource, AThen: UnicodeString; ACount: Integer;
-  const AExpected: array of UnicodeString; const AOrElse: UnicodeString);
+  const AExpected: array of UnicodeString; const AOrElse: UnicodeString = ''; AOthersMax: Integer = 1;
+  ARefusing: TRefusing = rfEntryAndSteps);
+const
+  { nothing here takes that long: a step that waits for it has missed that there is something to do }
+  LONG_WAIT_MS = 10 * 1000;
 var
   Got: UnicodeString;
   Hows: TUnicodeStringArray;
   Cut: Boolean;
   I, Others: Integer;
+  Start: QWord;
 begin
   Got := RunOf(AEngine, ASK);
   if Got <> '' then Fail(Turn + Got);
   Cut := False;
   Disarm;
-  if RefuseAt > 0 then Arm(RefuseAt);
+  if (RefuseAt > 0) and (ARefusing = rfEntryAndSteps) then Arm(RefuseAt);
   Step(AEngine, '/ask.js', ASource, 0, Cut);
-  { the refusal can also come in a later step }
-  if AThen = '' then StepToTheEnd(AEngine, STEP_WAIT_MS, Cut);
+  if (RefuseAt > 0) and (ARefusing = rfSteps) then Arm(RefuseAt);
+  StepToTheEnd(AEngine, STEP_WAIT_MS, Cut, True);
   Disarm;
-  if AThen <> '' then
+  if Cut then
   begin
-    Step(AEngine, '/then.js', AThen, 0, Cut);
-    StepToTheEnd(AEngine, STEP_WAIT_MS, Cut);
+    if AThen <> '' then Step(AEngine, '/then.js', AThen, 0, Cut);
+    Start := GetTickCount64;
+    StepToTheEnd(AEngine, LONG_WAIT_MS, Cut);
+    if GetTickCount64 - Start >= LONG_WAIT_MS then Fail(Turn + 'a step waited though there was work');
   end;
   Got := RunOf(AEngine, SETTLED);
   Hows := Got.Split([',']);
@@ -158,10 +173,9 @@ begin
   Others := 0;
   for I := 0 to High(Hows) do
     if Hows[I] <> AExpected[I mod Length(AExpected)] then
-      if Refused and (Hows[I] = AOrElse) then Inc(Others)
+      if Cut and (AOrElse <> '') and (Hows[I] = AOrElse) then Inc(Others)
       else Fail(Turn + IntToStr(I) + ' settled: ' + Hows[I]);
-  { one refusal is the failure of one of them }
-  if Others > 1 then Fail(Turn + IntToStr(Others) + ' failed');
+  if Others > AOthersMax then Fail(Turn + IntToStr(Others) + ' failed');
 end;
 
 { ---- requests ---- }
@@ -250,6 +264,26 @@ const
   THREE_REQUESTS = 'ask(0, fetch("' + ANSWERING + '0")); ask(1, fetch("' + ANSWERING + '1", { method: "POST", body: "text" })); ' +
     'ask(2, fetch("' + ANSWERING + 'never", { signal: AbortSignal.timeout(20) }));';
 
+const
+  { an abort that reaches a request by its signal, one by a signal that depends on it, and the same for a data: URL. Only
+    the abort ends them }
+  ABORTED_REQUESTS = '{ globalThis.told = 0; globalThis.control = new AbortController(); const { signal } = control; ' +
+    'const any = AbortSignal.any([signal]); any.onabort = () => { told++; }; ' +
+    'ask(0, fetch("' + ANSWERING + 'never", { signal })); ask(1, fetch("' + ANSWERING + 'never", { signal: any })); ' +
+    'ask(2, fetch("data:,", { signal })); ask(3, fetch("data:,", { signal: any })); control.abort(); }';
+  { when the refusal came before it }
+  ABORT = 'globalThis.control?.abort();';
+
+{ the listener is not called again when the refusal cut it }
+procedure AbortInSteps(const AEngine: TGocciaEngine);
+var
+  Got: UnicodeString;
+begin
+  AskInSteps(AEngine, ABORTED_REQUESTS, ABORT, 4, ['AbortError']);
+  Got := RunOf(AEngine, 'globalThis.told + "";');
+  if (Got <> '1') and not (Refused and ((Got = '0') or (Got = 'undefined'))) then Fail(Turn + 'told: ' + Got);
+end;
+
 { "answered" and "TypeError" are equally right for what was refused memory: the request may have been answered before }
 procedure RequestsToATransport;
 var
@@ -265,7 +299,21 @@ begin
   end;
 end;
 
-procedure AskAFunction(const AFunction: UnicodeString);
+procedure AbortedRequestsToATransport;
+var
+  Engine: TGocciaEngine;
+begin
+  Engine := NewTestEngine(TAnswering.Create);
+  try
+    AbortInSteps(Engine);
+    AbortInSteps(Engine);
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ a step that is cut may have been to answer any of the requests that the function has not answered, so they all fail }
+procedure AskAFunction(const AFunction: UnicodeString; AAborting: Boolean);
 var
   Engine: TGocciaEngine;
   R: TGocciaRunResult;
@@ -281,22 +329,36 @@ begin
     Engine.Values.Release(Handler);
     Engine.ResultForm := grfString;
     RunOf(Engine, 'fetch("' + ANSWERING + '").then(() => 0); 1;');
-    AskInSteps(Engine, THREE_REQUESTS, '', 3, ['answered', 'answered', 'TimeoutError'], 'TypeError');
-    AskInSteps(Engine, THREE_REQUESTS, '', 3, ['answered', 'answered', 'TimeoutError'], 'TypeError');
+    if AAborting then AbortInSteps(Engine)
+    else
+    begin
+      AskInSteps(Engine, THREE_REQUESTS, '', 3, ['answered', 'answered', 'TimeoutError'], 'TypeError', 3);
+      AskInSteps(Engine, THREE_REQUESTS, '', 3, ['answered', 'answered', 'TimeoutError'], 'TypeError', 3);
+    end;
   finally
     Engine.Free;
   end;
 end;
 
+const
+  ANSWERING_FUNCTION = '(({ url }) => url.endsWith("never") ? new Promise(() => {}) : { status: 201, headers: { a: "b" }, body: url });';
+
 procedure RequestsToAFunction;
 begin
-  AskAFunction('(({ url }) => url.endsWith("never") ? new Promise(() => {}) : { status: 201, headers: { a: "b" }, body: url });');
+  AskAFunction(ANSWERING_FUNCTION, False);
 end;
 
+procedure AbortedRequestsToAFunction;
+begin
+  AskAFunction(ANSWERING_FUNCTION, True);
+end;
+
+{ whose own request and buffer are made after it has waited }
 procedure RequestsToAnAsyncFunction;
 begin
   AskAFunction('(async ({ url }) => { if (url.endsWith("never")) await new Promise(() => {}); ' +
-    'await new Promise((done) => setTimeout(done, 1)); return { status: 201, headers: { a: "b" }, body: url }; });');
+    'await new Promise((done) => setTimeout(done, 1)); const body = await (await fetch("data:," + url)).text(); ' +
+    'try { new SharedArrayBuffer(8); } catch {} return { status: 201, headers: { a: "b" }, body }; });', False);
 end;
 
 procedure RequestsInSteps;
@@ -315,17 +377,29 @@ begin
   end;
 end;
 
+{ with a getter of `then` that takes memory: it is read once for each response }
 procedure DataRequestsInSteps;
 const
+  { a list of this length has memory of its own, so the getter itself can be refused some }
+  COUNTING = 'globalThis.reads = 0; Object.defineProperty(Response.prototype, "then", { configurable: true, get() { reads++; ' +
+    'new Array(90000).fill(0); } }); 1;';
   SOURCE = 'for (let i = 0; i < 3; i++) ask(i, fetch("data:text/plain,request" + i));';
 var
   Engine: TGocciaEngine;
+  Got: UnicodeString;
+  I: Integer;
 begin
   Engine := NewTestEngine;
   try
     RunOf(Engine, 'fetch("data:,").then(() => 0); 1;');
-    AskInSteps(Engine, SOURCE, '', 3, ['answered'], '');
-    AskInSteps(Engine, SOURCE, '', 3, ['answered'], '');
+    AskInSteps(Engine, SOURCE, '', 3, ['answered'], 'TypeError');
+    for I := 1 to 2 do
+    begin
+      RunOf(Engine, COUNTING);
+      AskInSteps(Engine, SOURCE, '', 3, ['answered'], 'TypeError');
+      Got := RunOf(Engine, 'reads + "";');
+      if (Got <> '3') and not (Refused and (StrToInt(string(Got)) < 3)) then Fail(Turn + 'then was read: ' + Got);
+    end;
   finally
     Engine.Free;
   end;
@@ -335,19 +409,25 @@ end;
 procedure ManyRequests;
 const
   COUNT = 400;
+  { those that were answered already are taken off the list again }
+  SOURCE = 'const control = new AbortController(); for (let i = 0; i < 400; i++) ' +
+    'ask(i, fetch("' + ANSWERING + '" + i, i % 2 ? {} : { signal: control.signal })); control.abort();';
 var
   Engine: TGocciaEngine;
 begin
   OnlyShrinks := True;
   Engine := NewTestEngine(TAnswering.Create);
   try
-    AskInSteps(Engine, 'for (let i = 0; i < ' + IntToStr(COUNT) + '; i++) ask(i, fetch("' + ANSWERING + '" + i));', '', COUNT,
-      ['answered'], 'TypeError');
+    AskInSteps(Engine, SOURCE, '', COUNT, ['AbortError', 'answered']);
   finally
     OnlyShrinks := False;
     Engine.Free;
   end;
 end;
+
+const
+  NO_SERVER_REQUEST = 'late.length = 0; fetch("' + NO_SERVER + '").catch((e) => { globalThis.usual ??= e.message; ' +
+    'late.push(e.name + (e.message === usual ? "" : ": " + e.message)); }); return "sent";';
 
 { the thread that makes the request is refused memory: the run that waits for it ends so. No script is told that the
   request failed in another way than without a server }
@@ -355,8 +435,7 @@ procedure RequestsOnTheirThreads;
 var
   Engine: TGocciaEngine;
 begin
-  Engine := WorkingEngine('late.length = 0; fetch("' + NO_SERVER + '").catch((e) => { globalThis.usual ??= e.message; ' +
-    'late.push(e.name + (e.message === usual ? "" : ": " + e.message)); }); return "sent";');
+  Engine := WorkingEngine(NO_SERVER_REQUEST);
   try
     { the thread of the time limit would be counted too }
     Engine.TimeoutMs := 0;
@@ -369,11 +448,172 @@ begin
   end;
 end;
 
+type
+  { forwards each request to the network on a thread of its own }
+  TForwarding = class(TInterfacedObject, IGocciaFetchTransport)
+  public
+    procedure Fetch(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
+  end;
+
+  TForwarder = class(TThread)
+  public
+    Request: TGocciaFetchTransportRequest;
+    Responder: IGocciaFetchResponder;
+    procedure Execute; override;
+  end;
+
+procedure TForwarding.Fetch(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
+var
+  Forwarder: TForwarder;
+begin
+  Forwarder := TForwarder.Create(True);
+  Forwarder.FreeOnTerminate := True;
+  Forwarder.Request := ARequest;
+  Forwarder.Responder := AResponder;
+  Forwarder.Start;
+end;
+
+procedure TForwarder.Execute;
+begin
+  FetchOverNetwork(Request, Responder);
+  Responder := nil;
+end;
+
+procedure ForwardedRequests;
+var
+  Engine: TGocciaEngine;
+begin
+  Engine := NewTestEngine(TForwarding.Create);
+  try
+    RunOf(Engine, 'globalThis.late = []; globalThis.work = () => { ' + NO_SERVER_REQUEST + ' }; work();');
+    Elsewhere := True;
+    RunThrice(Engine, 'late.join();', 'sent TypeError');
+  finally
+    Elsewhere := False;
+    Engine.Free;
+  end;
+end;
+
+type
+  { its Fetch starts an answer on another thread and then raises. The next request is answered }
+  TRaising = class(TInterfacedObject, IGocciaFetchTransport)
+  public
+    procedure Fetch(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
+  end;
+
+  TAnswerer = class(TThread)
+  public
+    Responder: IGocciaFetchResponder;
+    procedure Execute; override;
+  end;
+
+var
+  Answerer: TAnswerer = nil;
+  { the answer was refused memory; the request has failed }
+  AtTheRefusal, HasFailed: PRTLEvent;
+
+procedure WaitForTheFailure;
+begin
+  RTLEventSetEvent(AtTheRefusal);
+  RTLEventWaitFor(HasFailed, TIMEOUT_MS);
+end;
+
+procedure TAnswerer.Execute;
+var
+  Answer: THTTPResponse;
+begin
+  Answer := Default(THTTPResponse);
+  Answer.StatusCode := 200;
+  Answer.Body := BytesOf('an answer');
+  Arm(1);
+  Responder.Respond(Answer);
+  Responder := nil;
+end;
+
+procedure TRaising.Fetch(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
+begin
+  if Answerer = nil then
+  begin
+    Answerer := TAnswerer.Create(True);
+    Answerer.Responder := AResponder;
+    Elsewhere := True;
+    { this thread's heap check is off from here on, and the answerer arms for its own first allocation }
+    Arm(High(Integer));
+    Answerer.Start;
+    RTLEventWaitFor(AtTheRefusal, TIMEOUT_MS);
+    raise Exception.Create('the transport raised');
+  end;
+  RTLEventSetEvent(HasFailed);
+  Answerer.WaitFor;
+  Elsewhere := False;
+  AResponder.Fail('the second one');
+end;
+
+{ an answer that was refused memory after its request had failed changes nothing any more }
+procedure AnswerAfterTheFailure;
+var
+  Engine: TGocciaEngine;
+  Got: UnicodeString;
+begin
+  Turn := 'an answer after the failure: ';
+  AtTheRefusal := RTLEventCreate;
+  HasFailed := RTLEventCreate;
+  Engine := NewTestEngine(TRaising.Create);
+  try
+    OnRefused := WaitForTheFailure;
+    Refused := False;
+    Got := RunOf(Engine, 'globalThis.late = []; for (let i = 0; i < 2; i++) ' +
+      'fetch("' + ANSWERING + '" + i).catch((e) => { late.push(e.name + " " + e.message); }); "sent";');
+    Got := Got + ' ' + RunOf(Engine, 'late.join();');
+    if not Refused then Fail(Turn + 'nothing was refused');
+    if Got <> 'sent TypeError fetch failed: the transport raised,TypeError the second one' then Fail(Turn + Got);
+  finally
+    OnRefused := nil;
+    FreeAndNil(Answerer);
+    Engine.Free;
+    RTLEventDestroy(AtTheRefusal);
+    RTLEventDestroy(HasFailed);
+  end;
+end;
+
+{ a map from which most entries are deleted makes its list and its index shorter. Both are so large that the
+  system is asked for each. An iterator that is in the list gets a list of its own }
+procedure ShorterMap;
+const
+  MAKE = 'globalThis.map = new Map(); for (let i = 0; i < 80000; i++) map.set(i, i); for (let i = 0; i < 40000; i++) map.delete(i); ' +
+    'if (iterated) { globalThis.entries = map.keys(); entries.next(); } "";';
+  { the one that makes the holes more than the entries }
+  SHORTEN = 'if (refusing) arm(); map.delete(40000); "";';
+  COUNTED = '{ let n = 0; for (let i = 0; i < 80000; i++) if (map.get(i) === i && map.has(i)) n++; map.set("a", "b"); ' +
+    '[n, map.size, map.get("a"), iterated ? [...entries].length : 0].join(); }';
+var
+  Engine: TGocciaEngine;
+  Got: UnicodeString;
+  Iterated: Boolean;
+begin
+  Engine := NewTestEngine;
+  try
+    RunOf(Engine, 'globalThis.refusing = ' + BoolToStr(RefuseAt > 0, 'true', 'false') + '; 1;');
+    for Iterated := False to True do
+    begin
+      RunOf(Engine, 'globalThis.iterated = ' + BoolToStr(Iterated, 'true', 'false') + '; 1;');
+      Got := RunOf(Engine, MAKE);
+      if Got <> '' then Fail(Turn + Got);
+      Got := RunOf(Engine, SHORTEN);
+      if (Got <> '') and not (Refused and (Got = OUT_OF_MEMORY)) then Fail(Turn + Got);
+      Got := RunOf(Engine, COUNTED);
+      if Got <> '39999,40000,b,' + BoolToStr(Iterated, '40000', '0') then Fail(Turn + 'the map: ' + Got);
+    end;
+  finally
+    Engine.Free;
+  end;
+end;
+
 { ---- agents ---- }
 
 const
   AGENT = 'const from = "agent " + turn; $262agent.start("$262.agent.report(" + JSON.stringify(from) + ");"); ' +
-    'for (;;) { const s = $262agent.getReport(); if (s !== null) return s; $262agent.sleep(1); }';
+    'for (let i = 0; i < 30000; i++) { const s = $262agent.getReport(); if (s !== null) return s; $262agent.sleep(1); } return "no report";';
 
 { each gives a report. Its thread waits for the lock that a refused start would keep }
 procedure Agents;
@@ -462,27 +702,54 @@ begin
   end;
 end;
 
-{ two of three waits are notified, and the time of the third ends. There are so many that their reactions need more room
-  for jobs than the engine starts with }
+const
+  { two of three waits are notified, and the time of the third ends }
+  ASK_WAITS = 'for (let i = 0; i < count; i++) ask(i, Atomics.waitAsync(cells, i % 3, 0, i % 3 < 2 ? undefined : 1).value); ';
+  NOTIFY = 'for (let i = 0; i < 2; i++) Atomics.notify(cells, i); ';
+
+function EngineThatWaits(ACount: Integer): TGocciaEngine;
+begin
+  Result := NewTestEngine;
+  RunOf(Result, 'globalThis.cells = new Int32Array(new SharedArrayBuffer(64)); globalThis.count = ' + IntToStr(ACount) + '; 1;');
+end;
+
+{ a wait that the script did not get takes no notification: as many are there as it knows of }
 procedure SharedWaitsInSteps;
 const
-  COUNT = 99;
-  SOURCE = 'for (let i = 0; i < 99; i++) ask(i, Atomics.waitAsync(cells, i % 3, 0, i % 3 < 2 ? undefined : 1).value); ' +
-    'for (let i = 0; i < 2; i++) Atomics.notify(cells, i);';
-  NOTIFY = 'for (let i = 0; i < 2; i++) Atomics.notify(cells, i);';
+  COUNT = 12;
+  MORE = 'for (let i = 0; i < 3; i++) { Atomics.waitAsync(cells, 5, 0); got++; } ';
+  COUNT_THEM = 'surplus += Atomics.notify(cells, 5) - got; got = 0; ';
 var
   Engine: TGocciaEngine;
+  Got: UnicodeString;
   I: Integer;
 begin
-  Engine := NewTestEngine;
+  Engine := EngineThatWaits(COUNT);
   try
-    RunOf(Engine, 'globalThis.cells = new Int32Array(new SharedArrayBuffer(64)); 1;');
-    { with what is left of the allocations refused in the steps after the entry, and then in the entry }
     for I := 1 to 2 do
     begin
-      if I = 2 then RunOf(Engine, 'Atomics.waitAsync(cells, 5, 0, 1).value.then(() => 0); 1;');
-      AskInSteps(Engine, SOURCE, NOTIFY, COUNT, ['ok', 'ok', 'timed-out'], '');
+      RunOf(Engine, 'globalThis.got = globalThis.surplus = 0; 1;');
+      AskInSteps(Engine, ASK_WAITS + MORE + COUNT_THEM + NOTIFY, COUNT_THEM + NOTIFY, COUNT, ['ok', 'ok', 'timed-out']);
+      Got := RunOf(Engine, 'surplus + "";');
+      if Got <> '0' then Fail(Turn + 'waits that nobody has: ' + Got);
     end;
+    CheckWaitLock;
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ memory is refused as the waits settle. More of them settle at once than the engine starts with room for jobs, both of
+  those that are notified and of those whose time ends }
+procedure SettlingWaits;
+const
+  COUNT = 399;
+var
+  Engine: TGocciaEngine;
+begin
+  Engine := EngineThatWaits(COUNT);
+  try
+    AskInSteps(Engine, ASK_WAITS + NOTIFY + 'const end = Date.now() + 3; while (Date.now() < end);', '', COUNT, ['ok', 'ok', 'timed-out'], '', 0, rfSteps);
     CheckWaitLock;
   finally
     Engine.Free;
@@ -624,7 +891,7 @@ end;
 procedure FixtureCallbacks;
 var
   Engine: TGocciaEngine;
-  Got: UnicodeString;
+  Got, Ended: UnicodeString;
 begin
   Engine := WorkingEngine('const lib = ' + FIXTURE + '; const I = FFI.callback({ args: ["i32"], returns: "i32" }); ' +
     'const V = FFI.struct({ first: "f64", second: "f64", third: "f64" }); const L = FFI.callback({ args: [V], returns: V }); ' +
@@ -651,9 +918,10 @@ begin
       'globalThis.sum = lib.bind("ffi_v2_get_last_large_callback_sum", { args: [], returns: "f64" }); work(0);');
     if Got <> '6' then Fail(Turn + 'the sum: ' + Got);
     if RefuseAt = 0 then Exit;
-    RunOf(Engine, 'work(1);');
+    Ended := RunOf(Engine, 'work(1);');
+    if (Ended <> '6') and not (Refused and (Ended = OUT_OF_MEMORY)) then Fail(Turn + 'the call: ' + Ended);
     Got := RunOf(Engine, 'sum();');
-    if (Got <> '6') and not (Refused and (Got = '0')) then Fail(Turn + 'the sum: ' + Got);
+    if (Got <> '6') and not ((Ended = OUT_OF_MEMORY) and (Got = '0')) then Fail(Turn + 'the sum: ' + Got);
   finally
     Engine.Free;
   end;
@@ -699,39 +967,87 @@ begin
   end;
 end;
 
+{$IF DEFINED(LINUX)}
+function OpenFiles: Integer;
+var
+  Search: TRawByteSearchRec;
+begin
+  Result := 0;
+  if FindFirst('/proc/self/fd/*', faAnyFile, Search) = 0 then
+  begin
+    repeat
+      Inc(Result);
+    until FindNext(Search) <> 0;
+    FindClose(Search);
+  end;
+end;
+{$ELSEIF DEFINED(MSWINDOWS)}
+{ 1 while the library's file cannot be opened for writing, which a handle left open keeps it from }
+function OpenFiles: Integer;
+var
+  Handle: THandle;
+begin
+  Handle := FileOpen(FIXTURE_FILE, fmOpenReadWrite or fmShareDenyNone);
+  Result := Ord(Handle = THandle(-1));
+  if Result = 0 then FileClose(Handle);
+end;
+{$ELSE}
+function OpenFiles: Integer;
+begin
+  Result := 0;
+end;
+{$ENDIF}
+
+function FixtureLoaded: Boolean;
+{$IFDEF MSWINDOWS}
+begin
+  Result := GetModuleHandleW(PWideChar(UnicodeString(ExtractFileName(FIXTURE_FILE)))) <> 0;
+end;
+{$ELSE}
+const
+  RTLD_NOLOAD = {$IFDEF DARWIN}$10{$ELSE}4{$ENDIF};
+var
+  Handle: Pointer;
+begin
+  Handle := dlopen(PAnsiChar('./' + FIXTURE_FILE), RTLD_LAZY or RTLD_NOLOAD);
+  Result := Handle <> nil;
+  if Result then dlclose(Handle);
+end;
+{$ENDIF}
+
+{ a library that no symbol was asked of is no longer loaded once it is closed, or could not be opened. It runs before the
+  cases that use the library, which then stays (ADR 0431) }
+procedure UnusedLibrary;
+var
+  Engine: TGocciaEngine;
+  Before: Integer;
+begin
+  Engine := WorkingEngine('const lib = ' + FIXTURE + '; lib.close(); return "closed";');
+  try
+    RunOf(Engine, 'work(0);');
+    if FixtureLoaded then Fail(Turn + 'the library was loaded before');
+    Before := OpenFiles;
+    RunThrice(Engine, '', 'closed');
+    if OpenFiles <> Before then Fail(Turn + 'its file is still open');
+    if FixtureLoaded then Fail(Turn + 'the library is still loaded');
+  finally
+    Engine.Free;
+  end;
+end;
+
 { a library by its path, which is opened to see what it is and closed again }
 procedure OpenedLibrary;
 var
   Engine: TGocciaEngine;
-  {$IFDEF LINUX}Before: Integer;
-
-  function OpenFiles: Integer;
-  var
-    Search: TRawByteSearchRec;
-  begin
-    Result := 0;
-    if FindFirst('/proc/self/fd/*', faAnyFile, Search) = 0 then
-    begin
-      repeat
-        Inc(Result);
-      until FindNext(Search) <> 0;
-      FindClose(Search);
-    end;
-  end;
-  {$ENDIF}
-
+  Before: Integer;
 begin
   Engine := WorkingEngine('const lib = ' + FIXTURE + '; const add = lib.bind("ffi_v2_get_callback_progress", { args: [], returns: "i32" }); ' +
     'const type = FFI.array(FFI.struct({ a: "i32" }), 3); const r = typeof add() + type.size; lib.close(); return r;');
   try
-    {$IFDEF LINUX}
     RunOf(Engine, 'work(0);');
     Before := OpenFiles;
-    {$ENDIF}
     RunThrice(Engine, '', 'number12');
-    {$IFDEF LINUX}
     if OpenFiles <> Before then Fail(Turn + IntToStr(OpenFiles - Before) + ' files still open');
-    {$ENDIF}
   finally
     Engine.Free;
   end;
@@ -740,7 +1056,7 @@ end;
 { ---- }
 
 { AEachOfTheFirst allocations are refused one by one, then ever fewer of them }
-procedure CheckCase(const AName: UnicodeString; AOnce: TTurn; AMayBeNone: Boolean = False; AEachOfTheFirst: Integer = High(Integer));
+procedure CheckCase(const AName: UnicodeString; AOnce: TTurn; AEachOfTheFirst: Integer = High(Integer));
 const
   STEP_DIVISOR = 20;
 var
@@ -771,7 +1087,7 @@ begin
     Inc(Refusals);
     NextRefusal(AEachOfTheFirst, STEP_DIVISOR);
   end;
-  if (Refusals = 0) and not AMayBeNone then Fail(AName + ': nothing was refused');
+  if Refusals = 0 then Fail(AName + ': nothing was refused');
   WriteLn(AName, ': ', Refusals, ' refusals, ', Failures - Before, ' failed checks');
 end;
 
@@ -783,17 +1099,23 @@ begin
   CheckCase('requests in steps', RequestsInSteps);
   CheckCase('data requests in steps', DataRequestsInSteps);
   CheckCase('requests to a transport', RequestsToATransport);
+  CheckCase('aborted requests to a transport', AbortedRequestsToATransport);
   CheckCase('requests to a function', RequestsToAFunction);
+  CheckCase('aborted requests to a function', AbortedRequestsToAFunction);
   CheckCase('requests to an async function', RequestsToAnAsyncFunction);
-  { none when nothing gives back a part of its room there }
-  CheckCase('many requests', ManyRequests, True);
+  CheckCase('many requests', ManyRequests);
   CheckCase('requests on their threads', RequestsOnTheirThreads);
+  CheckCase('forwarded requests', ForwardedRequests);
+  if Wanted('an answer after the failure') then AnswerAfterTheFailure;
+  CheckCase('a map that gets shorter', ShorterMap);
   CheckCase('agents', Agents);
-  CheckCase('agents on their threads', AgentsOnTheirThreads, False, 300);
+  CheckCase('agents on their threads', AgentsOnTheirThreads, 300);
   CheckCase('waits on shared memory', SharedWaits);
   CheckCase('waits on shared memory in steps', SharedWaitsInSteps);
+  CheckCase('waits that settle', SettlingWaits);
   CheckCase('shared buffers', SharedBuffers);
   CheckCase('waiting entries', WaitingEntries);
+  CheckCase('a library that nobody uses', UnusedLibrary);
   CheckCase('callbacks of native functions', NativeCallbacks);
   CheckCase('callbacks with the test library', FixtureCallbacks);
   CheckCase('callbacks of another engine', AnotherEnginesCallbacks);

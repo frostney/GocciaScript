@@ -336,21 +336,22 @@
       // abort algorithm throws does not stop the other signals' steps: the first one is thrown after them all.
       #signalAbort(reason) {
         if (this.#aborted) return;
-        // the reason first: an abort that is refused the memory for it has not happened
-        this.#reason = reason === undefined ? makeDOMException('This operation was aborted', 'AbortError') : reason;
-        this.#aborted = true;
+        // what takes memory first: an abort that is refused it has not happened, and one that has is every dependent's
+        if (reason === undefined) reason = makeDOMException('This operation was aborted', 'AbortError');
         const toAbort = [];
         const dependents = this.#dependents;
-        for (let i = 0; i < dependents.length; i++) {
-          const d = dependents[i];
-          if (d.#aborted) continue;
-          d.#reason = this.#reason;
-          d.#aborted = true;
-          d.#sources = [];
-          append(toAbort, d);
+        for (let i = 0; i < dependents.length; i++) if (!dependents[i].#aborted) append(toAbort, dependents[i]);
+        // (an aborted signal gets no source and no dependent)
+        const none = [];
+        this.#reason = reason;
+        this.#aborted = true;
+        this.#dependents = none;
+        this.#sources = none;
+        for (let i = 0; i < toAbort.length; i++) {
+          toAbort[i].#reason = reason;
+          toAbort[i].#aborted = true;
+          toAbort[i].#sources = none;
         }
-        this.#dependents = [];
-        this.#sources = [];
         let threw = false, error;
         const run = (signal) => {
           try { signal.#runAbortSteps(); } catch (e) { if (!threw) { threw = true; error = e; } }
@@ -478,12 +479,7 @@
               for (let i = 0; i < list.length; i++) {
                 const s = list[i];
                 if (!s.#dependent) consider(s);
-                else for (let j = 0; j < s.#sources.length; j++) {
-                  const source = ReflectApply(weakDeref, s.#sources[j], []);
-                  // its source's abort was refused memory before it came to s
-                  if (source !== undefined && source.#aborted) { s.#signalAbort(source.#reason); break; }
-                  consider(source);
-                }
+                else for (let j = 0; j < s.#sources.length; j++) consider(ReflectApply(weakDeref, s.#sources[j], []));
               }
               for (let i = 0; i < due.length; i++) if (!due[i].#aborted) due[i].#timeOut();
             };

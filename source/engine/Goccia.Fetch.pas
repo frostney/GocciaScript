@@ -89,6 +89,10 @@ procedure FetchAlsoWakes(E: PRTLEvent);
 { On: the time limit of the call or step that starts a request ends that call alone, and the request goes on after it
   (a host that runs pending work in steps); off, a request has the time its run has left }
 procedure SetFetchOutlivesCall(On: Boolean);
+{ a step of a host that runs pending work in steps was refused memory in the middle. Its work stays, and what it cut may
+  have been what a request waits for: the next pump sees to it, and the fetch handler's requests that are not answered
+  yet fail. Asks for no memory }
+procedure FetchStepRefused;
 { the engine is torn down: its requests in flight are detached, their answers dropped }
 procedure FetchDone;
 { performs ARequest over the network as fetch() does with no transport (the net capability checked on every redirect
@@ -202,12 +206,18 @@ type
     procedure Release;
   end;
 
+  { the engine's own responder, for FetchOverNetwork: the system had no memory for the request, which ends the run }
+  IRefusedFetch = interface
+    ['{2E7B0C64-51D9-4F0B-8C3A-96D1E4A7F852}']
+    procedure FailWithoutMemory;
+  end;
+
   { a request the engine's transport answers: its responder, which the transport may call from any thread. An answer
     is checked, copied, and posted to the owner's finished requests, where the pump settles it as a worker's. The
     engine's entry holds one reference (Hold, Drop), the finished list another while it lists the exchange, and the
     transport what it keeps; the exchange keeps its owner, so an answer that arrives after the engine is gone is
     dropped, not delivered to freed state }
-  TFetchExchange = class(TInterfacedObject, IGocciaFetchResponder)
+  TFetchExchange = class(TInterfacedObject, IGocciaFetchResponder, IRefusedFetch)
   private
     { EXCHANGE_OPEN, EXCHANGE_ANSWERED or EXCHANGE_CLOSED: the first answer takes it }
     FState: LongInt;
@@ -215,7 +225,7 @@ type
     FCancelled: LongInt;
     function Claim: Boolean;
     { under the owner's lock: the answer recorded and listed unless the request is cancelled or its engine gone }
-    procedure Post(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string);
+    procedure Post(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string; ANoMemory: Boolean = False);
   public
     Owner: TFetchOwner;
     Id: Integer;
@@ -228,7 +238,7 @@ type
     Ok: Boolean;
     Response: THTTPResponse;
     ErrorMessage, DeniedScope: string;
-    { the system had no memory for the answer }
+    { the system had no memory for the answer, written with it }
     NoMemory: Boolean;
     { set on the engine's thread before it fails the request itself, as the built-in client would refuse it: that
       refusal is not audited (RequestRefusal), where a destination the transport refused is }
@@ -247,6 +257,7 @@ type
     procedure ReleaseAnswer;
     function Respond(const AResponse: THTTPResponse): Boolean;
     function Fail(const AMessage: string; const ADeniedScope: string = ''): Boolean;
+    procedure FailWithoutMemory;
     function IsCancelled: Boolean;
   end;
 
@@ -279,8 +290,6 @@ type
       most MAX_FETCH_WORKERS workers run, but the run no longer waits for it (FetchPending), and its request stops
       within one poll, so the worker finishes then. A waiting entry is removed instead }
     Cancelled: Boolean;
-    { the script's record of it was seen in PendingCompletions: its promise was made (DropUnkept) }
-    Kept: Boolean;
   end;
 
 threadvar
@@ -303,6 +312,8 @@ threadvar
   Charge: THeapExternalCharge;
   { SetFetchOutlivesCall }
   OutlivesCall: Boolean;
+  { FetchStepRefused }
+  StepRefused: Boolean;
   { the URL fetchCheck last allowed, as the script gave it and normalized: fetchStart, called next for the same
     fetch(), takes the normalized one rather than normalizing the URL again (#2466) }
   CheckedURL, CheckedNormalizedURL: string;
@@ -711,7 +722,8 @@ begin
   Result := InterlockedCompareExchange(FCancelled, 0, 0) <> 0;
 end;
 
-procedure TFetchExchange.Post(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string);
+procedure TFetchExchange.Post(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string;
+  ANoMemory: Boolean);
 var Listed: Boolean;
 begin
   Listed := False;
@@ -721,6 +733,7 @@ begin
     if not Owner.Detached and not Dropped and not IsCancelled then
     begin
       Ok := AOk;
+      NoMemory := ANoMemory;
       Response := AResponse;
       ErrorMessage := AError;
       DeniedScope := AScope;
@@ -766,10 +779,11 @@ begin
 end;
 
 function TFetchExchange.Respond(const AResponse: THTTPResponse): Boolean;
-var R: THTTPResponse; Err: string;
+var R: THTTPResponse; Err: string; Refused: Boolean;
 begin
   Result := Claim;
   if not Result then Exit;
+  Refused := False;
   R := Default(THTTPResponse);
   try
     Err := TransportResponseError(AResponse, IsHead, MaxBytes);
@@ -794,12 +808,12 @@ begin
     { no other answer is taken after this one, so the run is told, or it would wait for ever }
     on EOutOfMemory do
     begin
-      NoMemory := True;
+      Refused := True;
       R := Default(THTTPResponse);
       Err := REQUEST_WITHOUT_ANSWER;
     end;
   end;
-  Post(Err = '', R, Err, '');
+  Post(Err = '', R, Err, '', Refused);
 end;
 
 function TFetchExchange.Fail(const AMessage: string; const ADeniedScope: string): Boolean;
@@ -807,6 +821,11 @@ begin
   Result := Claim;
   if not Result then Exit;
   Post(False, Default(THTTPResponse), AMessage, ADeniedScope);
+end;
+
+procedure TFetchExchange.FailWithoutMemory;
+begin
+  if Claim then Post(False, Default(THTTPResponse), REQUEST_WITHOUT_ANSWER, '', True);
 end;
 
 { ---------------- FetchOverNetwork ---------------- }
@@ -830,24 +849,31 @@ procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const A
   const AOnExchange: THTTPExchangeEvent; const AConnections: THTTPConnections;
   const ACancellation: TNetworkCancellation);
 var Check: TNetworkHopCheck; Ok: Boolean; Response: THTTPResponse; Error, Scope: string; Timeout, MaxBytes: Integer;
+  Refused: IRefusedFetch;
 begin
   { the slack a worker's socket has: the engine's own deadline ends the request first }
   Timeout := ARequest.TimeoutMilliseconds;
   if Timeout > 0 then Timeout := Integer(Min(Int64(Timeout) + FETCH_DEADLINE_SLACK_MS, High(Integer)));
   MaxBytes := ARequest.MaxResponseBytes;
   if MaxBytes <= 0 then MaxBytes := DEFAULT_FETCH_RESPONSE_BYTES;
-  Check := TNetworkHopCheck.Create;
   try
-    Check.Caps := ARequest.Capabilities;
+    Check := TNetworkHopCheck.Create;
     try
+      Check.Caps := ARequest.Capabilities;
       PerformRequest(ARequest.URL, ARequest.Method, ARequest.Headers, ARequest.Body, ARequest.Redirect, Timeout,
         MaxBytes, Check.CheckDestination, AConnections, ACancellation, AOnExchange, Ok, Response, Error, Scope);
-    except
-      { answered all the same: the run waits for it }
-      on EOutOfMemory do Error := REQUEST_WITHOUT_ANSWER;
+    finally
+      Check.Free;
     end;
-  finally
-    Check.Free;
+  except
+    { answered all the same: the run waits for it. It ends the run as a worker's would, unless the transport put a
+      responder of its own in between, which knows only failures }
+    on EOutOfMemory do
+    begin
+      if Supports(AResponder, IRefusedFetch, Refused) then Refused.FailWithoutMemory
+      else AResponder.Fail(REQUEST_WITHOUT_ANSWER);
+      Exit;
+    end;
   end;
   if Ok then AResponder.Respond(Response) else AResponder.Fail(Error, Scope);
 end;
@@ -1345,7 +1371,6 @@ begin
   Pendings[N].Line := Line;
   Pendings[N].Column := Col;
   Pendings[N].Cancelled := False;
-  Pendings[N].Kept := False;
   Res := MkInt(Id);
   Result := StartWaiting;
 end;
@@ -1492,6 +1517,7 @@ begin
   finally
     if SameEngine(RootedGen) and IsObject(PendingCompletions) then DiscardMapEntries(PendingCompletions);
     DiscardFetchTasks;
+    StepRefused := False;
   end;
 end;
 
@@ -1605,9 +1631,9 @@ function Settle(const A: array of TValue): Boolean;
 var I, Base: Integer; R: TValue;
 begin
   if not IsCallable(SettleFn) then Exit(True);
-  ReserveJobRoom;
   Base := TempTop;
   for I := 0 to High(A) do PushRoot(A[I]);
+  ReserveJobRoom;
   Result := CallValue(SettleFn, VUndefined, @TempRoots[Base], Length(A), R);
   PopRoots(TempTop - Base);
 end;
@@ -1802,7 +1828,7 @@ var I: Integer;
 begin
   Due := High(QWord);
   if Owner = nil then Exit(False);
-  Result := AnswersThere or HostFetchDue or AnyDue(GetTickMilliseconds);
+  Result := StepRefused or AnswersThere or HostFetchDue or AnyDue(GetTickMilliseconds);
   for I := 0 to PendingCount - 1 do
     if (Pendings[I].Id >= Since) and (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then
       Due := Pendings[I].Deadline;
@@ -1862,19 +1888,30 @@ begin
 end;
 
 { fetch() records its request once fetchStart returns. A call that was refused memory between the two gave the script no
-  promise, so nothing would end the request when its signal does: it is let go of. Each request is looked for once. False
-  when the audit sink could not record it }
+  promise, and nobody waits for the request: it is let go of. False when the audit sink could not record it }
 function DropUnkept: Boolean;
 var I: Integer;
 begin
   Result := True;
   if not IsObject(PendingCompletions) then Exit;
   for I := PendingCount - 1 downto 0 do
-    if not Pendings[I].Kept then
-    begin
-      Pendings[I].Kept := True;
-      if not MapHolds(PendingCompletions, MkInt(Pendings[I].Id)) and not CancelRequest(I) then Result := False;
-    end;
+    if not Pendings[I].Cancelled and not MapHolds(PendingCompletions, MkInt(Pendings[I].Id)) and not CancelRequest(I) then
+      Result := False;
+end;
+
+procedure FetchStepRefused;
+begin
+  if Owner = nil then Exit;
+  StepRefused := True;
+  FailAskedQuestions;
+end;
+
+{ what is left of a step that was refused memory: the requests without a promise go, and an abort that it cut reaches the
+  requests that it was for. Refused memory too, it is made again }
+function MendRefusedStep: Boolean;
+begin
+  Result := DropUnkept and Settle([MkInt(-1), MkInt(2)]);
+  StepRefused := False;
 end;
 
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;
@@ -1885,7 +1922,8 @@ var Taken: TList; I, K: Integer; W: TFetchWorker; X: TFetchExchange; P: TPending
 begin
   Result := True;
   if Owner = nil then Exit;
-  if not DropUnkept then Exit(False);
+  { the answers wait for the next pump }
+  if StepRefused then Exit(MendRefusedStep);
   { a slot a failed pump left free }
   if not StartWaiting then Exit(False);
   { the caller runs the promise callbacks that this queues before it waits for the answers }
@@ -2109,6 +2147,7 @@ begin
   Transport := nil;
   HostFetchDone;
   OutlivesCall := False;
+  StepRefused := False;
   { so does a URL fetchCheck kept for a fetch() that never started }
   CheckedURL := '';
   CheckedNormalizedURL := '';

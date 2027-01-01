@@ -1007,7 +1007,7 @@ const
     '      const reason = shared.abortReason(pending.signal);'#10 +
     '      pending.reject(reason);'#10 +
     '      abortHandlerSignal(id, reason);'#10 +
-    '      // last: when memory is refused on the way, the request''s deadline comes again and ends it here (kind 2)'#10 +
+    '      // last: a step that is refused memory on the way has the signals observed again, which ends the request here (kind 2)'#10 +
     '      n.fetchCancel(id);'#10 +
     '      apply(forgetPending, pendingFetches, [id]);'#10 +
     '    };'#10 +
@@ -1020,6 +1020,8 @@ const
     '      // last: a run that is refused memory for the abort tells it again (Goccia.FetchHandler)'#10 +
     '      apply(forgetPending, handlerSignals, [id]);'#10 +
     '    };'#10 +
+    '    // Goccia.FetchHandler''s REQUEST_WITHOUT_ANSWER'#10 +
+    '    const WITHOUT_ANSWER = ''fetch failed: the request ended without an answer'';'#10 +
     '    const HANDLER_ANSWER = "read the fetch handler''s answer";'#10 +
     '    const handlerAnswer = dictionary(''FetchHandlerAnswer'', {'#10 +
     '      body: (v, what) => (v === null ? null : toBodyInit(v, what)),'#10 +
@@ -1032,12 +1034,10 @@ const
     '    // gives its answer, or the answer of the promise it returns, to the host. No await, which reads the answer''s `then`'#10 +
     '    const askHandler = (id, handler, r) => {'#10 +
     '      const failed = (e) => {'#10 +
-    '        n.fetchAnswering(id);'#10 +
     '        apply(forgetPending, handlerSignals, [id]);'#10 +
     '        n.fetchFail(id, e);'#10 +
     '      };'#10 +
     '      const answered = (value) => {'#10 +
-    '        n.fetchAnswering(id);'#10 +
     '        try {'#10 +
     '          if (!isObject(value)) throw new TypeError(''the fetch handler answered with no object'');'#10 +
     '          const a = handlerAnswer(value, HANDLER_ANSWER);'#10 +
@@ -1197,7 +1197,7 @@ const
     '          if (signal !== null && shared.isAborted(signal)) { reject(shared.abortReason(signal)); return; }'#10 +
     '          // the resolving functions until the request settles; the abort algorithm, which the signal keeps until it'#10 +
     '          // aborts, reaches only this record, so a settled request''s promise and response are not kept with it'#10 +
-    '          const pending = { resolve, reject };'#10 +
+    '          const pending = { resolve, reject, resolving: false };'#10 +
     '          const settled = () => { pending.resolve = null; pending.reject = null; };'#10 +
     '          // an abort algorithm, as for a network request: an abort before the response comes rejects inside abort()'#10 +
     '          if (signal !== null) shared.onAbort(signal, () => {'#10 +
@@ -1210,9 +1210,14 @@ const
     '          // as nothing is read from the network'#10 +
     '          append(fetchTasks, () => {'#10 +
     '            if (pending.resolve === null) return;'#10 +
+    '            // an abort that was refused memory before its algorithm ran'#10 +
+    '            if (signal !== null && shared.isAborted(signal)) { pending.reject(shared.abortReason(signal)); settled(); return; }'#10 +
+    '            // the functions are let go of last: a task that is refused memory before that runs again. One that had begun to'#10 +
+    '            // resolve fails, as the response''s `then` is read only once'#10 +
+    '            if (pending.resolving) { pending.reject(new TypeError(WITHOUT_ANSWER)); settled(); return; }'#10 +
     '            let response;'#10 +
-    '            // the functions are let go of last: a task that is refused memory before that runs again'#10 +
     '            try { response = dataResponse(dataURL, method); } catch (error) { pending.reject(error); settled(); return; }'#10 +
+    '            pending.resolving = true;'#10 +
     '            pending.resolve(response);'#10 +
     '            settled();'#10 +
     '          });'#10 +
@@ -1228,7 +1233,8 @@ const
     '        if (signal !== null) shared.onAbort(signal, onFetchAbort(id));'#10 +
     '      });'#10 +
     '    } }.fetch;'#10 +
-    '    // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);'#10 +
+    '    // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts), or a step was'#10 +
+    '    // refused memory, which may have cut an abort;'#10 +
     '    // 3: nothing (the run''s interrupt ends the run at this call); 4: request id is the fetch handler a''s to answer, with'#10 +
     '    // b its parts; 5: the signal of request id, which the run dropped, aborts. fetchTasks: Goccia.Fetch''s RunFetchTask takes'#10 +
     '    // each task from the front and calls it'#10 +
@@ -1238,7 +1244,7 @@ const
     '        const signals = [];'#10 +
     '        MapPrototypeForEach(pendingFetches, (p) => { if (p.signal !== null) append(signals, p.signal); });'#10 +
     '        shared.expireTimeouts(signals);'#10 +
-    '        // a request that its signal''s abort did not reach, because that run was refused memory'#10 +
+    '        // a request that its signal''s abort did not reach'#10 +
     '        MapPrototypeForEach(pendingFetches, (p, id) => { if (p.signal !== null && shared.isAborted(p.signal)) onFetchAbort(id)(); });'#10 +
     '        return;'#10 +
     '      }'#10 +

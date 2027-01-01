@@ -114,7 +114,7 @@ end;
 
 function RefusingGetMem(ASize: PtrUInt): Pointer;
 begin
-  if not OnlyShrinks and not OfARaise(ASize) then MeetAllocation;
+  if not OnlyShrinks {$IFDEF MSWINDOWS}and not OfARaise(ASize){$ENDIF} then MeetAllocation;
   Result := OldManager.GetMem(ASize);
 end;
 

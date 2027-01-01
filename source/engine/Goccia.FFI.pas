@@ -596,13 +596,14 @@ begin
   D := Descs[Id];
   B := NewArrayBuffer(D.Size, ABProto);
   if (Data <> nil) and (D.Size > 0) then Move(Data^, BufferData(B)^, D.Size);
-  Root := NewRoot;
   PushRoot(MkPtr(B));
-  Result := NewAggregate(Id, RootAt(TempTop - 1), 0, Root);
-  { the buffer as the aggregate holds it (NewAggregate allocates, which can move it) }
-  RootBufs[Root] := ObjOf(RootAt(TempTop - 1));
-  PopRoots(1);
   AddGCFinalizeHook(@FFIFinalizeHook);
+  Root := NewRoot;
+  { at once: the hook follows the buffer when a collection moves it, and gives Root back when it dies, also without an
+    aggregate that there was no memory for }
+  RootBufs[Root] := ObjOf(RootAt(TempTop - 1));
+  Result := NewAggregate(Id, RootAt(TempTop - 1), 0, Root);
+  PopRoots(1);
 end;
 
 { a new root aggregate of type T holding a copy of the native bytes at Data, its pointers of tie Lib }
@@ -780,40 +781,26 @@ begin
   Res := VUndefined;
 end;
 
-{ a descriptor object for D (referenced from here on): kind, size, alignment and (an array's) length; an
-  aggregate's field accessors are made with it. False, D released, once the accessors' native data has no number left
-  for its fields }
-function NewTypeObject(D: TGocciaFFITypeDescriptor; var Res: TValue): Boolean;
+{ NewTypeObject's object. D and its fields are in the lists last, with nothing left to refuse: the lists do not get shorter,
+  and only so many fields have a number }
+function MakeTypeObject(D: TGocciaFFITypeDescriptor): TValue;
 var Id, I, N, F: Integer; Name: UnicodeString; Fun: TValue;
 begin
-  if D.IsAggregate and (Length(FieldRefs) + FieldCountOf(D) > MAX_NATIVE_DATA + 1) then
-  begin
-    D.ReleaseReference;
-    Exit(ThrowError('RangeError', Format(SErrorFFIAggregateFieldLimit, [MAX_NATIVE_DATA + 1])));
-  end;
   Id := Length(Descs);
-  try
-    SetLength(Descs, Id + 1);
-  except
-    { nothing has it yet }
-    D.ReleaseReference;
-    raise;
-  end;
-  Descs[Id] := D;
+  { the place that a type without the memory for its fields did not take }
+  if (Id > 0) and (Descs[Id - 1] = nil) then Dec(Id);
+  N := 0;
+  F := Length(FieldRefs);
   if D.IsAggregate then
   begin
     N := FieldCountOf(D);
     PushRoot(MkPtr(NewArray(0, 2 * N)));
     for I := 0 to N - 1 do
     begin
-      F := Length(FieldRefs);
-      SetLength(FieldRefs, F + 1);
-      FieldRefs[F].Desc := D;
-      FieldRefs[F].Index := I;
       Name := FieldName(D, I);
-      Fun := NewNativeFunctionData(Agg_Get, 'get ' + Name, 0, F);
+      Fun := NewNativeFunctionData(Agg_Get, 'get ' + Name, 0, F + I);
       DefineElemRaw(RootAt(TempTop - 1), 2 * I, Fun);
-      Fun := NewNativeFunctionData(Agg_Set, 'set ' + Name, 1, F);
+      Fun := NewNativeFunctionData(Agg_Set, 'set ' + Name, 1, F + I);
       DefineElemRaw(RootAt(TempTop - 1), 2 * I + 1, Fun);
     end;
     DefineElemRaw(AccFns, Id, RootAt(TempTop - 1));
@@ -827,8 +814,35 @@ begin
   DefineOwn(RootAt(TempTop - 1), AtomOf('size'), MkInt(D.Size), pfEnumerable);
   DefineOwn(RootAt(TempTop - 1), AtomOf('alignment'), MkInt(D.Alignment), pfEnumerable);
   if D.Kind = ftkArray then DefineOwn(RootAt(TempTop - 1), AtomOf('length'), MkInt(D.ElementCount), pfEnumerable);
-  Res := RootAt(TempTop - 1);
+  SetLength(Descs, Id + 1);
+  SetLength(FieldRefs, F + N);
+  Descs[Id] := D;
+  for I := 0 to N - 1 do
+  begin
+    FieldRefs[F + I].Desc := D;
+    FieldRefs[F + I].Index := I;
+  end;
+  Result := RootAt(TempTop - 1);
   PopRoots(1);
+end;
+
+{ a descriptor object for D (referenced from here on): kind, size, alignment and (an array's) length; an
+  aggregate's field accessors are made with it. False, D released, once the accessors' native data has no number left
+  for its fields }
+function NewTypeObject(D: TGocciaFFITypeDescriptor; var Res: TValue): Boolean;
+begin
+  if D.IsAggregate and (Length(FieldRefs) + FieldCountOf(D) > MAX_NATIVE_DATA + 1) then
+  begin
+    D.ReleaseReference;
+    Exit(ThrowError('RangeError', Format(SErrorFFIAggregateFieldLimit, [MAX_NATIVE_DATA + 1])));
+  end;
+  try
+    Res := MakeTypeObject(D);
+  except
+    { nothing has it yet }
+    D.ReleaseReference;
+    raise;
+  end;
   Result := True;
 end;
 
@@ -2031,14 +2045,8 @@ begin
   if B > MAX_NATIVE_DATA then Exit(ThrowError('RangeError', Format(SErrorFFIBindingLimit, [MAX_NATIVE_DATA + 1])));
   if Desc > High(DescSigs) then SetLength(DescSigs, Length(Descs));
   if (DescSigs[Desc] = nil) and not CompileCallbackType(T, DescSigs[Desc]) then Exit(False);
-  SetLength(Bounds, B + 1);
-  Bounds[B].Sig := DescSigs[Desc];
-  Bounds[B].Lib := Lib;
-  Bounds[B].Name := 'pointer';
-  Bounds[B].Variadic := False;
-  Bounds[B].Desc := Desc;
-  { without its address, which it gets once it is whole, the entry is never found: the memory for the rest may be refused }
-  F := NewNativeFunctionData(Bound_Call, '', Bounds[B].Sig.ArgumentCount, B);
+  { its entry is made last, with nothing left to refuse: there are only so many }
+  F := NewNativeFunctionData(Bound_Call, '', DescSigs[Desc].ArgumentCount, B);
   PushRoot(F);
   SetProto(ObjOf(RootAt(TempTop - 1)), PtrFnProto);
   DefineElemRaw(PtrFns, B, RootAt(TempTop - 1));
@@ -2054,10 +2062,16 @@ begin
         PtrHeads[C] := I;
       end;
   end;
+  SetLength(Bounds, B + 1);
+  Bounds[B].Symbol := Address;
+  Bounds[B].Sig := DescSigs[Desc];
+  Bounds[B].Lib := Lib;
+  Bounds[B].Name := 'pointer';
+  Bounds[B].Variadic := False;
+  Bounds[B].Desc := Desc;
   C := PtrChain(Address, Desc, Lib);
   Bounds[B].Next := PtrHeads[C];
   PtrHeads[C] := B;
-  Bounds[B].Symbol := Address;
   Inc(PtrCount);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
@@ -2260,6 +2274,7 @@ begin
     Exit(ThrowError('RangeError', Format(SErrorFFIBindingLimit, [MAX_NATIVE_DATA + 1])));
   end;
   try
+    PushRoot(NewNativeFunctionData(Bound_Call, Name, Sig.ArgumentCount, B));
     SetLength(Bounds, B + 1);
   except
     Sig.Free;
@@ -2272,7 +2287,8 @@ begin
   Bounds[B].Variadic := Variadic;
   Bounds[B].Desc := -1;
   Bounds[B].Next := -1;
-  Res := NewNativeFunctionData(Bound_Call, Name, Sig.ArgumentCount, B);
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
   Result := True;
 end;
 
@@ -2377,7 +2393,7 @@ type
 var LibPath, ShownLib, RawLoadPath, LoadPath, URLPath, PinnedLoadPath, PinnedPath, Reported, Detail: UnicodeString;
   PathRefusal: UnicodeString;
   Allowed, IsBare: Boolean;
-  Guard: TGocciaFFILibraryGuard; Id: Integer; O: PObj; Resolver: TModuleResolver; IsProvider: Boolean;
+  Guard: TGocciaFFILibraryGuard; Id: Integer; Resolver: TModuleResolver; IsProvider: Boolean;
   LibBytes: TBytes; ReadErr, WinPinned: string;
   {$IFDEF LINUX}Fd: LongInt; PinnedBytes: RawByteString; Needed: array of TNeededLibrary; NeededError: UnicodeString;{$ENDIF}
   {$IFDEF MSWINDOWS}Pin: THandle; HoldingPin: Boolean;{$ENDIF}
@@ -2608,6 +2624,8 @@ begin
     end;
     {$IFEND}
     Id := Length(Libs);
+    PushRoot(MkPtr(NewPlainObject(LibProto, 1)));
+    DefineOwn(RootAt(TempTop - 1), KLib, MkInt(Id), pfHidden);
     SetLength(Libs, Id + 1);
     Libs[Id] := Guard;
     Guard := nil;
@@ -2618,9 +2636,6 @@ begin
       Guard.Free;
     end;
   end;
-  O := NewPlainObject(LibProto, 1);
-  PushRoot(MkPtr(O));
-  DefineOwn(RootAt(TempTop - 1), KLib, MkInt(Id), pfHidden);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
@@ -3067,7 +3082,8 @@ begin
   CallFailed := nil;
   CallDepth := 0;
   CallLib := -1;
-  for I := 0 to High(Descs) do Descs[I].ReleaseReference;
+  for I := 0 to High(Descs) do
+    if Descs[I] <> nil then Descs[I].ReleaseReference;
   Descs := nil;
   FieldRefs := nil;
   Ties := nil;
