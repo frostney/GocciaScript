@@ -57,14 +57,16 @@ function ErrorDisplayName(const AError: TGocciaError): string;
 
 { Formats a detailed error message with source context and caret pointer.
   Can be used for any error source — TGocciaError, TGocciaThrowValue, etc.
-  Without an AFileName the message is the error's name and text (and suggestion). }
+  Without an AFileName the message is the error's name and text (and suggestion).
+  Each line ends in ALineBreak. }
 function FormatErrorWithSourceContext(
   const ADisplayName, AMessage, AFileName: string;
   const ALine, AColumn: Integer;
   const ASourceLines: TStringList;
   const AUseColor: Boolean = False;
   const ASuggestion: string = '';
-  const AFirstLineNumber: Integer = 1): string;
+  const AFirstLineNumber: Integer = 1;
+  const ALineBreak: string = sLineBreak): string;
 
 implementation
 
@@ -159,7 +161,8 @@ function FormatErrorWithSourceContext(
   const ASourceLines: TStringList;
   const AUseColor: Boolean = False;
   const ASuggestion: string = '';
-  const AFirstLineNumber: Integer = 1): string;
+  const AFirstLineNumber: Integer = 1;
+  const ALineBreak: string = sLineBreak): string;
 var
   Buffer: TStringBuffer;
   GutterWidth, LineNum, CaretPadding, I: Integer;
@@ -171,14 +174,14 @@ begin
   // Error header: TypeError: message
   Buffer.Append(Colorize(ADisplayName + ': ', ANSI_BOLD + ANSI_RED, AUseColor));
   Buffer.Append(Colorize(AMessage, ANSI_BOLD, AUseColor));
-  Buffer.Append(sLineBreak);
+  Buffer.Append(ALineBreak);
 
   // Suggestion line
   if ASuggestion <> '' then
   begin
     Buffer.Append('  ');
     Buffer.Append(Colorize('Suggestion: ' + ASuggestion, ANSI_YELLOW, AUseColor));
-    Buffer.Append(sLineBreak);
+    Buffer.Append(ALineBreak);
   end;
 
   // An error without a place of its own is its header alone.
@@ -190,7 +193,7 @@ begin
   { appended rather than formatted: Format's string arguments pass through the system code page }
   Buffer.Append(Colorize('--> ' + AFileName + ':' + IntToStr(ALine) + ':' + IntToStr(AColumn), ANSI_CYAN,
     AUseColor));
-  Buffer.Append(sLineBreak);
+  Buffer.Append(ALineBreak);
 
   // Source context lines. ASourceLines may be either the whole file
   // (AFirstLineNumber = 1) or a captured window whose first entry is absolute
@@ -221,7 +224,7 @@ begin
       Gutter := Format('%' + IntToStr(GutterWidth) + 'd | ', [LineNum]);
       Buffer.Append(Colorize(Gutter, ANSI_DIM, AUseColor));
       Buffer.Append(SourceLineText(ASourceLines, LineNum - AFirstLineNumber));
-      Buffer.Append(sLineBreak);
+      Buffer.Append(ALineBreak);
     end;
 
     // Error line (bold)
@@ -230,7 +233,7 @@ begin
     Gutter := Format('%' + IntToStr(GutterWidth) + 'd | ', [ALine]);
     Buffer.Append(Colorize(Gutter, ANSI_DIM, AUseColor));
     Buffer.Append(Colorize(LineStr, ANSI_BOLD, AUseColor));
-    Buffer.Append(sLineBreak);
+    Buffer.Append(ALineBreak);
 
     // Caret line — preserve tabs from source so ^ aligns correctly
     CaretStr := '';
@@ -246,7 +249,7 @@ begin
       else
         CaretStr := CaretStr + ' ';
     Buffer.Append(Colorize(CaretStr + '^', ANSI_BOLD + ANSI_RED, AUseColor));
-    Buffer.Append(sLineBreak);
+    Buffer.Append(ALineBreak);
 
     // Lines after
     for LineNum := ALine + 1 to LastContextLine do
@@ -254,7 +257,7 @@ begin
       Gutter := Format('%' + IntToStr(GutterWidth) + 'd | ', [LineNum]);
       Buffer.Append(Colorize(Gutter, ANSI_DIM, AUseColor));
       Buffer.Append(SourceLineText(ASourceLines, LineNum - AFirstLineNumber));
-      Buffer.Append(sLineBreak);
+      Buffer.Append(ALineBreak);
     end;
   end;
 

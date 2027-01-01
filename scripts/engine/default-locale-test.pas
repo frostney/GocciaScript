@@ -176,7 +176,7 @@ begin
       Kind := Odd(I);
       InitTest262Engine(False);
       try
-        if Kind then SetTest262Deterministic;
+        if Kind then SetTest262Deterministic(0);
         Outcome := RunTest262Case([], Path, False, False);
         Got := Trim(Test262PrintText);
       finally

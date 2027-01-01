@@ -229,6 +229,21 @@ begin
   end;
   RunMain('wake(); "done";');
   Gives('done', 'the run after those that waited');
+  { 1 MB for each version of a file that the runs import }
+  for I := 1 to 100 do
+  begin
+    WriteFile('edited-import.mjs', string(HOLDS));
+    FileSetDate(Dir + 'edited-import.mjs', DateTimeToFileDate(EncodeDate(2030, 1, 1) + I / 24));
+    RunMain('import { kept } from "./edited-import.mjs"; kept.length;');
+    Gives('1048576', 'run ' + UnicodeString(IntToStr(I)) + ' with an import of 1 MB');
+    { a Script that imports it, and an entry that does not link with it }
+    Engine.SourceKind := gskScript;
+    R := Engine.Run(Dir + 'script.js', 'import "./edited-import.mjs"; "ran";');
+    Gives('ran', 'Script ' + UnicodeString(IntToStr(I)) + ' with an import of 1 MB');
+    Engine.SourceKind := gskModule;
+    RunMain('import { kept, missing } from "./edited-import.mjs"; kept.length;');
+    Fails('missing', 'run ' + UnicodeString(IntToStr(I)) + ' with a missing import');
+  end;
   Engine.MaxMemory := 0;
 end;
 

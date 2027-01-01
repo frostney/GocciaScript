@@ -121,6 +121,12 @@ paths. Paths and relative definition addresses are resolved from the config or
 manifest that declares them, including declarations inherited through
 `extends`.
 
+An empty array for `modules` or `module` clears what the configs it extends
+define with that same key: their manifests are neither read nor judged against
+the script's capabilities. `"modules": {}` clears nothing. The root config's
+modules stay beside those of a per-file config, whose empty array clears only
+the configs it extends itself.
+
 Configuration precedence is CLI, then per-file config, then root config.
 Within one level, a later definition may replace an earlier definition until
 the module is first loaded.

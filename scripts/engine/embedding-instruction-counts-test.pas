@@ -219,6 +219,71 @@ begin
     Repeated('1', 2000) + '.' + Repeated('1', 2000) + 'e' + Repeated('0', 96), 1);
 end;
 
+{ what `[...a]` is charged beyond a spread of an array of no elements, after ASetup, which makes a }
+function SpreadCount(const ASetup: UnicodeString; ALength: Integer): Int64;
+var Empty, Full: TGocciaRunResult;
+begin
+  Empty := MeasureEntry(ASetup + ' const none = []; [...none].length;', 0, True);
+  Full := MeasureEntry(ASetup + ' const none = []; [...a].length;', 0, True);
+  Check(Empty.Ok and Full.Ok, 'a measured spread failed: ' + Empty.ErrorMessage + Full.ErrorMessage);
+  Check(Full.ResultText = IntToStr(ALength), 'a spread made ' + Full.ResultText + ' values, not ' + IntToStr(ALength) +
+    ': ' + ASetup);
+  Result := Full.InstructionCount - Empty.InstructionCount;
+end;
+
+procedure CheckSpreadUnits(const AName, ASetup: UnicodeString; ALength: Integer; AExpected: Int64);
+var Got: Int64;
+begin
+  Got := SpreadCount(ASetup, ALength);
+  Check(Got = AExpected, 'a spread of ' + AName + ' is charged ' + IntToStr(Got) + ' units, not ' + IntToStr(AExpected));
+end;
+
+{ a spread of an array charges one unit for each value and each hole it reads, whatever pieces it copies (1,024 values),
+  and none for a value that a getter at a hole took away before it was read }
+procedure CheckSpreadCharges;
+const
+  { index 0 of the array a is a hole, and the getter that reads it sets a's length }
+  GETTER = 'Object.defineProperty(Array.prototype, 0, { configurable: true, get() { a.length = %d; return 1; } });';
+  { the same at a hole among values, where the first read changes the length and the later ones find it changed }
+  INNER = 'Object.defineProperty(Array.prototype, %d, { configurable: true, get() { a.length = %d; return 1; } });';
+var OneRead: Int64;
+
+  function Sets(ALength: Integer): UnicodeString;
+  begin
+    Result := UnicodeString(Format(GETTER, [ALength]));
+  end;
+
+  function SetsAt(AIndex, ALength: Integer): UnicodeString;
+  begin
+    Result := UnicodeString(Format(INNER, [AIndex, ALength]));
+  end;
+
+begin
+  CheckSpreadUnits('4 values', 'const a = [1, 2, 3, 4];', 4, 4);
+  CheckSpreadUnits('1,023 values', 'const a = new Array(1023).fill(1);', 1023, 1023);
+  CheckSpreadUnits('1,024 values', 'const a = new Array(1024).fill(1);', 1024, 1024);
+  CheckSpreadUnits('1,025 values', 'const a = new Array(1025).fill(1);', 1025, 1025);
+  CheckSpreadUnits('5,000 values', 'const a = new Array(5000).fill(1);', 5000, 5000);
+  CheckSpreadUnits('5,000 holes', 'const a = new Array(5000);', 5000, 5000);
+  CheckSpreadUnits('several holes', 'const a = [, 1, , , 2, 3, ,];', 7, 7);
+  CheckSpreadUnits('several holes among 3,000 values',
+    'const a = new Array(3000).fill(1); delete a[0]; delete a[1023]; delete a[1024]; delete a[1500]; delete a[2999];',
+    3000, 3000);
+
+  { one hole read through the getter, which leaves the length as it was }
+  OneRead := SpreadCount('const a = new Array(1); ' + Sets(1), 1);
+  Check(OneRead > 1, 'the getter was not charged');
+  CheckSpreadUnits('1,024 holes, of which the first read leaves one', 'const a = new Array(1024); ' + Sets(1), 1, OneRead);
+  CheckSpreadUnits('5,000 holes, of which the first read leaves one', 'const a = new Array(5000); ' + Sets(1), 1, OneRead);
+  CheckSpreadUnits('5,000 holes, of which the first read leaves 40', 'const a = new Array(5000); ' + Sets(40), 40,
+    OneRead + 39);
+  CheckSpreadUnits('a hole whose read makes 1,500 of them', 'const a = new Array(1); ' + Sets(1500), 1500, OneRead + 1499);
+  CheckSpreadUnits('2,000 values with a hole at 1,200 whose read ends the array there',
+    'const a = new Array(2000).fill(1); delete a[1200]; ' + SetsAt(1200, 1201), 1201, OneRead + 1200);
+  CheckSpreadUnits('3 values with a hole at 1 whose read makes 2,000 of them',
+    'const a = [1, , 1]; ' + SetsAt(1, 2000), 2000, OneRead + 1999);
+end;
+
 var
   Unmeasured, Uncapped, Capped, Refused: TGocciaRunResult;
 begin
@@ -242,5 +307,6 @@ begin
   CheckSuiteLimitScope;
   CheckBenchmarkProfiling;
   CheckJsonParseCharges;
+  CheckSpreadCharges;
   WriteLn('Embedding instruction counts: passed');
 end.

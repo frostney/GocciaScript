@@ -74,8 +74,8 @@ scope.onmessage = async (event) => {
     const { icuDataUrl } = message;
     const body = await runWasmRequest(module, message.request, {
       icuData: icuDataUrl ? icuDataOption(icuDataUrl, loadIcuData) : undefined,
-      onHostWait: (waiting) =>
-        scope.postMessage({ type: "waiting", id, waiting }),
+      onHostWait: (waiting, url) =>
+        scope.postMessage({ type: "waiting", id, waiting, url }),
       onStart: () => scope.postMessage({ type: "started", id }),
       // Passed on as written, so the page keeps what a run printed even when
       // it has to end the run by terminating this worker.

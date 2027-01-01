@@ -64,7 +64,8 @@ as zero while retaining counts, locations and all JSON keys. It works with
 no weight. Use normal profiling to measure time. External inputs and granted
 host services must also be held constant for repeatable results. Runner's
 flag does not change BenchmarkRunner's existing once-per-benchmark capture
-behavior described below.
+behavior described below. Add `--deterministic=<seed>` to profile a run with
+[another seed](host-environment.md#seeds).
 
 ```bash
 ./build/GocciaRunner scripts/ --profile-deterministic --profile-output=counts.json

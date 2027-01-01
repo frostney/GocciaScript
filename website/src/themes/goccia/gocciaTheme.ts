@@ -78,6 +78,8 @@ const codePanel = {
   color: "var(--ink)",
   backgroundColor: "var(--paper-2)",
   borderColor: "var(--rule-soft)",
+  // Behind the code in a sentence.
+  "--color-background-muted": "var(--paper-3)",
 };
 
 /** `=>` and `==` as they are typed. */

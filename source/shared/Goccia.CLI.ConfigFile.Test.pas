@@ -47,6 +47,7 @@ type
     procedure TestRemovedKeyRaises;
     procedure TestCommandLineOnlyKeyRaises;
     procedure TestFlagValueMustBeBoolean;
+    procedure TestSeedFlagTakesBooleanOrSeed;
     procedure TestRequiresTrustKeySkipped;
     procedure TestValidateConfigEntries;
     procedure TestInvalidOptionValueNamesConfig;
@@ -105,6 +106,8 @@ type
     procedure TestResolveFlagOptionUsesConfigName;
     procedure TestResolveFlagOptionMixedAliasExtendsPrecedence;
     procedure TestResolveFlagOptionDefaultsFalse;
+    procedure TestResolveSeedFlagOption;
+    procedure TestResolveConfigPath;
   protected
     procedure BeforeAll; override;
     procedure AfterAll; override;
@@ -135,6 +138,7 @@ begin
   Test('A command-line-only key raises a usage error',
     TestCommandLineOnlyKeyRaises);
   Test('A flag value must be exactly true or false', TestFlagValueMustBeBoolean);
+  Test('A seed flag takes true, false or a seed', TestSeedFlagTakesBooleanOrSeed);
   Test('RequiresTrust keys are not applied', TestRequiresTrustKeySkipped);
   Test('ValidateConfigEntries checks without applying',
     TestValidateConfigEntries);
@@ -202,6 +206,9 @@ begin
   Test('ResolveFlagOption preserves extends precedence across aliases',
     TestResolveFlagOptionMixedAliasExtendsPrecedence);
   Test('ResolveFlagOption defaults to False when nothing is set', TestResolveFlagOptionDefaultsFalse);
+  Test('ResolveSeedFlagOption takes the seed from what turned the flag on', TestResolveSeedFlagOption);
+  Test('ResolveConfigPath joins only a relative value to the config''s directory',
+    TestResolveConfigPath);
 end;
 
 procedure TConfigFileTests.BeforeAll;
@@ -1438,6 +1445,10 @@ begin
   WriteTextFile(Path, '{"max-memory": {"a": 1}, "timeout": {}}');
   Expect<string>(EntryText(ParseConfigFile(Path))).ToBe('max-memory={};' +
     'max-memory.a=1;timeout={}');
+  { an empty key is a nested key, not the object's own }
+  WriteTextFile(Path, '{"modules": {"": [], "a": 1}, "after": 1}');
+  Expect<string>(EntryText(ParseConfigFile(Path))).ToBe('modules={};' +
+    'modules.=;modules.a=1;after=1');
 end;
 
 procedure TConfigFileTests.TestJSONUnrepresentableValuesMarked;
@@ -1666,6 +1677,100 @@ begin
   end;
 end;
 
+procedure TConfigFileTests.TestSeedFlagTakesBooleanOrSeed;
+const
+  NOT_A_SEED = 'TParseError: /project/goccia.json: "deterministic" must be ' +
+    'true, false or a seed, got ';
+  INVALID_SEED = 'TParseError: Invalid value for "deterministic" in ' +
+    '/project/goccia.json: ';
+var
+  Flag: TGocciaSeedFlagOption;
+  Options: TOptionArray;
+  ValidateOnly: Boolean;
+
+  function ErrorFor(const AValue: string; const AKind: TConfigValueKind;
+    const AInArray: Boolean = False): string;
+  begin
+    Result := ConfigErrorMessage(SingleEntry('deterministic', AValue, AKind,
+      AInArray), Options, ValidateOnly);
+  end;
+
+begin
+  Flag := TGocciaSeedFlagOption.Create('deterministic', 'Seeded');
+  try
+    Flag.Maximum := 99;
+    SetLength(Options, 1);
+    Options[0] := Flag;
+    for ValidateOnly := False to True do
+    begin
+      Expect<string>(ErrorFor('42', cvkString)).ToBe(NOT_A_SEED + '"42"');
+      Expect<string>(ErrorFor('true', cvkString)).ToBe(NOT_A_SEED + '"true"');
+      Expect<string>(ErrorFor('', cvkUnsupported)).ToBe(NOT_A_SEED + 'null');
+      Expect<string>(ErrorFor('', cvkObject)).ToBe(NOT_A_SEED + 'an object');
+      Expect<string>(ErrorFor('42', cvkNumber, True)).ToBe(NOT_A_SEED +
+        'an array');
+      Expect<string>(ErrorFor('-1', cvkNumber)).ToBe(INVALID_SEED +
+        '-1 (use a non-negative whole number)');
+      Expect<string>(ErrorFor('1.5', cvkNumber)).ToBe(INVALID_SEED +
+        '1.5 (use a non-negative whole number)');
+      Expect<string>(ErrorFor('100', cvkNumber)).ToBe(INVALID_SEED +
+        '100 (value is too large)');
+      Expect<string>(ErrorFor('false', cvkBoolean)).ToBe('');
+      Expect<Boolean>(Flag.Present).ToBe(False);
+    end;
+    Expect<string>(ErrorFor('true', cvkBoolean)).ToBe('');
+    Expect<string>(ErrorFor('99', cvkNumber)).ToBe('');
+    Expect<Boolean>(Flag.Present).ToBe(False);
+    ApplyConfigEntries(SingleEntry('deterministic', '42', cvkNumber),
+      Options);
+    Expect<Boolean>(Flag.Present).ToBe(True);
+    Expect<Int64>(Flag.Value).ToBe(42);
+  finally
+    Flag.Free;
+  end;
+end;
+
+procedure TConfigFileTests.TestResolveSeedFlagOption;
+var
+  Flag: TGocciaSeedFlagOption;
+  Options: TOptionArray;
+  Seed: Int64;
+
+  procedure ExpectResolved(const AFileConfig: TConfigEntryArray;
+    const AOn: Boolean; const ASeed: Int64);
+  begin
+    Expect<Boolean>(ResolveSeedFlagOption(Flag, AFileConfig, Seed)).ToBe(AOn);
+    Expect<Int64>(Seed).ToBe(ASeed);
+  end;
+
+begin
+  Flag := TGocciaSeedFlagOption.Create('deterministic', 'Seeded');
+  try
+    SetLength(Options, 1);
+    Options[0] := Flag;
+    ExpectResolved(nil, False, 0);
+    ExpectResolved(SingleEntry('deterministic', 'true', cvkBoolean), True, 0);
+    ExpectResolved(SingleEntry('deterministic', '7', cvkNumber), True, 7);
+    { the root config's seed, and a file's own config over it }
+    ApplyConfigEntries(SingleEntry('deterministic', '42', cvkNumber),
+      Options);
+    ExpectResolved(nil, True, 42);
+    ExpectResolved(SingleEntry('deterministic', '7', cvkNumber), True, 7);
+    ExpectResolved(SingleEntry('deterministic', 'true', cvkBoolean), True, 0);
+    ExpectResolved(SingleEntry('deterministic', 'false', cvkBoolean), False,
+      0);
+    { the command line's flag without a seed is seed 0, whatever a config
+      says }
+    Flag.ApplyExplicit('', False);
+    Flag.MarkFromCommandLine;
+    ExpectResolved(SingleEntry('deterministic', '7', cvkNumber), True, 0);
+    Flag.ApplyExplicit('9', True);
+    ExpectResolved(SingleEntry('deterministic', 'false', cvkBoolean), True, 9);
+  finally
+    Flag.Free;
+  end;
+end;
+
 procedure TConfigFileTests.TestRequiresTrustKeySkipped;
 var
   Flag: TFlagOption;
@@ -1829,6 +1934,36 @@ begin
   finally
     Flag.Free;
   end;
+end;
+
+procedure TConfigFileTests.TestResolveConfigPath;
+var
+  ConfigPath: string;
+begin
+  ConfigPath := ExpandHostFileName('/configs/goccia.json');
+  Expect<string>(ResolveConfigPath('a/m.json', ConfigPath)).ToBe(
+    ExpandHostFileName('/configs/a/m.json'));
+  Expect<string>(ResolveConfigPath('../m.json', ConfigPath)).ToBe(
+    ExpandHostFileName('/m.json'));
+  Expect<string>(ResolveConfigPath('/other/m.json', ConfigPath)).ToBe(
+    ExpandHostFileName('/other/m.json'));
+  {$IFDEF MSWINDOWS}
+  Expect<string>(ResolveConfigPath('\other\m.json', ConfigPath)).ToBe(
+    ExpandHostFileName('\other\m.json'));
+  Expect<string>(ResolveConfigPath('D:\other\m.json', ConfigPath)).ToBe(
+    'D:\other\m.json');
+  { Against the working directory of the drive, not the config's directory. }
+  Expect<string>(ResolveConfigPath('C:m.json', ConfigPath)).ToBe(
+    ExpandHostFileName('C:m.json'));
+  {$ENDIF}
+  { No home directory: `~` is an ordinary name. }
+  Expect<string>(ResolveConfigPath('~/m.json', ConfigPath)).ToBe(
+    ExpandHostFileName('/configs/~/m.json'));
+  {$IFDEF UNIX}
+  { A colon is an ordinary character of a name here. }
+  Expect<string>(ResolveConfigPath('m:map.json', ConfigPath)).ToBe(
+    '/configs/m:map.json');
+  {$ENDIF}
 end;
 
 begin

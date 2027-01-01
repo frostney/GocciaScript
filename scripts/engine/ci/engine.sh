@@ -14,6 +14,11 @@ step "A script that prints ok and then fails or crashes fails its test" <<'STEP'
 bash scripts/engine/ci/prints-ok-test.sh
 STEP
 
+# CI does not run the whole GC stress pass; whoever runs it reads its exit status. The test needs no build
+step "The GC stress script fails when it finds something or leaves a part out" <<'STEP'
+python3 scripts/engine/gcstress-test.py
+STEP
+
 # Before any build, since a build brings them up to date itself
 step "Check the C interface's files" <<'STEP'
 ./scripts/library/generate-interface.pas --check
@@ -27,6 +32,12 @@ step "Build the shared library and use it from C" <<'STEP'
 lwpt build --mode release goccia
 scripts/library/library-test.sh build/engine/goccia
 scripts/library/package-test.sh x86_64-linux
+STEP
+
+# with the package that the step above unpacked
+step "Use the shared library from Rust, Nim and C#" <<'STEP'
+scripts/library/install-nim.sh build/nim
+PATH=$PWD/build/nim/bin:$PATH scripts/library/languages-test.sh build/library/package-test/libgoccia-test-linux-x64
 STEP
 
 step "What a program that uses the shared library is told of an engine fault" <<'STEP'
@@ -248,31 +259,47 @@ STEP
 # deopt), an exit of an embedded call makes no removed object over the call's operands (#3863), a property read
 # reuses only a value of the kind the code after it expects, and a number reused or forwarded where that code
 # checks an object is in the register it checks, and is checked where that code reads a number of another kind
-# (#3864, #3866, #3867); each script warms its code up, then gives it the values that fail those checks (or fills
-# the nursery), at the default threshold and with every function compiled at once, and with the JIT off for the
-# results the script expects.
+# (#3864, #3866, #3867), and a legacy caller or arguments read sees the frames of inlined functions and their
+# parameters, an object that would not have been allocated included (#4075); each script warms its code up, then
+# gives it the values that fail those checks (or fills the nursery), at the default threshold and with every
+# function compiled at once, and with the JIT off for the results the script expects.
 step "Optimized code's speculations and folds hold for the values that defeat them" <<'STEP'
 for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold opt-exit-baseline-ics opt-pow-embed \
-  opt-region-loop-nest opt-embed-virtual opt-get-reuse-kind opt-number-receiver opt-forwarded-kind; do
+  opt-region-loop-nest opt-embed-virtual opt-get-reuse-kind opt-number-receiver opt-forwarded-kind \
+  legacy-reflection-optimized; do
   for mode in GOCCIA_JIT=0 GOCCIA_JIT_HOT= GOCCIA_JIT_HOT=1; do
     scripts/engine/ci/prints-ok.sh env "$mode" build/engine/goccia scripts/engine/regress/$f.js
   done
+done
+# four functions of the last script keep a parameter's object allocated: a region that is not made would test the baseline
+scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env GOCCIA_OPTLOG=1 \
+  build/engine/goccia scripts/engine/regress/legacy-reflection-optimized.js
+for f in loop7 loop8 loop9 own; do
+  grep "^virt $f .*:param" "$RUNNER_TEMP/optlog.txt"
+  grep -q "^opt $f .* ok TRUE" "$RUNNER_TEMP/optlog.txt"
 done
 STEP
 
 # Optimized code keeps a loop's locals in registers, and gives the frame the value each has where it leaves: at a
 # throw, for a handler, and at an exit, for the code that runs on. Handlers read older values (#3737), an exit wrote
 # back a register that a call had overwritten (#3853), and one at an inlined call left out a local that only a branch
-# the region had folded away reads (#3859). Each of a script's functions must get a region, or it would test the
-# baseline JIT: the number is how many do, inlined callees that get one of their own included.
+# the region had folded away reads (#3859). An object the region had not allocated was missing after the exit of a truth
+# test (#4068). Each of a script's functions must get a region, or it would test the baseline JIT: the number is how many
+# do, inlined callees that get one of their own included.
 step "A throw or an exit from optimized code leaves every local the value it has then" <<'STEP'
-for script in opt-inner-handler-locals:17 opt-exit-locals:12; do
+for script in opt-inner-handler-locals:17 opt-branch-exit-object:6 opt-exit-locals:12; do
   for mode in GOCCIA_JIT=0 GOCCIA_JIT=1 GOCCIA_JIT_HOT=1; do
     scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env "$mode" GOCCIA_OPTLOG=1 \
       build/engine/goccia "scripts/engine/regress/${script%:*}.js"
     n=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
     echo "$n functions optimized"
     test "$mode" = GOCCIA_JIT=0 || test "$n" -eq "${script#*:}"
+    # (it tests an exit with an object that is not allocated only while each of its functions has one)
+    if test "$mode" != GOCCIA_JIT=0 && test "${script%:*}" = opt-branch-exit-object; then
+      n=$(awk '/^virt .* virtual [1-9]/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
+      echo "$n functions with an object that is not allocated"
+      test "$n" -eq "${script#*:}"
+    fi
   done
 done
 # (opt-exit-locals' last log) an exit that wrote back more than is read kept this function's object from being removed
@@ -285,12 +312,11 @@ STEP
 # time when the tier takes every register as read there. Each of the script's four functions must get a region and keep
 # it.
 step "A hole in an array pattern leaves the loop around it to the optimizing tier" <<'STEP'
-out=$(GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-pattern-hole-loop.js 2> "$RUNNER_TEMP/optlog.txt") || true
-printf '%s\n' "$out"
+scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env GOCCIA_OPTLOG=1 \
+  build/engine/goccia scripts/engine/regress/opt-pattern-hole-loop.js
 functions=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
 regions=$(grep -c '^opt .* ok TRUE' "$RUNNER_TEMP/optlog.txt") || true
 printf '%s functions optimized, %s regions\n' "$functions" "$regions"
-test "$(printf '%s\n' "$out" | tail -1)" = ok
 test "$functions" -eq 4
 test "$regions" -le 8
 STEP
@@ -371,6 +397,17 @@ scripts/engine/unit-fpc.sh engine \
   -obuild/jit-thread-test scripts/engine/jit-thread-test.pas
 timeout 120 build/jit-thread-test
 GOCCIA_JIT_HOT=1 timeout 120 build/jit-thread-test
+STEP
+
+# A process makes its first ShadowRealm once, so that part runs in a process of its own each time: without the fix
+# about one run in four gave a wrong answer (#4001).
+step "A compiled call runs once, near the end of the native stack and while another thread makes its first ShadowRealm" <<'STEP'
+export GOCCIA_JIT=1
+scripts/engine/unit-fpc.sh engine \
+  -obuild/jit-shifted-call-test scripts/engine/jit-shifted-call-test.pas
+timeout 120 build/jit-shifted-call-test floor
+GOCCIA_JIT_HOT=1 timeout 120 build/jit-shifted-call-test floor
+for _ in $(seq 40); do timeout 60 build/jit-shifted-call-test realm > /dev/null; done
 STEP
 
 # the same program with heaptrc linked in (-gh). Its report must say 0 unfreed blocks: what the JIT allocates
@@ -487,7 +524,7 @@ scripts/engine/unit-fpc.sh engine \
 timeout 20 build/closure-capture-test
 STEP
 
-step "A host's list of rejected promises skips what is no rejected promise" <<'STEP'
+step "A host's list of rejected promises skips the handled and the canceled" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/unhandled-rejection-list-test scripts/engine/unhandled-rejection-list-test.pas
 timeout 20 build/unhandled-rejection-list-test
@@ -521,6 +558,12 @@ step "A deterministic engine's default locale is en-US, and every other engine's
 scripts/engine/unit-fpc.sh engine \
   -obuild/default-locale-test scripts/engine/default-locale-test.pas
 LC_ALL=de_DE.UTF-8 timeout 60 build/default-locale-test de-DE
+STEP
+
+step "A program that ends while its test262 agents run ends with its own output and exit status" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/agents-at-exit-test scripts/engine/agents-at-exit-test.pas
+timeout 120 build/agents-at-exit-test
 STEP
 
 step "The engine's own clock is what a mocked one is laid over, and a mock ends with its engine" <<'STEP'
@@ -632,6 +675,27 @@ step "A run that creeps up to its memory limit keeps the young values it stores"
 scripts/engine/unit-fpc.sh engine \
   -obuild/charge-cut-nursery-test scripts/engine/charge-cut-nursery-test.pas
 timeout 120 build/charge-cut-nursery-test
+STEP
+
+step "A collection that the system refuses memory leaves every value as it was, in the script and in the host" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/collection-no-memory-test scripts/engine/collection-no-memory-test.pas
+export GOCCIA_NURSERY_KB=64 GOCCIA_GC_VERIFY=1
+# a case each, side by side
+seq 0 9 | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
+# what the JIT keeps outside the heap
+timeout 120 build/collection-no-memory-test 6
+STEP
+
+step "The collection before the memory limit counts what the nursery's cells take in old space" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/promoted-cells-limit-test scripts/engine/promoted-cells-limit-test.pas
+timeout 120 build/promoted-cells-limit-test
+STEP
+
+step "A chain of values holds what a plain list of the same operations holds, while the heap collects" <<'STEP'
+scripts/engine/unit-fpc.sh engine -obuild/value-chain-test scripts/engine/value-chain-test.pas
+timeout 120 build/value-chain-test
 STEP
 
 step "An embedder keeps compiled modules and a hit runs as a compile from source does" <<'STEP'
@@ -779,6 +843,12 @@ scripts/engine/unit-fpc.sh engine \
   -obuild/late-modules-test scripts/engine/late-modules-test.pas
 timeout 60 build/late-modules-test
 GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/late-modules-test
+STEP
+
+step "A list of thousands of waiting imports is gone through once (#3757)" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/waiting-imports-test scripts/engine/waiting-imports-test.pas
+timeout 120 build/waiting-imports-test
 STEP
 
 # the second run checks the heap at every collection of a small nursery

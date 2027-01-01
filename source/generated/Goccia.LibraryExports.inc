@@ -32,14 +32,15 @@ procedure DoConfigSetConsole(const AConfig: TGocciaLibraryConfig; const AEnabled
 procedure DoConfigSetMemoryFiles(const AConfig: TGocciaLibraryConfig; const AMaxBytes: Int64;
   const AMaxEntries: Int32); forward;
 procedure DoConfigSetDeterministic(const AConfig: TGocciaLibraryConfig; const AEnabled: Boolean); forward;
+procedure DoConfigSetDeterministicSeed(const AConfig: TGocciaLibraryConfig; const ASeed: Int64); forward;
 procedure DoEngineNew(const AConfig: TGocciaLibraryConfig; out AEngine: TGocciaLibraryEngine); forward;
 procedure DoEngineFree(const AEngine: TGocciaEngineObject); forward;
 procedure DoUsesJit(const AEngine: TGocciaEngineObject; out AResult: Boolean); forward;
 function GocciaShutdown: TGocciaLibraryStatus; cdecl; forward;
 procedure DoRun(const AEngine: TGocciaEngineObject; const AName: UnicodeString; const ASource: UnicodeString;
-  const AKind: TGocciaLibrarySource; out AResult: TGocciaLibraryValue); forward;
+  const AKind: TGocciaLibrarySource; const AResultWanted: Boolean; out AResult: TGocciaLibraryValue); forward;
 procedure DoRunBytecode(const AEngine: TGocciaEngineObject; const AName: UnicodeString;
-  const ABytecode: TBytes; out AResult: TGocciaLibraryValue); forward;
+  const ABytecode: TBytes; const AResultWanted: Boolean; out AResult: TGocciaLibraryValue); forward;
 procedure DoPendingState(const AEngine: TGocciaEngineObject; out AState: TGocciaLibraryPending;
   out ADueMs: Int64); forward;
 procedure DoRunPending(const AEngine: TGocciaEngineObject; const ATimeoutMs: Int64); forward;
@@ -128,7 +129,7 @@ procedure DoDefineGlobal(const AEngine: TGocciaEngineObject; const AName: Unicod
   const AValue: TGocciaLibraryValue); forward;
 procedure DoCall(const AEngine: TGocciaEngineObject; const AFunction: TGocciaLibraryValue;
   const ASelf: TGocciaLibraryValue; const AArguments: array of TGocciaLibraryValue;
-  out AResult: TGocciaLibraryValue); forward;
+  const AResultWanted: Boolean; out AResult: TGocciaLibraryValue); forward;
 procedure DoConstruct(const AEngine: TGocciaEngineObject; const AConstructor: TGocciaLibraryValue;
   const AArguments: array of TGocciaLibraryValue; out AResult: TGocciaLibraryValue); forward;
 procedure DoNewFunction(const AEngine: TGocciaEngineObject; const AName: UnicodeString; const ALength: Int32;
@@ -138,6 +139,7 @@ procedure DoThrow(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibra
 procedure DoThrowError(const AEngine: TGocciaEngineObject; const AName: UnicodeString;
   const AMessage: UnicodeString); forward;
 procedure DoFail(const AMessage: UnicodeString); forward;
+procedure DoChargeHostMemory(const AEngine: TGocciaEngineObject; const ABytes: Int64); forward;
 procedure DoAttach(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue;
   const ATag: Pointer; const APointer: Pointer; const ACleanUp: TGocciaLibraryCleanUp); forward;
 procedure DoAttached(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue;
@@ -323,6 +325,19 @@ begin
   Result := Guarded(Run, AError);
 end;
 
+function GocciaConfigSetDeterministicSeed(AConfig: TGocciaLibraryConfig; ASeed: Int64;
+  AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
+
+  procedure Run;
+  begin
+    NeedPointer(AConfig, 'config');
+    DoConfigSetDeterministicSeed(AConfig, ASeed);
+  end;
+
+begin
+  Result := Guarded(Run, AError);
+end;
+
 function GocciaEngineNew(AConfig: TGocciaLibraryConfig; AEngine: PGocciaLibraryEngine;
   AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
 
@@ -394,7 +409,7 @@ function GocciaRun(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANameLength:
     Stop := Engine.Stop;
     try
       DoRun(Engine, TakeText(AName, ANameLength, 'name'), TakeText(ASource, ASourceLength, 'source'),
-        TakeNumber(AKind, 0, 2, 'kind'), GivenResult);
+        TakeNumber(AKind, 0, 2, 'kind'), AResult <> nil, GivenResult);
       GiveWanted(AResult, GivenResult);
     finally
       EndStoppable(Engine, Stop);
@@ -423,7 +438,7 @@ function GocciaRunBytecode(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANam
     Stop := Engine.Stop;
     try
       DoRunBytecode(Engine, TakeText(AName, ANameLength, 'name'),
-        TakeBytes(ABytecode, ABytecodeLength, 'bytecode'), GivenResult);
+        TakeBytes(ABytecode, ABytecodeLength, 'bytecode'), AResult <> nil, GivenResult);
       GiveWanted(AResult, GivenResult);
     finally
       EndStoppable(Engine, Stop);
@@ -1007,7 +1022,6 @@ function GocciaToText(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue
   begin
     Engine := EngineOf(AEngine);
     NeedPointer(AText, 'text');
-    NeedPointer(ATextLength, 'text_length');
     DoToText(Engine, AValue, GivenText);
     GiveText(AText, ATextLength, GivenText);
   end;
@@ -1077,7 +1091,6 @@ function GocciaToBigintText(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibrar
   begin
     Engine := EngineOf(AEngine);
     NeedPointer(ADigits, 'digits');
-    NeedPointer(ADigitsLength, 'digits_length');
     DoToBigintText(Engine, AValue, GivenDigits);
     GiveText(ADigits, ADigitsLength, GivenDigits);
   end;
@@ -1125,7 +1138,6 @@ function GocciaToJson(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue
   begin
     Engine := EngineOf(AEngine);
     NeedPointer(AJson, 'json');
-    NeedPointer(AJsonLength, 'json_length');
     DoToJson(Engine, AValue, GivenJson);
     GiveTextOrNull(AJson, AJsonLength, GivenJson);
   end;
@@ -1435,7 +1447,8 @@ function GocciaCall(AEngine: TGocciaLibraryEngine; AFunction: TGocciaLibraryValu
     Stop := Engine.Stop;
     try
       DoCall(Engine, AFunction, ASelf,
-        Slice(TakeValues(AArguments, AArgumentsCount, 'arguments')^, AArgumentsCount), GivenResult);
+        Slice(TakeValues(AArguments, AArgumentsCount, 'arguments')^, AArgumentsCount), AResult <> nil,
+        GivenResult);
       GiveWanted(AResult, GivenResult);
     finally
       EndStoppable(Engine, Stop);
@@ -1541,6 +1554,21 @@ function GocciaFail(AMessage: PAnsiChar; AMessageLength: PtrUInt;
   procedure Run;
   begin
     DoFail(TakeText(AMessage, AMessageLength, 'message'));
+  end;
+
+begin
+  Result := Guarded(Run, AError);
+end;
+
+function GocciaChargeHostMemory(AEngine: TGocciaLibraryEngine; ABytes: Int64;
+  AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
+
+  procedure Run;
+  var
+    Engine: TGocciaEngineObject;
+  begin
+    Engine := EngineOf(AEngine);
+    DoChargeHostMemory(Engine, ABytes);
   end;
 
 begin
@@ -1902,6 +1930,7 @@ exports
   GocciaConfigSetConsole name '_goccia_config_set_console',
   GocciaConfigSetMemoryFiles name '_goccia_config_set_memory_files',
   GocciaConfigSetDeterministic name '_goccia_config_set_deterministic',
+  GocciaConfigSetDeterministicSeed name '_goccia_config_set_deterministic_seed',
   GocciaEngineNew name '_goccia_engine_new',
   GocciaEngineFree name '_goccia_engine_free',
   GocciaUsesJit name '_goccia_uses_jit',
@@ -1963,6 +1992,7 @@ exports
   GocciaThrow name '_goccia_throw',
   GocciaThrowError name '_goccia_throw_error',
   GocciaFail name '_goccia_fail',
+  GocciaChargeHostMemory name '_goccia_charge_host_memory',
   GocciaAttach name '_goccia_attach',
   GocciaAttached name '_goccia_attached',
   GocciaPromiseNew name '_goccia_promise_new',
@@ -2008,6 +2038,7 @@ exports
   GocciaConfigSetConsole name 'goccia_config_set_console',
   GocciaConfigSetMemoryFiles name 'goccia_config_set_memory_files',
   GocciaConfigSetDeterministic name 'goccia_config_set_deterministic',
+  GocciaConfigSetDeterministicSeed name 'goccia_config_set_deterministic_seed',
   GocciaEngineNew name 'goccia_engine_new',
   GocciaEngineFree name 'goccia_engine_free',
   GocciaUsesJit name 'goccia_uses_jit',
@@ -2069,6 +2100,7 @@ exports
   GocciaThrow name 'goccia_throw',
   GocciaThrowError name 'goccia_throw_error',
   GocciaFail name 'goccia_fail',
+  GocciaChargeHostMemory name 'goccia_charge_host_memory',
   GocciaAttach name 'goccia_attach',
   GocciaAttached name 'goccia_attached',
   GocciaPromiseNew name 'goccia_promise_new',
