@@ -222,7 +222,7 @@ A use that fails raises `EGocciaValueError`. Its `Status` says why:
 | `gvsUnset` | It was never given: `Default(TGocciaHandle)` |
 | `gvsRefused`, `gvsTooMany` | The engine cannot do it, or not now (the message says why), or has no room for another handle. A call may have run before that was found |
 
-`ErrorName`, `ErrorText`, `Stack`, `FileName`, `Line` and `Column` describe a thrown error. The other statuses name mistakes of the host's own. Every build checks for them, so a stale handle is an error with a name, and never reads another value.
+`ErrorName`, `ErrorText`, `Stack`, `FileName`, `Line` and `Column` describe a thrown error, and `ErrorFeature` is as in a [run's result](#error-handling). The other statuses name mistakes of the host's own. Every build checks for them, so a stale handle is an error with a name, and never reads another value.
 
 ### Handles on Other Threads
 
@@ -761,6 +761,7 @@ Engine.AuditSink := Log.Record_;
 | `ErrorFile`, `ErrorLine`, `ErrorColumn` | Where it was made: the first frame of its stack, or where the source was rejected (`ErrorLine` 0 when unknown); for a limit the host environment module spent, that module's file |
 | `ErrorStack` | The stack it was made with |
 | `ErrorSuggestion` | The parser's or the host's suggestion |
+| `ErrorFeature` | For a form that is off by default, the switch that turns it on, by its name in `goccia.json` (`compat-var`); empty for any other error ([Errors — Suggestions](errors.md#suggestions)) |
 | `ErrorResolvedPath` | For a static import that failed to load, the path its resolution tried, or the address for a relative import in a virtual module |
 
 ```pascal

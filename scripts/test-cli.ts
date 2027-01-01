@@ -1467,7 +1467,7 @@ console.log("--compat-non-strict-mode (Loader + Bundler + TestRunner + Bare)..."
     if (bundleNoFlag.exitCode === 0)
       throw new Error(`Bundler without --compat-non-strict-mode should fail unsupported with by default`);
     if (!bundleNoFlag.text().includes("SyntaxError") ||
-        !bundleNoFlag.text().includes("'with' statements require --compat-non-strict-mode"))
+        !bundleNoFlag.text().includes("'with' statements are not supported by default in GocciaScript"))
       throw new Error(`Bundler without --compat-non-strict-mode should report SyntaxError, got: ${bundleNoFlag.text()}`);
     if (existsSync(noFlagOut)) throw new Error("Bundler default failure should not write bytecode output");
 

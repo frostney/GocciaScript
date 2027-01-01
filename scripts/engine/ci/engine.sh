@@ -672,6 +672,16 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/charge-cut-nursery-test
 STEP
 
+step "A collection that the system refuses memory leaves every value as it was, in the script and in the host" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/collection-no-memory-test scripts/engine/collection-no-memory-test.pas
+export GOCCIA_NURSERY_KB=64 GOCCIA_GC_VERIFY=1
+# a case each, side by side
+seq 0 9 | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
+# what the JIT keeps outside the heap
+timeout 120 build/collection-no-memory-test 6
+STEP
+
 step "The collection before the memory limit counts what the nursery's cells take in old space" <<'STEP'
 scripts/engine/unit-fpc.sh runner \
   -obuild/promoted-cells-limit-test scripts/engine/promoted-cells-limit-test.pas

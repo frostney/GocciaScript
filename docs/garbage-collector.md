@@ -125,6 +125,13 @@ them, and the script's completion value where eval code or the host keeps it.
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.
 
+A collection that the system refuses memory still goes to its end, and what it cannot do it leaves for a later one. A
+live young cell without a page to move to stays in the nursery, whose next cells then go behind it, and the minor
+collection raises `EOutOfMemory` once the heap is whole again. A list without room to grow (the gray stack, the
+remembered set, the weak collections' keys) is replaced by a look at every cell. So a hook that runs in a collection
+must not raise `EOutOfMemory`, and one that keeps a list of young cells keeps it while `GCYoungKept` is set
+([ADR 0439](adr/0439-a-collection-that-the-system-refuses-memory-leaves-young-cells-where.md)).
+
 ### Write Barrier
 
 An old cell that points into the nursery must be in the remembered set, or a minor collection misses the pointer and
