@@ -241,8 +241,10 @@ uses
   Goccia.AST.BindingPatterns,
   Goccia.AST.Statements,
   Goccia.Coverage.Hints,
+  Goccia.EngineFault,
   Goccia.Error,
   Goccia.Error.Messages,
+  Goccia.Error.OffByDefault,
   Goccia.FileExtensions,
   Goccia.NativeLimits,
   Goccia.OrderedStringMap,
@@ -947,7 +949,8 @@ begin
     FreeAndNil(Result);
 end;
 
-class function TGocciaSourcePipeline.Parse(const ASource: TStringList;
+{ The readings of a source: its own, and those a detected goal needs. }
+function ParseReadings(const ASource: TStringList;
   const AFileName: string;
   const AOptions: TGocciaSourcePipelineOptions;
   const ADeclaredPrivateNames: TStrings): TGocciaSourcePipelineResult;
@@ -1022,6 +1025,163 @@ begin
       end;
       if not Assigned(Result) then
         raise;
+    end;
+  end;
+end;
+
+{ Whether a line break is what comes before the token at ALine and AColumn, or
+  before the one word in front of it on its line, as in `type A` for a token
+  A. A block comment that ends on the line and starts on an earlier one holds
+  the line break. }
+function FollowsLineBreak(const ASource: TStringList;
+  const ALine, AColumn: Integer): Boolean;
+var
+  Before: string;
+  At, CommentEnd: Integer;
+
+  procedure SkipWhitespaceAndComments;
+  begin
+    while At <= Length(Before) do
+      if IsECMAScriptWhitespaceCodePoint(Ord(Before[At])) then
+        Inc(At)
+      else if (Before[At] = '/') and (At < Length(Before)) and
+         (Before[At + 1] = '*') then
+      begin
+        CommentEnd := Pos('*/', Before, At + 2);
+        if CommentEnd = 0 then
+          Exit;
+        At := CommentEnd + 2;
+      end
+      else
+        Exit;
+  end;
+
+begin
+  if (ALine <= 1) or (ALine > ASource.Count) then
+    Exit(False);
+  Before := Copy(SourceLineText(ASource, ALine - 1), 1, AColumn - 1);
+  At := 1;
+  CommentEnd := Pos('*/', Before);
+  if (CommentEnd > 0) and (Pos('/*', Copy(Before, 1, CommentEnd)) = 0) then
+    At := CommentEnd + 2;
+  SkipWhitespaceAndComments;
+  while (At <= Length(Before)) and CharInSet(Before[At], ['a'..'z']) do
+    Inc(At);
+  SkipWhitespaceAndComments;
+  Result := At > Length(Before);
+end;
+
+{ A form that is off by default names its switch where the parser meets it. Two
+  switches change how other source is read instead, so that the error is about
+  what the parser found in place of what they allow: a `;` that a line break
+  stands for, and what only non-strict code may do. The source is then read
+  again with such a switch on, and the error names the switch when that helps
+  (ADR 0442). Only a source that is refused is read again. }
+procedure NameSwitchThatHelps(const AError: TGocciaSyntaxError;
+  const ASource: TStringList; const AFileName: string;
+  const AOptions: TGocciaSourcePipelineOptions;
+  const ADeclaredPrivateNames: TStrings);
+type
+  { How a reading ends: past the refused token, before it, or with the error it
+    had. Past it the source parses, or its first error is further on. An error
+    that a second switch settles counts too, wherever it is: a `with` is only
+    reported once the whole source is read. So does another error at the same
+    token once strict mode is off: `010` is refused at the token after it. A
+    reading that fails in another way, such as for want of memory, settles
+    nothing: the source keeps its error. }
+  TReadingEnd = (reParses, rePast, reBefore, reSame);
+const
+  EVERY_SWITCH_BUT_ANNEX_B = [cfASI..cfForIn];
+
+  function ReadWith(const ASwitches: TGocciaCompatibilityFlags): TReadingEnd;
+  var
+    Options: TGocciaSourcePipelineOptions;
+  begin
+    Options := AOptions;
+    Options.Compatibility := Options.Compatibility + ASwitches;
+    try
+      try
+        ParseReadings(ASource, AFileName, Options, ADeclaredPrivateNames).Free;
+      except
+        on E: TGocciaSyntaxError do
+        begin
+          { what comes after a `;` can need another switch in its turn }
+          if ASwitches = [cfASI] then
+            NameSwitchThatHelps(E, ASource, AFileName, Options,
+              ADeclaredPrivateNames);
+          raise;
+        end;
+      end;
+      Result := reParses;
+    except
+      on E: TGocciaSyntaxError do
+        if (E.Line = AError.Line) and (E.Column = AError.Column) then
+        begin
+          if (E.Message <> AError.Message) and
+             ((E.Feature <> '') or (cfNonStrictMode in ASwitches)) then
+            Result := rePast
+          else
+            Result := reSame;
+        end
+        else if (E.Feature <> '') or (E.Line > AError.Line) or
+           (E.Line = AError.Line) and (E.Column > AError.Column) then
+          Result := rePast
+        else
+          Result := reBefore;
+      on E: Exception do
+      begin
+        { a run that its limits stop has no error but theirs }
+        if IsEngineFault(E) or (E is ECompileStopped) then
+          raise;
+        Result := reSame;
+      end;
+    end;
+  end;
+
+begin
+  if (AError.Feature <> '') or not Assigned(ASource) then
+    Exit;
+  if not (cfASI in AOptions.Compatibility) and
+     FollowsLineBreak(ASource, AError.Line, AError.Column) and
+     (ReadWith([cfASI]) in [reParses, rePast]) then
+  begin
+    if Pos('";"', AError.Message) = 0 then
+      AError.Message := 'Expected ";" before this line';
+    AError.Message := AError.Message +
+      OFF_BY_DEFAULT[obdAutomaticSemicolon].Message;
+    AError.Suggestion := OffByDefaultSuggestion(obdAutomaticSemicolon);
+    AError.Feature := OFF_BY_DEFAULT[obdAutomaticSemicolon].Switch;
+    Exit;
+  end;
+  { With every switch on the whole source has to parse: only then is it known to
+    be a script, since one `import` or `export` further on makes it strict. }
+  if not (cfNonStrictMode in AOptions.Compatibility) and
+     (AOptions.SourceType <> stModule) and
+     (ReadWith(EVERY_SWITCH_BUT_ANNEX_B) = reParses) and
+     (ReadWith([cfNonStrictMode]) <> reSame) then
+  begin
+    if AError.Suggestion <> '' then
+      AError.Suggestion := AError.Suggestion + '. ';
+    AError.Suggestion := AError.Suggestion +
+      OFF_BY_DEFAULT[obdNonStrictCode].Instead;
+    AError.Feature := OFF_BY_DEFAULT[obdNonStrictCode].Switch;
+  end;
+end;
+
+class function TGocciaSourcePipeline.Parse(const ASource: TStringList;
+  const AFileName: string;
+  const AOptions: TGocciaSourcePipelineOptions;
+  const ADeclaredPrivateNames: TStrings): TGocciaSourcePipelineResult;
+begin
+  try
+    Result := ParseReadings(ASource, AFileName, AOptions,
+      ADeclaredPrivateNames);
+  except
+    on E: TGocciaSyntaxError do
+    begin
+      NameSwitchThatHelps(E, ASource, AFileName, AOptions,
+        ADeclaredPrivateNames);
+      raise;
     end;
   end;
 end;

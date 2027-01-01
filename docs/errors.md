@@ -7,7 +7,7 @@
 - **Error types** -- `Error`, `TypeError`, `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`, `SuppressedError`, plus the uncatchable resource ceilings `TimeoutError` (`--timeout`), `InstructionLimitError` (`--max-instructions`) and `MemoryLimitError` (`--max-memory`)
 - **`--max-memory` refuses at the next safe point** -- a full collection that leaves more live than the limit makes the next back edge or call throw a **catchable** `RangeError`, so a script can drop what it holds and go on; eight refusals in a row that free nothing end the run with the **uncatchable** `MemoryLimitError`. An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's elements or a built string, is a `RangeError` at once and counts toward the eight, unless it alone is larger than the whole limit. So does text that is kept until the run ends: what a script prints in sandbox mode, with `--output=json` or `compact-json`, and a test file's snapshots. Text that is printed as it comes counts for nothing ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0202](adr/0202-the-memory-limit-counts-keys-and-shapes-and-refuses-sized-allocations-first.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md))
 - **Engine-integrity faults** -- Not an error type at all: an access violation, a failed internal assertion or another engine fault is never turned into a JavaScript error; it unwinds past every `catch` to the host, because a script cannot meaningfully continue on top of one, and the application stops with an `Engine fault:` diagnostic and exit code `70`. See [ADR 0109](adr/0109-engine-integrity-faults-are-uncatchable.md) and [ADR 0201](adr/0201-every-application-stops-on-an-engine-fault.md)
-- **Parser and early syntax errors** -- Displayed with source context, a caret at the error's position (a repeated name is reported where it repeats; a few errors report the start of the declaration they are in, such as a duplicate `export default`, which reports its `export` keyword), and optional suggestion text (e.g., "Use 'let' or 'const' instead")
+- **Parser and early syntax errors** -- Displayed with source context, a caret at the error's position (a repeated name is reported where it repeats; a few errors report the start of the declaration they are in, such as a duplicate `export default`, which reports its `export` keyword), and optional suggestion text (e.g., "Use 'let' or 'const', or enable --compat-var")
 - **Runtime errors** -- Carry `name`, `message`, `stack`, and optional `cause`; catchable with `try`/`catch`/`finally`. A promise left rejected with no handler is reported as an uncaught error and fails the run
 - **Sandbox filesystem errors** -- Use real `Error` objects with Node-shaped `code`, `errno`, `path`, `syscall`, and optional `dest` metadata
 - **Module loading errors** -- Script-visible failures name only the specifier as written; the expanded host path reaches hosts through the typed exception and human-readable CLI output, never through `error.message` (the JSON envelope's `error.fileName` remains a host-side path, as it is for every error type)
@@ -126,28 +126,38 @@ Up to 2 lines of context are shown before and after the error line.
 
 ### Suggestions
 
-Some parser errors include a suggestion line that recommends an alternative. GocciaScript keeps certain JavaScript forms off by default and uses suggestions to guide users toward the recommended alternatives:
+Some parser errors include a suggestion line that recommends an alternative. GocciaScript keeps certain JavaScript forms off by default. Their errors say "by default", and the suggestion names the recommended alternative and the flag that turns the form on:
 
 ```text
-SyntaxError: 'var' declarations are not supported in GocciaScript
-  Suggestion: Use 'let' or 'const' instead
+SyntaxError: 'var' declarations are not supported by default in GocciaScript
+  Suggestion: Use 'let' or 'const', or enable --compat-var
   --> script.js:1:1
    1 | var x = 42;
      | ^
 ```
 
-The `var` and `function` messages still say "not supported" and don't yet name
-the `--compat-var` / `--compat-function` flag that turns the form on
-([#1270](https://github.com/frostney/GocciaScript/issues/1270)).
+Each form's switch and its alternative are in [Language — Compatibility Flags](language.md#compatibility-flags). A source that needs several switches is refused for one at a time: `for (var i = 0; i < 3; i++)` for its `var` first.
 
-Other features that produce suggestions include:
+Two switches also change how other source is read. The parser then meets no form to name, and the error says what it found instead:
 
-- `var` declarations -- suggests `let` or `const`
-- `function` declarations and expressions -- suggests arrow functions
-- `==` / `!=` (loose equality) -- suggests `===` / `!==`
-- Traditional `for(init; test; update)` loops when `--compat-traditional-for-loop` is off -- suggests `for...of`, array methods, or the flag
-- `for...in` loops when `--compat-for-in-loop` is off -- suggests `Object.keys()` / `Object.entries()` with `for...of`, or the flag
-- `while` / `do...while` loops when `--compat-while-loops` is off -- suggests `for...of`, array methods, or the flag
+- **A missing `;`** names `--compat-asi` where the switch would put it in, which is only before a token on a later line. `const a = 1 2` has a missing `;` with or without the switch. The error is `Expected ";" after variable declaration (automatic semicolon insertion is off by default)`, or `Expected ";" before this line (…)` where the parser had not come to the end of the statement.
+- **What only strict code refuses** names `--compat-non-strict-mode` in a script, such as `010`, `delete x` or a second parameter of the same name: `Strict mode is on by default; --compat-non-strict-mode turns it off`. A module and a class are always strict, so there the error stays as it is. So does the error of a source with another mistake that no switch settles, and the error for `yield` or a `let` with an escape as a name, which the compiler finds after the source is read.
+
+GocciaScript finds both by reading a refused source again with the switch on. It names the switch when that reading gets past the error. The time this takes counts towards `--timeout`.
+
+`arguments` is not refused when the source is read, since the program or its host may define a global of that name. Reading it where nothing defines it is the `ReferenceError` of any such name. In a function that is not an arrow function, its suggestion is rest parameters or `--compat-arguments-object`.
+
+The [Annex B forms](language.md#annex-b-web-browser-legacy-features) name no flag: an HTML-like comment at the start of a line is `Expected expression`, and `escape` a name that is not defined.
+
+#### The switch for a program to read
+
+A tool that runs scripts can offer to turn the switch on without reading the message. An error that names a `--compat-*` flag in this way also carries the switch's name in `goccia.json`, such as `compat-var`:
+
+- `error.feature` in [`--output=json`](json-output.md#error), `null` for any other error;
+- `ErrorFeature` in the [result of a Pascal host's run](embedding.md#error-handling), empty for any other error;
+- `goccia_error_feature` in the [shared library](build-system.md#shared-library), whose `goccia_config_set_language` takes the name, empty for any other error.
+
+Script does not see it. An error has a name here only when turning that switch on gets the source past it: `with` in a module or in a class has none. Nor has a `SyntaxError` in source that `new Function` compiles, which shows no suggestion either.
 
 See [Language](language.md) for the recommended profile, compatibility paths,
 and their rationale.
@@ -352,7 +362,7 @@ reports the same `line` and `column`.
 
 `--output=json` and `--output=compact-json` do **not** carry it. The JSON
 envelope's `error` object is the documented set of `type`, `message`, `line`,
-`column`, and `fileName`, and its `message` is the same sanitized text script
+`column`, `fileName`, and `feature`, and its `message` is the same sanitized text script
 sees. Embedders that need the candidate path should catch `EModuleNotFound` or
 `TGocciaModuleResolutionError` directly rather than parse CLI JSON. The other
 two message shapes above carry no structured host counterpart at all — the
