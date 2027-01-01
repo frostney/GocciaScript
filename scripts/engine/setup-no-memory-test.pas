@@ -6,20 +6,23 @@ program SetupNoMemoryTest;
   refused run ends as out of memory, no catch or finally of the script runs, and the next run, in the same engine,
   finds the built-in as if nothing had happened. The last one checks what the built-in does, also across realms: a
   realm's built-ins know another realm's values, and take their prototypes from the other realm, by what every realm's
-  set-up makes in the same order, which a set-up that ran again must not disturb. The modules a run loads are checked in
-  the same way: a load that was refused memory runs again at the next import. An error keeps what a host reads of it
-  beside its message, whichever of the keys for that was refused. The host is told once of every rejection
-  that is its own, also when memory is refused while it is told (ADR 0444). CI runs it with GOCCIA_GC_VERIFY=1, where
-  a collection checks the heap, and without, where other allocations are refused. With the JIT on, a refused run may
-  also finish, with the value it has without a refusal: the JIT leaves a function that it has no memory for to the
-  interpreter. With GOCCIA_JIT=0 none may, so CI runs both.
+  set-up makes in the same order, which a set-up that ran again must not disturb. Of a case's many allocations some are
+  left out, but each of the last ones is refused too, in an engine of its own: there the run puts back what it began
+  with. Every new engine gets a new thread. The modules a run loads are checked in the same way: a load that was refused
+  memory runs again at the next import. An error keeps what a host reads of it beside its message, whichever of the keys
+  for that was refused. The host is told once of every rejection that is its own, also when memory is refused while it
+  is told (ADR 0444). CI runs it with GOCCIA_GC_VERIFY=1, where a collection checks the heap, and without, where other
+  allocations are refused. With the JIT on, a refused run may also finish, with the value it has without a refusal: the
+  JIT leaves a function that it has no memory for to the interpreter. With GOCCIA_JIT=0 none may, so CI runs both.
   An argument names the one case to run. Prints "set-up without memory: ok". }
 
 {$mode delphiunicode}{$H+}
+{$modeswitch nestedprocvars}
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes,
+  Math,
   SysUtils,
 
   Goccia.Capabilities,
@@ -127,9 +130,11 @@ const
   { what CI's directory for GOCCIA_TZDIR has under Europe/Berlin: the file of Asia/Tokyo }
   EXPECTED_ZONE = '+09:00';
 
-  { which allocations are refused in turn: each of the first ones, then ever fewer, so that a case with many ends }
+  { which allocations are refused in turn: each of the first ones, then ever fewer, so that a case with many ends, and
+    each of the last ones, where what was begun is put back }
   EACH_OF_THE_FIRST = 400;
   STEP_DIVISOR = 200;
+  EACH_OF_THE_LAST = 20;
 
 var
   { the allocations still let through before one is refused (Armed), and whether one was }
@@ -142,6 +147,8 @@ var
   { a refused run may finish (JitFinished), and how many of a case's did }
   JitOn: Boolean;
   Finished: Integer;
+  { whether the run that a case's step was to refuse an allocation in was refused it }
+  WasRefused: Boolean;
   { the files of CheckModules }
   Dir: string;
 
@@ -149,6 +156,67 @@ procedure Fail(const AMessage: UnicodeString);
 begin
   Inc(Failures);
   WriteLn(ErrOutput, 'FAIL ', AMessage);
+end;
+
+type
+  TStep = procedure is nested;
+
+  TStepThread = class(TThread)
+  private
+    FStep: TStep;
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TStepThread.Execute;
+begin
+  TestThread := GetCurrentThreadId;
+  FStep;
+end;
+
+{ AStep on a thread of its own, which has had no engine: what one before it left in the thread's variables, such as a
+  key, could stand in for what a refused run did not make }
+procedure OnNewThread(AStep: TStep);
+var
+  Thread: TStepThread;
+begin
+  Thread := TStepThread.Create(True);
+  try
+    Thread.FStep := AStep;
+    Thread.Start;
+    Thread.WaitFor;
+    TestThread := GetCurrentThreadId;
+    if Thread.FatalException <> nil then
+      raise Exception.Create(Thread.FatalException.ClassName + ': ' + Exception(Thread.FatalException).Message);
+  finally
+    Thread.Free;
+  end;
+end;
+
+{ AStep's last allocations, each refused in turn from the last one on. AStep makes an engine of its own, where a few
+  allocations come and go with the addresses: a hidden class makes its hash at the fourth look-up that a cache by
+  address leaves to it }
+procedure RefuseTheLast(const AName: UnicodeString; AStep: TStep);
+var
+  Count, Left: Integer;
+begin
+  RefuseAt := High(Integer);
+  OnNewThread(AStep);
+  Count := RefuseAt - Remaining;
+  RefuseAt := Count;
+  Left := Min(Count, EACH_OF_THE_LAST);
+  while (Left > 0) and (Failures <= 5) do
+  begin
+    OnNewThread(AStep);
+    if WasRefused then Dec(Left)
+    else if Count - RefuseAt >= EACH_OF_THE_LAST then
+    begin
+      Fail(AName + ': allocation ' + IntToStr(RefuseAt) + ' of ' + IntToStr(Count) + ' was not made');
+      Exit;
+    end;
+    Dec(RefuseAt);
+  end;
+  RefuseAt := Count;
 end;
 
 { whether a refused run finished as one without a refusal does, which only the JIT may do }
@@ -278,17 +346,23 @@ begin
 end;
 
 procedure CheckCase(const ACase: TCase);
+const
+  LISTING = '[Object.getOwnPropertyNames(globalThis), Object.getOwnPropertyNames(String.prototype), typeof globalThis.caught].join();';
 var
   Engine: TGocciaEngine;
-  Got, Keys, Listing, Expected: UnicodeString;
-  Refusals, Realms, Next: Integer;
+  Got, Keys, Expected: UnicodeString;
+  Refusals, Realms: Integer;
 
   procedure Start;
   begin
     Engine := NewEngine;
-    if ACase.First = '' then Exit;
-    Got := RunOf(Engine, ACase.First);
-    if Copy(Got, 1, 1) = '<' then Fail(ACase.Name + ': its first script: ' + Got);
+    if ACase.First <> '' then
+    begin
+      Got := RunOf(Engine, ACase.First);
+      if Copy(Got, 1, 1) = '<' then Fail(ACase.Name + ': its first script: ' + Got);
+    end;
+    Keys := RunOf(Engine, LISTING);
+    Realms := RealmCount;
   end;
 
   function Run: UnicodeString;
@@ -298,100 +372,82 @@ var
       'catch (e) { globalThis.caught = e; throw e; } finally { if (result === undefined) globalThis.caught = 1; } result; }');
   end;
 
+  { the run that an allocation is refused in, and what it left of the engine }
+  procedure RunRefused;
+  begin
+    Got := Run;
+    WasRefused := Refused;
+    if not WasRefused then Exit;
+    Inc(Refusals);
+    if JitFinished(Got, Expected) then
+    begin
+      { the realm that the case makes is there }
+      if ACase.Name = 'a new realm' then Inc(Realms);
+    end
+    else if Got <> '<out of memory>' then
+      Fail(ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
+    { what a collection finds, and what a script sees }
+    CollectMinor;
+    CollectMajor;
+    Got := RunOf(Engine, LISTING);
+    if Got <> Keys then Fail(ACase.Name + ', after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
+    if RealmCount <> Realms then
+      Fail(ACase.Name + ', after allocation ' + IntToStr(RefuseAt) + ' was refused: a realm stayed');
+  end;
+
+  { one engine, whose every run goes on from what the refused one before it left }
+  procedure InOneEngine;
+  begin
+    Start;
+    try
+      repeat
+        RunRefused;
+        if WasRefused then RefuseAt := NextRefusal;
+      until not WasRefused or (Failures > 5);
+    finally
+      FreeAndNil(Engine);
+    end;
+  end;
+
+  { one refused run in a new engine, and one that finds memory for everything }
+  procedure InNewEngine;
+  var
+    Kept: Integer;
+  begin
+    Start;
+    try
+      RunRefused;
+      if not WasRefused then Exit;
+      Kept := RefuseAt;
+      RefuseAt := High(Integer);
+      Got := Run;
+      RefuseAt := Kept;
+      if Got <> Expected then
+        Fail(ACase.Name + ', the run after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
+    finally
+      FreeAndNil(Engine);
+    end;
+  end;
+
 begin
   Expected := ACase.Expected;
   if (ACase.Name = 'a time zone from a file') and (GetEnvironmentVariable('GOCCIA_TZDIR') <> '') then
     Expected := EXPECTED_ZONE;
-  Listing := '[Object.getOwnPropertyNames(globalThis), Object.getOwnPropertyNames(String.prototype), typeof globalThis.caught].join();';
   RefuseAt := 1;
   Refusals := 0;
   Finished := 0;
   Engine := nil;
-  try
-    Start;
-    Keys := RunOf(Engine, Listing);
-    Realms := RealmCount;
-    while True do
-    begin
-      Got := Run;
-      if not Refused then Break;
-      Inc(Refusals);
-      if JitFinished(Got, Expected) then
-      begin
-        { the realm that the case makes is there }
-        if ACase.Name = 'a new realm' then Inc(Realms);
-      end
-      else if Got <> '<out of memory>' then
-        Fail(ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
-      { what a collection finds, and what a script sees }
-      CollectMinor;
-      CollectMajor;
-      Got := RunOf(Engine, Listing);
-      if Got <> Keys then Fail(ACase.Name + ', after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
-      if RealmCount <> Realms then
-        Fail(ACase.Name + ', after allocation ' + IntToStr(RefuseAt) + ' was refused: a realm stayed');
-      Next := NextRefusal;
-      if ACase.Afresh then
-      begin
-        { the next run finds memory for everything }
-        RefuseAt := High(Integer);
-        Got := Run;
-        if Got <> Expected then
-          Fail(ACase.Name + ', the run after allocation ' + IntToStr(Next - 1) + ' was refused: ' + Got);
-        FreeAndNil(Engine);
-        Start;
-      end;
-      RefuseAt := Next;
-      if Failures > 5 then Exit;
-    end;
-    if Got <> Expected then Fail(ACase.Name + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
-    if Refusals = 0 then Fail(ACase.Name + ': nothing was refused');
-    Report(ACase.Name, Refusals);
-  finally
-    Engine.Free;
-  end;
-end;
-
-{ the last allocations of a new realm, which CheckCase mostly steps over: each refused in an engine of its own, where
-  their number is the same every time. Until the realm is handed over, a refusal leaves none behind }
-procedure CheckRealmEnd;
-const
-  LAST = 20;
-  MAKE = 'arm(); const other = newRealm(); disarm(); typeof other.Array;';
-var
-  Got: UnicodeString;
-  Before, After, Count, I: Integer;
-
-  procedure RunRefusing(AAllocation: Integer);
-  var
-    Engine: TGocciaEngine;
-  begin
-    RefuseAt := AAllocation;
-    Refused := False;
-    Engine := NewEngine;
-    try
-      Before := RealmCount;
-      Got := RunOf(Engine, MAKE);
-      After := RealmCount;
-    finally
-      Engine.Free;
-    end;
-  end;
-
-begin
-  Finished := 0;
-  RunRefusing(High(Integer));
-  Count := RefuseAt - Remaining;
-  if Got <> 'function' then Fail('the end of a new realm: ' + Got);
-  for I := Count - LAST + 1 to Count do
-  begin
-    RunRefusing(I);
-    if not Refused then Fail('the end of a new realm: allocation ' + IntToStr(I) + ' was not made')
-    else if not JitFinished(Got, 'function') and ((Got <> '<out of memory>') or (After <> Before)) then
-      Fail('the end of a new realm, allocation ' + IntToStr(I) + ' of ' + IntToStr(Count) + ' refused: ' + Got + ', ' +
-        IntToStr(After - Before) + ' realms stayed');
-  end;
-  Report('the end of a new realm', LAST);
+  if not ACase.Afresh then OnNewThread(InOneEngine)
+  else
+    repeat
+      OnNewThread(InNewEngine);
+      if WasRefused then RefuseAt := NextRefusal;
+    until not WasRefused or (Failures > 5);
+  if Failures > 5 then Exit;
+  if Got <> Expected then Fail(ACase.Name + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
+  if Refusals = 0 then Fail(ACase.Name + ': nothing was refused');
+  RefuseTheLast(ACase.Name, InNewEngine);
+  Report(ACase.Name, Refusals);
 end;
 
 { a script's own global names, whose tables grow with them: each run declares four more }
@@ -491,7 +547,6 @@ const
   AWAIT_COUNTS = 'globalThis.awaited = 0; globalThis.waited = 0; ';
   AWAIT_OUT = 'globalThis.out = [m.a, globalThis.waited < 2, globalThis.awaited < 2].join();';
 
-
   MODULE_CASES: array[0..3] of TModuleCase = (
     (Name: 'modules'; Step: False; Arms: False;
      Source: 'import { x } from "./dep.mjs"; import { c } from "./code.gbc"; import * as leaf from "./leaf.mjs"; ' +
@@ -553,23 +608,20 @@ var
     if Result <> '<out of memory>' then Result := RunOf(Engine, 'globalThis.out;');
   end;
 
-begin
-  RefuseAt := 1;
-  Refusals := 0;
-  Finished := 0;
-  while Failures <= 5 do
+  { one refused load in a new engine, and one that finds memory for everything }
+  procedure InNewEngine;
   begin
     Engine := NewEngine;
     try
       Engine.ProjectRoot := ExcludeTrailingPathDelimiter(Dir);
       Got := Load;
-      if not Refused then Break;
+      WasRefused := Refused;
+      if not WasRefused then Exit;
       Inc(Refusals);
       if (Got <> '<out of memory>') and not JitFinished(Got, ACase.Expected) then
         Fail(ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
       CollectMinor;
       CollectMajor;
-      { the next run finds memory for everything }
       Kept := RefuseAt;
       RefuseAt := High(Integer);
       Got := Load;
@@ -579,30 +631,31 @@ begin
     finally
       Engine.Free;
     end;
-    RefuseAt := NextRefusal;
   end;
+
+begin
+  RefuseAt := 1;
+  Refusals := 0;
+  Finished := 0;
+  repeat
+    OnNewThread(InNewEngine);
+    if WasRefused then RefuseAt := NextRefusal;
+  until not WasRefused or (Failures > 5);
+  if Failures > 5 then Exit;
   if Got <> ACase.Expected then Fail(ACase.Name + ' after ' + IntToStr(Refusals) + ' refusals: ' + Got);
+  RefuseTheLast(ACase.Name, InNewEngine);
   Report(ACase.Name, Refusals);
 end;
 
-type
-  { an engine on a thread of its own, whose First run is refused memory and whose Next one is not. Keys that another
-    engine had made on the thread could stand in for those that this one lacks }
-  TErrorPartsThread = class(TThread)
-  protected
-    procedure Execute; override;
-  public
-    First, Next: UnicodeString;
-    WasRefused: Boolean;
-  end;
-
+{ what a host reads of an error beside its message: the suggestion, and the language switch that lets the code run. Each
+  has a key that is made with the first such error of an engine }
+procedure CheckErrorParts;
 const
   MISSING_SWITCH = 'compat-arguments-object';
-
-procedure TErrorPartsThread.Execute;
 var
   Engine: TGocciaEngine;
-  Profile: TLangProfile;
+  Got, Expected: UnicodeString;
+  Refusals, Kept: Integer;
 
   function PartsOf: UnicodeString;
   var
@@ -614,71 +667,52 @@ var
       Result := R.ErrorFeature + ',' + IntToStr(Pos('--' + MISSING_SWITCH, R.ErrorSuggestion)) + ',' + R.ErrorMessage;
     except
       on E: EOutOfMemory do Result := '<out of memory>';
-      on E: Exception do Result := UnicodeString(E.ClassName + ': ' + E.Message);
     end;
     Armed := False;
   end;
 
-begin
-  TestThread := GetCurrentThreadId;
-  Profile := Default(TLangProfile);
-  Profile.Restricted := True;
-  Engine := NewEngine;
-  try
-    Engine.Profile := Profile;
-    First := PartsOf;
-    WasRefused := Refused;
-    if not WasRefused then Exit;
-    CollectMinor;
-    CollectMajor;
-    RefuseAt := High(Integer);
-    Next := PartsOf;
-  finally
-    Engine.Free;
-  end;
-end;
-
-{ what a host reads of an error beside its message: the suggestion, and the language switch that lets the code run. Each
-  has a key that is made with the first such error of an engine }
-procedure CheckErrorParts;
-var
-  Parts: TErrorPartsThread;
-  Expected: UnicodeString;
-  Refusals: Integer;
-
-  procedure RunRefusing(AAllocation: Integer);
+  procedure InNewEngine;
+  var
+    Profile: TLangProfile;
   begin
-    FreeAndNil(Parts);
-    RefuseAt := AAllocation;
-    Parts := TErrorPartsThread.Create(False);
-    Parts.WaitFor;
-    TestThread := GetCurrentThreadId;
-    RefuseAt := AAllocation;
+    Profile := Default(TLangProfile);
+    Profile.Restricted := True;
+    Engine := NewEngine;
+    try
+      Engine.Profile := Profile;
+      Got := PartsOf;
+      WasRefused := Refused;
+      if not WasRefused then Exit;
+      Inc(Refusals);
+      if (Got <> '<out of memory>') and not JitFinished(Got, Expected) then
+        Fail('error parts, allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
+      CollectMinor;
+      CollectMajor;
+      Kept := RefuseAt;
+      RefuseAt := High(Integer);
+      Got := PartsOf;
+      RefuseAt := Kept;
+      if Got <> Expected then
+        Fail('error parts, the run after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Got);
+    finally
+      Engine.Free;
+    end;
   end;
 
 begin
+  Refusals := 0;
   Finished := 0;
-  Parts := nil;
-  try
-    RunRefusing(High(Integer));
-    Expected := Parts.First;
-    if (Copy(Expected, 1, Length(MISSING_SWITCH) + 1) <> MISSING_SWITCH + ',') or (Pos(',0,', Expected) > 0) then
-      Fail('error parts: ' + Expected);
-    Refusals := 0;
-    while Failures <= 5 do
-    begin
-      RunRefusing(Refusals + 1);
-      if not Parts.WasRefused then Break;
-      Inc(Refusals);
-      if (Parts.First <> '<out of memory>') and not JitFinished(Parts.First, Expected) then
-        Fail('error parts, allocation ' + IntToStr(RefuseAt) + ' refused: ' + Parts.First);
-      if Parts.Next <> Expected then
-        Fail('error parts, the run after allocation ' + IntToStr(RefuseAt) + ' was refused: ' + Parts.Next);
-    end;
-    if Parts.First <> Expected then Fail('error parts after ' + IntToStr(Refusals) + ' refusals: ' + Parts.First);
-  finally
-    Parts.Free;
-  end;
+  RefuseAt := High(Integer);
+  OnNewThread(InNewEngine);
+  Expected := Got;
+  if (Copy(Expected, 1, Length(MISSING_SWITCH) + 1) <> MISSING_SWITCH + ',') or (Pos(',0,', Expected) > 0) then
+    Fail('error parts: ' + Expected);
+  RefuseAt := 0;
+  repeat
+    Inc(RefuseAt);
+    OnNewThread(InNewEngine);
+  until not WasRefused or (Failures > 5);
+  if Got <> Expected then Fail('error parts after ' + IntToStr(Refusals) + ' refusals: ' + Got);
   Report('the parts of an error', Refusals);
 end;
 
@@ -715,7 +749,7 @@ var
   Held: array[0..PROMISES - 1] of TGocciaHandle;
   Settler, Reason: TGocciaHandle;
   Expected: string;
-  Refusals, I: Integer;
+  Refusals: Integer;
   Full: Boolean;
 
   procedure RunPending(const AWhat: string);
@@ -737,6 +771,62 @@ var
       Fail(UnicodeString('rejections, allocation ' + IntToStr(RefuseAt) + ' refused, ' + AWhat + ': ' + Listener.Told));
   end;
 
+  procedure InNewEngine;
+  var
+    I: Integer;
+  begin
+    Listener := TListener.Create;
+    Engine := NewEngine;
+    try
+      Listener.Values := Engine.Values;
+      Engine.OnUnhandledRejection := Listener.Tell;
+      for I := 0 to PROMISES - 1 do
+      begin
+        Held[I] := Listener.Values.NewPromise(Settler);
+        Reason := Listener.Values.NewNumber(I);
+        Listener.Values.SettlePromise(Settler, Reason, True);
+        Listener.Values.Release(Reason);
+        Listener.Values.Release(Settler);
+      end;
+      Refused := False;
+      RunPending('the host holds them all');
+      ExpectTold('', 'while the host held them all');
+      Expected := '';
+      for I := 0 to PROMISES - 1 do
+        if I mod 3 <> 2 then
+        begin
+          Listener.Values.Release(Held[I]);
+          Expected := Expected + IntToStr(I) + ';';
+        end;
+      { every handle of the first block is held }
+      if Full then
+        for I := PROMISES div 3 to HANDLES - 1 do Listener.Values.NewNumber(I);
+      ArmNow;
+      RunPending('the host let go of some');
+      if Refused then
+      begin
+        Inc(Refusals);
+        CollectMinor;
+        CollectMajor;
+        RunPending('the call after the refused one');
+      end;
+      ExpectTold(Expected, 'those that the host let go of');
+      for I := 0 to PROMISES - 1 do
+        if I mod 3 = 2 then
+        begin
+          Listener.Values.Release(Held[I]);
+          Expected := Expected + IntToStr(I) + ';';
+        end;
+      RunPending('the host let go of the others');
+      RunPending('nothing is left');
+      ExpectTold(Expected, 'and the others');
+    finally
+      Listener.Values := nil;
+      Engine.Free;
+      Listener.Free;
+    end;
+  end;
+
 begin
   Refusals := 0;
   for Full := False to True do
@@ -744,56 +834,7 @@ begin
     RefuseAt := 1;
     while Failures <= 5 do
     begin
-      Listener := TListener.Create;
-      Engine := NewEngine;
-      try
-        Listener.Values := Engine.Values;
-        Engine.OnUnhandledRejection := Listener.Tell;
-        for I := 0 to PROMISES - 1 do
-        begin
-          Held[I] := Listener.Values.NewPromise(Settler);
-          Reason := Listener.Values.NewNumber(I);
-          Listener.Values.SettlePromise(Settler, Reason, True);
-          Listener.Values.Release(Reason);
-          Listener.Values.Release(Settler);
-        end;
-        Refused := False;
-        RunPending('the host holds them all');
-        ExpectTold('', 'while the host held them all');
-        Expected := '';
-        for I := 0 to PROMISES - 1 do
-          if I mod 3 <> 2 then
-          begin
-            Listener.Values.Release(Held[I]);
-            Expected := Expected + IntToStr(I) + ';';
-          end;
-        { every handle of the first block is held }
-        if Full then
-          for I := PROMISES div 3 to HANDLES - 1 do Listener.Values.NewNumber(I);
-        ArmNow;
-        RunPending('the host let go of some');
-        if Refused then
-        begin
-          Inc(Refusals);
-          CollectMinor;
-          CollectMajor;
-          RunPending('the call after the refused one');
-        end;
-        ExpectTold(Expected, 'those that the host let go of');
-        for I := 0 to PROMISES - 1 do
-          if I mod 3 = 2 then
-          begin
-            Listener.Values.Release(Held[I]);
-            Expected := Expected + IntToStr(I) + ';';
-          end;
-        RunPending('the host let go of the others');
-        RunPending('nothing is left');
-        ExpectTold(Expected, 'and the others');
-      finally
-        Listener.Values := nil;
-        Engine.Free;
-        Listener.Free;
-      end;
+      OnNewThread(InNewEngine);
       if not Refused then Break;
       Inc(RefuseAt);
     end;
@@ -814,21 +855,13 @@ begin
   Any := Any or Result;
 end;
 
+procedure CheckAll;
 var
   I: Integer;
 begin
-  TestThread := GetCurrentThreadId;
-  JitOn := GetEnvironmentVariable('GOCCIA_JIT') <> '0';
-  GetMemoryManager(OldManager);
-  NewManager := OldManager;
-  NewManager.GetMem := @CountedGetMem;
-  NewManager.AllocMem := @CountedAllocMem;
-  NewManager.ReallocMem := @CountedReallocMem;
-  SetMemoryManager(NewManager);
   for I := Low(CASES) to High(CASES) do
     if Wanted(CASES[I].Name) then CheckCase(CASES[I]);
-  if Wanted('the end of a new realm') then CheckRealmEnd;
-  if Wanted('global names') then CheckGlobals;
+  if Wanted('global names') then OnNewThread(CheckGlobals);
   if Wanted('the parts of an error') then CheckErrorParts;
   if Wanted('rejections') then CheckRejections;
   Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-setup-no-memory-'));
@@ -839,6 +872,18 @@ begin
   finally
     RemoveTempTree(Dir);
   end;
+end;
+
+begin
+  JitOn := GetEnvironmentVariable('GOCCIA_JIT') <> '0';
+  GetMemoryManager(OldManager);
+  NewManager := OldManager;
+  NewManager.GetMem := @CountedGetMem;
+  NewManager.AllocMem := @CountedAllocMem;
+  NewManager.ReallocMem := @CountedReallocMem;
+  SetMemoryManager(NewManager);
+  { the program's first thread looks for the end of another one only once a second }
+  OnNewThread(CheckAll);
   if not Any then Fail('no case is named ' + UnicodeString(ParamStr(1)));
   if Failures > 0 then
   begin
