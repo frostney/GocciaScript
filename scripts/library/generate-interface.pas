@@ -709,6 +709,11 @@ begin
   Result := 'Do' + PascalWord(Copy(AItem.Name, Length('goccia_') + 1, MaxInt));
 end;
 
+function TakesDropped(const AParameter: TParameter): Boolean;
+begin
+  Result := AParameter.IsOut and AParameter.MayBeNull and (AParameter.TypeName = 'value');
+end;
+
 function BodyParameters(const AItem: TItem): TStringList;
 var
   Parameter: TParameter;
@@ -720,6 +725,9 @@ begin
   begin
     TypeRow(Parameter.TypeName, Row);
     BodyType := IfThen(Row.Body = '', Row.Pascal, Row.Body);
+    { a value that the caller drops is let go of at once, which some of them have to know before }
+    if TakesDropped(Parameter) then
+      Result.Add('const A' + PascalWord(Parameter.Name) + 'Wanted: Boolean');
     if (Parameter.TypeName = 'engine') and not Parameter.IsOut then
       Result.Add('const AEngine: TGocciaEngineObject')
     else
@@ -768,13 +776,15 @@ begin
       Argument := '''' + Parameter.Name + '''';
       if Parameter.IsOut then
       begin
+        if TakesDropped(Parameter) then
+          Arguments.Add(Name + ' <> nil');
         Arguments.Add('Given' + PascalWord(Parameter.Name));
         Cleared.Add('ClearResult(' + Name + ', SizeOf(' + Name + '^));');
         if Row.Extent <> '' then
           Cleared.Add('ClearResult(' + Name + 'Length, SizeOf(' + Name + 'Length^));');
         if Parameter.MayBeNull then
         begin
-          if Parameter.TypeName = 'value' then
+          if TakesDropped(Parameter) then
             Given.Add('GiveWanted(' + Name + ', Given' + PascalWord(Parameter.Name) + ');')
           else
             Given.Add('if ' + Name + ' <> nil then ' + Name + '^ := Given' + PascalWord(Parameter.Name) + ';');
