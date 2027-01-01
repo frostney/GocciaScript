@@ -386,20 +386,20 @@ config file. There is no `--allow-all` and no environment-variable form.
 | `--allow-read` | every path | paths, relative to the working directory |
 | `--allow-net` | every public host | `host`, `host:port`, `*.domain`, IP, CIDR, `private` |
 | `--allow-ffi` | every library (installs the `FFI` global) | library paths, relative to the working directory |
-| `--allow-import` | not accepted: a scope is required | `node_modules`, `node_modules=<dir>`, `github`, `github:<owner>`, `github:<owner>/<repo>` |
+| `--allow-import` | usage error (exit 2): a scope is required | `node_modules`, `node_modules=<dir>`, `github`, `github:<owner>`, `github:<owner>/<repo>` |
 | `--deny-read` | every read, including the project's own imports | paths |
 | `--deny-net` | every host | as for `--allow-net` |
 | `--deny-ffi` | every library | library paths |
-| `--deny-import` | not accepted: a scope is required | as for `--allow-import` |
+| `--deny-import` | usage error (exit 2): a scope is required | as for `--allow-import` |
 
 `--allow-net=` (an empty list) and `--allow-read=a,,b` (an empty item) are
 invalid values (exit 1), as is a scope the capability does not accept. Every
 binary that takes these flags parses them the same way and in the same order,
 including `GocciaScriptLoaderBare` and `GocciaTest262Runner`, which have their
-own argument parsers. A grammar error (an empty list such as `--allow-net=`,
-an empty item such as `--allow-read=a,,b`, or `--allow-import` with no scope)
-is an invalid value (exit 1), even on a binary that cannot grant the
-capability. Next, a well-formed `--allow-*` the binary cannot grant is a
+own argument parsers. A grammar error (an empty list such as `--allow-net=` or
+an empty item such as `--allow-read=a,,b`) is an invalid value (exit 1), and
+`--allow-import` with no scope a usage error (exit 2), even on a binary that
+cannot grant the capability. Next, a well-formed `--allow-*` the binary cannot grant is a
 usage error (exit 2). Only after that is each scope validated (exit 1), as for
 a `--deny-*` flag on any binary:
 
@@ -803,7 +803,10 @@ never reachable from the guest.
   built on `Goccia.CLI.Application`, for `GocciaScriptLoaderBare` and for the
   `goccia` binary ([Build System](build-system.md#executive-summary)), while
   the development tools, the test262 runner among them, read their arguments
-  as ADR 0340 describes.
+  as ADR 0340 describes. On Windows an argument is UTF-16 text: an input path, a
+  repeatable option's value or a scope with an unpaired surrogate is refused
+  before the run (exit 1), since no file has such a name
+  ([ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)).
 - A config path is read as written there.
 - The default target is `/<basename>`, for files and directories alike, so
   `--copy src` lands at `/src`. `dir=/x` copies the directory's contents into
