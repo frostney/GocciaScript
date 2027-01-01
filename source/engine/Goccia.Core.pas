@@ -662,7 +662,8 @@ function IntAtom(I: Int64): PStr;
 function IntAtomIfExists(I: Int64): PStr;
 { Key atoms no source text can name: kept out of the atom table, told apart by Hdr.Extra (kfSymbol: a
   Symbol's key, its Symbol in the payload; kfPrivate: a class's private name; kfInternal: an engine slot).
-  Text is only a description. Ordinary keys (atoms) have Extra 0. }
+  Text is only a description: its hash is its own (NextKeyAtomHash), not its text's. Ordinary keys (atoms) have
+  Extra 0. }
 const
   kfSymbol = 1; kfPrivate = 2; kfInternal = 4;
   { stands for a built-in's internal slot, so an object holding one is an instance of that built-in
@@ -692,7 +693,7 @@ const
   PREPEND_TOO_LONG = 1;
   PREPEND_NO_MEMORY = 2;
 function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
-{ NewKeyAtom of an atom's text, with the atom's hash }
+{ NewKeyAtom of an atom's text }
 function NewKeyAtomOf(Atom: PStr; Flags: Word): PStr;
 { NewKeyAtomOf, which looks at the limits as it copies the text. False: the run is to stop, and no key was made }
 function TryNewKeyAtomOf(Atom: PStr; Flags: Word; out Key: PStr): Boolean;
@@ -3572,10 +3573,23 @@ begin
   Inc(KeyAtomCount);
 end;
 
-{ the key atom of Len characters at P, whose hash is Hash }
-function NewKeyAtomHashed(P: PWideChar; Len: Integer; Hash: UInt32; Flags: Word): PStr;
+{ The hash of the next key atom: its number among the engine's key atoms, mixed (MurmurHash3's finalizer). Its text
+  is only a description, which any number of symbols can share, and they would all start at one place of a shape's
+  tables. The number depends on nothing but the order the keys are made in. The number itself would not do: every
+  1,024th symbol, say, would share its low bits. The mix gives each number another result, and none 0, which stands
+  for "not hashed yet" }
+function NextKeyAtomHash: UInt32;
 begin
-  Result := NewAtomBlock(KeyPayloadOffset(Len) + 8, Len, Hash, Flags);
+  Result := UInt32(KeyAtomCount) + 1;
+  Result := (Result xor (Result shr 16)) * $85EBCA6B;
+  Result := (Result xor (Result shr 13)) * $C2B2AE35;
+  Result := Result xor (Result shr 16);
+end;
+
+{ the key atom of Len characters at P }
+function NewKeyAtomOfChars(P: PWideChar; Len: Integer; Flags: Word): PStr;
+begin
+  Result := NewAtomBlock(KeyPayloadOffset(Len) + 8, Len, NextKeyAtomHash, Flags);
   if Len > 0 then Move(P^, StrChars(Result)[0], Len * SizeOf(WideChar));
   LinkKeyAtom(Result);
 end;
@@ -3584,18 +3598,17 @@ function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
 var P: PWideChar;
 begin
   if Text = '' then P := nil else P := @Text[1];
-  Result := NewKeyAtomHashed(P, Length(Text), HashChars(P, Length(Text)), Flags);
+  Result := NewKeyAtomOfChars(P, Length(Text), Flags);
 end;
 
 function NewKeyAtomOf(Atom: PStr; Flags: Word): PStr;
 begin
-  Result := NewKeyAtomHashed(StrChars(Atom), Atom^.Len, StrHash(Atom), Flags);
+  Result := NewKeyAtomOfChars(StrChars(Atom), Atom^.Len, Flags);
 end;
 
 function TryNewKeyAtomOf(Atom: PStr; Flags: Word; out Key: PStr): Boolean;
 begin
-  { an atom has its hash }
-  Key := NewAtomBlock(KeyPayloadOffset(Atom^.Len) + 8, Atom^.Len, StrHash(Atom), Flags);
+  Key := NewAtomBlock(KeyPayloadOffset(Atom^.Len) + 8, Atom^.Len, NextKeyAtomHash, Flags);
   Result := TryCopyUnits(StrChars(Atom), StrChars(Key), Atom^.Len);
   if Result then LinkKeyAtom(Key)
   else FreeMem(Key);
