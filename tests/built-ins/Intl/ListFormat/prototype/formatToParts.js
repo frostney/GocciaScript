@@ -85,7 +85,14 @@ describe.runIf(isIntl && typeof Intl.ListFormat !== "undefined")("Intl.ListForma
         { type: "element", value: "b" },
         { type: "element", value: "b" },
       ]);
-      expect(lf.formatToParts(["a", "", "b"]).map((part) => part.value)).toEqual(["a", "b"]);
     });
   }
+
+  test.runIf(isAvailable("zh"))("gives an empty item no part where nothing is between the items", () => {
+    const lf = new Intl.ListFormat("zh", { type: "unit" });
+    expect(lf.formatToParts(["a", "", "b"])).toEqual([
+      { type: "element", value: "a" },
+      { type: "element", value: "b" },
+    ]);
+  });
 });
