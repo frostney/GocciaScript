@@ -7,6 +7,7 @@ ThreadStateAdd(ParseErrorName, SizeOf(ParseErrorName), 'Goccia.Eval.ParseErrorNa
 ThreadStateAdd(ParseErrorLine, SizeOf(ParseErrorLine), 'Goccia.Eval.ParseErrorLine');
 ThreadStateAdd(ParseErrorColumn, SizeOf(ParseErrorColumn), 'Goccia.Eval.ParseErrorColumn');
 ThreadStateAdd(ParseErrorSuggestion, SizeOf(ParseErrorSuggestion), 'Goccia.Eval.ParseErrorSuggestion');
+ThreadStateAdd(ParseErrorFeature, SizeOf(ParseErrorFeature), 'Goccia.Eval.ParseErrorFeature');
 ThreadStateAdd(ModuleReturnLast, SizeOf(ModuleReturnLast), 'Goccia.Eval.ModuleReturnLast');
 ThreadStateAdd(EntryWarningCount, SizeOf(EntryWarningCount), 'Goccia.Eval.EntryWarningCount');
 ThreadStateAdd(EntryWarningMessages, SizeOf(EntryWarningMessages), 'Goccia.Eval.EntryWarningMessages');

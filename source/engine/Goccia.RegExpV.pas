@@ -78,13 +78,18 @@ begin
   if GCInMinor or (Compiled = nil) then Exit;
   Major := GCMajorCount;
   N := 0;
-  SetLength(Unused, Compiled.Count);
-  for C in Compiled.Values do
-    if (C^.LiveMajor <> Major) and (C^.Pins = 0) then
-    begin
-      Unused[N] := C;
-      Inc(N);
-    end;
+  try
+    SetLength(Unused, Compiled.Count);
+    for C in Compiled.Values do
+      if (C^.LiveMajor <> Major) and (C^.Pins = 0) then
+      begin
+        Unused[N] := C;
+        Inc(N);
+      end;
+  except
+    { without memory for the list, or to walk the patterns, they stay until a later collection }
+    on EOutOfMemory do Exit;
+  end;
   for I := 0 to N - 1 do
   begin
     Compiled.Remove(Unused[I]^.Key);

@@ -815,6 +815,8 @@ function StackFramesNow: UnicodeString;
 { a host's suggestion for an error it throws (a PermissionDenied's grant to ask for), kept in an internal slot the
   script cannot see or change; E rooted by the caller }
 procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
+{ the language switch that would have let the code run (Goccia.Error.OffByDefault), kept like the suggestion }
+procedure SetErrorFeature(E: TValue; const Switch: UnicodeString);
 { the name and message an error made by a host prelude (newError) was made with, kept in internal slots the script
   cannot see or change, so a host describes it after the run without running a getter: a DOMException's name and
   message are accessors on its prototype (Web IDL), not data properties; E rooted by the caller. Both are as long as
@@ -880,6 +882,7 @@ function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
   first conversion), throws RangeError unless SameValueZero(newLen, numberLen), and returns newLen. Collects }
 function ArrayLengthFromValue(V: TValue; var NewLen: Int64): Boolean;
 function ErrorHostSuggestion(E: TValue; out Text: UnicodeString): Boolean;
+function ErrorFeature(E: TValue; out Switch: UnicodeString): Boolean;
 function ErrorSourceLocation(E: TValue; out Source: UnicodeString; out Line, Column: Integer): Boolean;
 function ValidErrorStackProvenance(V: TValue): Boolean;
 { a private element's read and write (o.#x, o.#x = v; Key the private name) }
@@ -1131,7 +1134,7 @@ implementation
 
 uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, Goccia.NumericText, Goccia.NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
+  Goccia.Error.OffByDefault, Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
   Goccia.LazySetup, Goccia.NumberExponentiation, Goccia.NumberRemainder,
   Goccia.NumberBits, Goccia.ThreadState, Goccia.TimingUtils;
 
@@ -5272,25 +5275,37 @@ begin
 end;
 
 threadvar
-  SuggestionKey: PStr;
+  SuggestionKey, FeatureKey: PStr;
   SuggestionKeyGen: Integer;
 
-function SuggestionKeyNow: PStr;
+procedure SuggestionKeysNow;
 begin
-  if FirstInEngine(SuggestionKeyGen) then SuggestionKey := NewKeyAtom('%hostSuggestion', kfInternal);
-  Result := SuggestionKey;
+  if not FirstInEngine(SuggestionKeyGen) then Exit;
+  SuggestionKey := NewKeyAtom('%hostSuggestion', kfInternal);
+  FeatureKey := NewKeyAtom('%feature', kfInternal);
 end;
 
-procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
-var K: PStr;
+procedure SetHiddenText(E: TValue; K: PStr; const Text: UnicodeString);
 begin
-  if not IsObject(E) or (Text = '') then Exit;
-  K := SuggestionKeyNow;
   PushRoot(E);
   PushRoot(StrFromUnicode(Text));
   DefineOwn(RootAt(TempTop - 2), K, RootAt(TempTop - 1), pfHidden);
   PopRoots(1);
   PopRoots(1);
+end;
+
+procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
+begin
+  if not IsObject(E) or (Text = '') then Exit;
+  SuggestionKeysNow;
+  SetHiddenText(E, SuggestionKey, Text);
+end;
+
+procedure SetErrorFeature(E: TValue; const Switch: UnicodeString);
+begin
+  if not IsObject(E) then Exit;
+  SuggestionKeysNow;
+  SetHiddenText(E, FeatureKey, Switch);
 end;
 
 threadvar
@@ -5489,16 +5504,29 @@ begin
   Result := True;
 end;
 
-function ErrorHostSuggestion(E: TValue; out Text: UnicodeString): Boolean;
+function HiddenText(E: TValue; K: PStr; out Text: UnicodeString): Boolean;
 var I: Integer;
 begin
-  Result := False;
   Text := '';
-  if not IsObject(E) then Exit;
-  I := GetOwnSlot(ObjOf(E), SuggestionKeyNow);
-  if (I < 0) or not IsString(GetSlot(ObjOf(E), I)) then Exit;
-  Text := StrToUnicode(StrOf(GetSlot(ObjOf(E), I)));
-  Result := True;
+  I := GetOwnSlot(ObjOf(E), K);
+  Result := (I >= 0) and IsString(GetSlot(ObjOf(E), I));
+  if Result then Text := StrToUnicode(StrOf(GetSlot(ObjOf(E), I)));
+end;
+
+function ErrorHostSuggestion(E: TValue; out Text: UnicodeString): Boolean;
+begin
+  Text := '';
+  if not IsObject(E) then Exit(False);
+  SuggestionKeysNow;
+  Result := HiddenText(E, SuggestionKey, Text);
+end;
+
+function ErrorFeature(E: TValue; out Switch: UnicodeString): Boolean;
+begin
+  Switch := '';
+  if not IsObject(E) then Exit(False);
+  SuggestionKeysNow;
+  Result := HiddenText(E, FeatureKey, Switch);
 end;
 
 function CallSiteNow(out Source: UnicodeString; out Line, Column: Integer): Boolean;
@@ -11148,9 +11176,24 @@ begin
   Result := SetVS(Obj, Key, V, Mode = 3);
 end;
 
+{ whether the instruction running now is a read of `arguments` that --compat-arguments-object would have answered
+  (opGetGlobal's B, TCompiler.LoadIdentStatic) }
+function ReadsArgumentsObject: Boolean;
+var Fr: PFrame; I: QWord;
+begin
+  if FrameTop = 0 then Exit(False);
+  Fr := FrameAt(FrameTop - 1);
+  if (Fr^.Tpl = nil) or (Fr^.PC < 1) or (Fr^.PC > Length(Fr^.Tpl^.Code)) then Exit(False);
+  I := Fr^.Tpl^.Code[Fr^.PC - 1];
+  Result := (TOp(I and $FF) = opGetGlobal) and ((I shr 24) and $FFFF = 1);
+end;
+
 function XThrowNotDefined(Key: PStr): Boolean; noinline;
 begin
   Result := ThrowError('ReferenceError', StrToUnicode(Key) + ' is not defined');
+  if not ReadsArgumentsObject then Exit;
+  SetErrorHostSuggestion(Pending, UnicodeString(OffByDefaultSuggestion(obdArgumentsObject)));
+  SetErrorFeature(Pending, UnicodeString(OFF_BY_DEFAULT[obdArgumentsObject].Switch));
 end;
 
 { A read of a name that is neither a global lexical binding nor the global object's own property: ES2026

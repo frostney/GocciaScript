@@ -117,7 +117,8 @@ threadvar
   { per tie row, the root aggregate's buffer (every view of it holds that buffer): once a collection finds the
     buffer dead, the row is emptied and its index reused (FFIFinalizeHook) }
   RootBufs: array of Pointer;
-  FreeRoots: array of Integer;
+  FreeRoots: array of Integer;   { as long as RootBufs, so that a collection needs no memory to list an index }
+  FreeRootCount: Integer;
   { FFIType's and FFIAggregate's shared prototypes, ArrayBuffer.prototype, and per descriptor id the array of its
     fields' getters and setters (getter 2i, setter 2i + 1) }
   TypeProto, AggProto, ABProto, AccFns: TValue;
@@ -506,13 +507,13 @@ end;
 
 function NewRoot: Integer;
 begin
-  if Length(FreeRoots) > 0 then
+  if FreeRootCount > 0 then
   begin
-    Result := FreeRoots[High(FreeRoots)];
-    SetLength(FreeRoots, Length(FreeRoots) - 1);
-    Exit;
+    Dec(FreeRootCount);
+    Exit(FreeRoots[FreeRootCount]);
   end;
-  Result := Length(Ties);
+  Result := Length(RootBufs);
+  SetLength(FreeRoots, Result + 1);
   SetLength(Ties, Result + 1);
   SetLength(RootBufs, Result + 1);
 end;
@@ -530,8 +531,8 @@ begin
     begin
       RootBufs[I] := nil;
       Ties[I] := nil;
-      SetLength(FreeRoots, Length(FreeRoots) + 1);
-      FreeRoots[High(FreeRoots)] := I;
+      FreeRoots[FreeRootCount] := I;
+      Inc(FreeRootCount);
     end;
   end;
 end;
@@ -2964,6 +2965,7 @@ begin
   Ties := nil;
   RootBufs := nil;
   FreeRoots := nil;
+  FreeRootCount := 0;
   { each library closed, its dependents released (unloading it), then its owner (freeing the guard) }
   for I := 0 to High(Libs) do
   begin
@@ -2993,6 +2995,7 @@ begin
   Ties := nil;
   RootBufs := nil;
   FreeRoots := nil;
+  FreeRootCount := 0;
   Cbs := nil;
   FreeCbs := nil;
   CallFailed := nil;

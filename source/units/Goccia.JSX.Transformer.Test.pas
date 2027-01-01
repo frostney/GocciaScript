@@ -37,6 +37,7 @@ type
     procedure TestElementAfterAStatementsEndStaysAnElement;
     procedure TestTagNames;
     procedure TestTagNameErrors;
+    procedure TestSourceCutOffAnywhere;
   public
     procedure SetupTests; override;
   end;
@@ -120,6 +121,8 @@ begin
     TestElementAfterAStatementsEndStaysAnElement);
   Test('a tag name is created as TypeScript creates it', TestTagNames);
   Test('a tag name the grammar refuses is a syntax error', TestTagNameErrors);
+  Test('a source cut off anywhere is not read past its end',
+    TestSourceCutOffAnywhere);
 end;
 
 { The message of the syntax error that transforming ASource raises, with
@@ -859,6 +862,70 @@ begin
     Expect<Integer>(Line).ToBe(1);
     Expect<Integer>(Column).ToBe(COLUMNS[I]);
   end;
+end;
+
+(* Each source is transformed, as a `.jsx` and as a `.tsx` file, and cut off
+  after any of its characters it is transformed or is a syntax error. A build
+  with range checks stops at a read past the end, as it did after a last `?` and
+  after a child's `<` (#3827). *)
+procedure TJSXTransformerTests.TestSourceCutOffAnywhere;
+const
+  FILE_NAMES: array[0..1] of string = ('input.jsx', 'input.tsx');
+  SOURCES: array[0..21] of string = (
+    '1;?',
+    'const a = b ? c?.d : e ?? f?.[0] ? .5 : g?.(h); i ??= 1.5e+3n;',
+    'const e = <a.b c="d" e=''f'' {/* g */ ...h} i-j={k ? 1 : 2} l={<m/>}>'
+      + 'text {n} {...o} {/* p */} <></> &amp; </a.b>;',
+    '<><a-b></a-b>{c}<d/>e<f.g>{<></>}</f.g></>;',
+    'const r = /[/\]]\/x/gi, t = `a\`${b ? `${c}` : <d/>}$`, s = "\"" + ''\'''';',
+    'class A<T> { m?<U>(x?: U): T; n?: number; #p = 0x1F_n; static { } get q() { return <a/>; } }',
+    'function f<T>(a?: T, b = <a/>, ...c: T[]): a is T { return <T,>(x: T) => x; }',
+    'const v = new C<A<<U>(x: U) => U>>(), w = x as Array<[a?, b?: c]>, y = z! / 2;',
+    'type M = { [K in keyof T]?: T[K] } | (new () => void); interface I { a?(): b }',
+    'lbl: for (const a of <b/>) { switch (c) { case d ? 1 : 2: default: break lbl; } }',
+    'if (a) /b/.test(c); else <d/>; do ; while (a--) // end' + #10 + '/* last */ a++ / 2;',
+    '<a:b c-d="' + #$C3#$A9 + '" />; <' + #$C3#$A9 + '>' + #$E2#$80#$A8 + '</' + #$C3#$A9 + '>',
+    'enum E { a = 1 << 2 } declare const u: unique symbol; export default async <T,>(a: T) => { await a; };',
+    '// c' + #10 + 'a += 1; <a {b} // d' + #10 + '/>;' + #13,
+    '/* a */ <b/>;',
+    'a' + #10 + '<b.c/>;',
+    'const e = <a>{// b' + #10 + '}</a>;',
+    'const f = <T extends "a\"" | `b${ {c: "d" /* e */} }`>(x: T) => x;',
+    'const e = <A<"b" | `c${d + "e" /* f */}`, (x: 1.5) => new () => import("g")>/>;',
+    'const e = <A // b' + #10 + ' <C /* d */ > />;',
+    'x as new () => void;',
+    'x as import("m").T;'
+  );
+var
+  Source, Failure: string;
+  FileName, I, Count: Integer;
+  AutomaticSemicolonInsertion: Boolean;
+  TransformResult: TGocciaJSXTransformResult;
+begin
+  Failure := '';
+  for I := Low(SOURCES) to High(SOURCES) do
+    for FileName := Low(FILE_NAMES) to High(FILE_NAMES) do
+      for AutomaticSemicolonInsertion := False to True do
+        for Count := 0 to Length(SOURCES[I]) do
+        begin
+          Source := Copy(SOURCES[I], 1, Count);
+          try
+            TransformResult := TGocciaJSXTransformer.Transform(Source,
+              FILE_NAMES[FileName], DEFAULT_JSX_FACTORY_NAME,
+              DEFAULT_JSX_FRAGMENT_NAME, False, False,
+              AutomaticSemicolonInsertion);
+            TransformResult.SourceMap.Free;
+            TransformResult.OriginMap.Free;
+          except
+            on E: TGocciaSyntaxError do
+              if (Count = Length(SOURCES[I])) and (Failure = '') then
+                Failure := Source + ': ' + E.Message;
+            on E: Exception do
+              if Failure = '' then
+                Failure := Source + ': ' + E.ClassName;
+          end;
+        end;
+  Expect<string>(Failure).ToBe('');
 end;
 
 begin

@@ -1664,7 +1664,7 @@ procedure TGocciaJSXTransformer.NoteQuestion(const ABefore: Integer);
 var
   Next: Integer;
 begin
-  if (CurrentChar = '.') and not CharInSet(PeekAt(1), ['0'..'9']) then
+  if (Peek = '.') and not CharInSet(PeekAt(1), ['0'..'9']) then
     Exit;
   if (FMemberNameEnd > 0) and (ABefore = FMemberNameEnd) then
   begin
@@ -3854,7 +3854,7 @@ begin
     TagNameLine := FLine;
     TagNameColumn := FColumn;
 
-    if CurrentChar = '>' then
+    if Peek = '>' then
     begin
       IsFragment := True;
       TagName := '';
