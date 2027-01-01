@@ -60,7 +60,7 @@ procedure TGocciaFetchDeviceTransport.Fetch(
 var
   Handle: THandle;
   Request, Answer: TBytes;
-  Written, Count, Total, Limit, Got: Integer;
+  Written, Count, Total, Capacity, Got: Integer;
   Decoded: TGocciaFetchDeviceAnswer;
   Scope, Reason, Host: string;
 begin
@@ -99,24 +99,21 @@ begin
       end;
       Inc(Written, Count);
     end;
-    { the answer line, the LF and a body at the ceiling, and one byte more to
-      tell a longer answer apart }
-    Limit := Integer(Min(Int64(FETCH_DEVICE_MAX_HEAD_BYTES) + 1 +
-      Max(ARequest.MaxResponseBytes, 0) + 1, High(Integer)));
+    Capacity := FetchDeviceAnswerCapacity(ARequest.MaxResponseBytes);
     Total := 0;
     SetLength(Answer, FETCH_DEVICE_READ_CHUNK);
     repeat
-      if Total + FETCH_DEVICE_READ_CHUNK > Length(Answer) then
-        SetLength(Answer, Max(Length(Answer) * 2,
-          Total + FETCH_DEVICE_READ_CHUNK));
-      Got := FileRead(Handle, Answer[Total], FETCH_DEVICE_READ_CHUNK);
+      if Total = Length(Answer) then
+        SetLength(Answer, Integer(Min(Int64(Total) * 2, Capacity)));
+      Got := FileRead(Handle, Answer[Total],
+        Min(FETCH_DEVICE_READ_CHUNK, Length(Answer) - Total));
       if Got < 0 then
       begin
         AResponder.Fail(DEVICE_READ_FAILED);
         Exit;
       end;
       Inc(Total, Got);
-      if Total > Limit then
+      if Total = Capacity then
       begin
         AResponder.Fail(Format(FETCH_DEVICE_MALFORMED_ANSWER,
           [ANSWER_TOO_LONG]));

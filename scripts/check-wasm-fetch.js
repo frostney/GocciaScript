@@ -38,6 +38,7 @@ const zlib = require('zlib');
 const RUN_WASI = path.join(__dirname, 'run-wasi.js');
 const RUN_TIMEOUT_MS = 60000;
 const CEILING = 1024;
+const LARGEST_CEILING = 2 ** 31 - 1;
 const SIGNAL_TIMEOUT_MS = 300;
 const RUN_DEADLINE_MS = 1000;
 
@@ -246,6 +247,14 @@ async function checkFetch(runner, options = []) {
     }
     console.log(`${runner}: fetch() through the device answers as the built-in client (${Date.now() - started} ms); ` +
       `the device received ${requests.length} requests and none for a refused host`);
+
+    // a 32-bit sum with a ceiling this high is negative, and then the shortest answer counts as too long
+    const unlimited = path.join(dir, 'unlimited.js');
+    fs.writeFileSync(unlimited, `const r = await fetch("${base}/ok");\nconsole.log("largest", r.status, await r.text());\n`);
+    const largest = await runModule(runner, dir, ['--fetch-device'],
+      [`--allow-net=127.0.0.1:${server.port}`, `--max-fetch-bytes=${LARGEST_CEILING}`, unlimited]);
+    expectLines('the largest ceiling', largest.output, ['largest 200 hello device']);
+    console.log(`${runner}: an answer arrives under the largest --max-fetch-bytes`);
 
     const hops = path.join(dir, 'hops.js');
     fs.writeFileSync(hops, [

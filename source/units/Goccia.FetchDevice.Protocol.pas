@@ -67,6 +67,11 @@ function EncodeFetchDeviceRequest(const AMethod, AURL: string;
   the contract; the engine holds a response to the rules a network response
   meets (the ceiling among them). }
 function DecodeFetchDeviceAnswer(const AAnswer: TBytes): TGocciaFetchDeviceAnswer;
+{ The bytes the transport makes room for at most: the longest answer line, its
+  line feed, a body of AMaxResponseBytes and one byte more, so an answer that
+  fills them all is too long. At most High(Integer), since the transport
+  counts an answer's bytes in an Integer. }
+function FetchDeviceAnswerCapacity(const AMaxResponseBytes: Integer): Integer;
 { Whether the transport refuses a destination before or after the device
   sees it: one ACapabilities refuse by name, or a name only the private
   scope allows (AllowsNetHostUnresolved), since a host that cannot report
@@ -468,6 +473,16 @@ begin
   finally
     Reader.Free;
   end;
+end;
+
+function FetchDeviceAnswerCapacity(const AMaxResponseBytes: Integer): Integer;
+begin
+  { The variable comes first: FPC gives a sum of constants the smallest type
+    that holds it, whatever they are cast to, so Int64(a constant) + 1 is a
+    LongInt and a 32-bit processor adds the variable to it in 32 bits
+    (frostney/fpc-toolchain#321). }
+  Result := Integer(Min(Int64(Max(AMaxResponseBytes, 0)) +
+    FETCH_DEVICE_MAX_HEAD_BYTES + 2, High(Integer)));
 end;
 
 const
