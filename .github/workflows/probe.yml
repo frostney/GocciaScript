@@ -1,0 +1,50 @@
+name: Probe
+on: {push: {branches: ['probe/**']}}
+permissions: {contents: read}
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix: {target: [x86_64-win64, i386-win32, aarch64-linux]}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with: {persist-credentials: false}
+      - uses: frostney/fpc-toolchain@e3f2faee108af4ec5803ae63e211478a6765b828 # tag 3.3.1-b25
+        with: {targets: '${{ matrix.target }}'}
+      - uses: ./.github/actions/setup-lwpt
+        with: {target: '${{ matrix.target }}'}
+      - run: |
+          lwpt build --mode release testrunner | tail -2
+          case ${{ matrix.target }} in *-win*) exe=.exe;; esac
+          scripts/engine/unit-fpc.sh testrunner -obuild/run-no-memory-test${exe:-} scripts/engine/run-no-memory-test.pas
+      - uses: ./.github/actions/upload-artifact
+        with: {name: 'probe-${{ matrix.target }}', path: 'build/*-test*', retention-days: 2}
+  test:
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: x86_64-win64, runner: windows-latest}
+          - {target: i386-win32, runner: windows-latest}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults: {run: {shell: bash}}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/download-artifact
+        with: {name: 'probe-${{ matrix.target }}', path: build/}
+      - run: bash scripts/fetch-windows-icu.sh ${{ matrix.target }} build
+      - name: Cases
+        run: |
+          chmod +x build/run-no-memory-test*; mkdir out
+          one() { s=$(date +%s); timeout 600 build/run-no-memory-test "$1" > "out/$1" 2>&1; echo "rc=$? $(($(date +%s) - s)) s: $(head -c 700 "out/$1")"; }
+          export -f one
+          printf '%s\n' 'the first request' 'callbacks of native calls' 'waiting entries' 'waits on shared memory' \
+            'shared buffers' agents requests 'a callback of another engine' | xargs -P 4 -I '{}' bash -c 'one "{}"' | tee all
+          ! grep -v '^rc=0' all | grep '^rc='
