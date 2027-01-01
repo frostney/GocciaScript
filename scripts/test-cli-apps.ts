@@ -11988,6 +11988,224 @@ test("log", () => { expect(seen).toEqual(["cleanup"]); });
   }
 });
 
+await section("TestRunner: a test that its context skips or that has onTestFailed callbacks, where Vitest reports it otherwise or not at all...", async () => {
+  // The rest is compared with Vitest in scripts/differential/t-context.test.js
+  // (#3844). Here: the console line, a skipped test's snapshots and what it
+  // leaves behind, tests that a deadline or a wait nothing can settle ended,
+  // and --max-stack with the context as the argument.
+  const tmp = makeTmp();
+  try {
+    const run = (name: string, source: string, args: string[] = []) => {
+      const file = join(tmp, name), report = join(tmp, `${name}.json`);
+      writeFileSync(file, source);
+      const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", `--output=${report}`, ...args], {
+        stdout: "pipe", stderr: "pipe", timeout: 60_000,
+      });
+      const { passed, failed, skipped, suiteErrors, failedTests } = JSON.parse(readFileSync(report, "utf-8")).files[0];
+      rmSync(report);
+      // each failure without its stack
+      return { exit: proc.exitCode, counts: [passed, failed, skipped, suiteErrors], failures: failedTests.map((text: string) => text.split("\n")[0]), console: proc.stdout.toString() };
+    };
+    const check = (what: string, observed: { exit: number | null; counts: number[]; failures: string[]; console: string }, exit: number, counts: number[], failures: string[]) => {
+      if (observed.exit !== exit || observed.counts.join() !== counts.join() || observed.failures.join("\n") !== failures.join("\n"))
+        throw new Error(`TestRunner (${what}) should exit ${exit} with ${counts.join()} and ${JSON.stringify(failures)}, got ${JSON.stringify(observed, null, 2)}`);
+    };
+
+    // a run whose one test is skipped passes, and names the test
+    const only = run("only.test.js", 'describe("s", () => { test("a", ({ skip }) => { skip("a note"); }); });\n');
+    check("a skipped test alone", only, 0, [0, 0, 1, 0], []);
+    if (!only.console.includes("a in s: SKIPPED"))
+      throw new Error(`TestRunner should print the test its context skipped, got ${only.console}`);
+
+    // what a skipped test left fails the file, as no test has a failure to add it to
+    check("what a skipped test left", run("left.test.js", `
+test("rejection", ({ skip }) => { Promise.reject(new Error("left by a skipped test")); skip(); });
+test("next", () => {});
+test("timer", ({ skip }) => { setTimeout(() => { throw new Error("left by a timer"); }, 1); skip(); });
+test("before the skip", (context) => { setTimeout(() => { throw new Error("left before the skip"); }, 1); context.onTestFinished(() => { context.skip(); }); });
+test("a callback's timer", ({ onTestFinished, skip }) => { onTestFinished(() => { setTimeout(() => { throw new Error("left by a callback"); }, 1); }); skip(); });
+test("job", ({ skip }) => { queueMicrotask(() => { throw new Error("left by a job"); }); skip(); });
+`), 1, [1, 0, 5, 5], ["a skipped test", "a timer", "before the skip", "a callback", "a job"].map((by) => `Uncaught exception outside a test: Error: left ${by.startsWith("before") ? by : `by ${by}`}`));
+
+    // skip's own error is no failure wherever it ends up: a promise nobody waits for, a timer, a job, a suite's hook,
+    // or a test that a deadline ended while the next one runs
+    check("skips nobody waits for", run("unawaited.test.js", `
+let kept;
+test("keeps", (context) => { kept = context; });
+test("promise", ({ skip }) => { Promise.resolve().then(() => skip()); });
+test("async function", ({ skip }) => { (async () => { await null; skip(); })(); });
+test("timer", ({ skip }) => { setTimeout(skip, 1); });
+test("job", ({ skip }) => { queueMicrotask(() => skip()); });
+test("beside a failure", ({ skip }) => { Promise.resolve().then(() => skip()); Promise.reject(new Error("a real one")); });
+describe("beforeAll", () => { beforeAll(() => kept.skip()); afterAll(() => {}); test("skipped with it", () => { throw new Error("no"); }); });
+describe("afterAll", () => { afterAll(() => kept.skip()); test("passes", () => {}); });
+`), 1, [2, 0, 6, 1], ["Uncaught exception outside a test: Error: a real one"]);
+    // Nor does an error lose or gain that mark at a memory refusal, which counts in the same flags of its error how
+    // many refusals ago it was (#3965): however many follow, a refusal nobody caught fails the file and a skip does not.
+    for (const after of [0, 1, 2, 3]) {
+      check(`a skip and a refusal, ${after} refusals later`, run("refusals.test.js", `
+const keep = Array.from({ length: 40 }, () => new ArrayBuffer(262144));
+const refusal = () => { try { return new Uint8Array(12000000); } catch (error) { return error; } };
+const errors = [];
+test("skips", ({ skip }) => { try { skip(); } catch (error) { errors.push(error); throw error; } });
+test("refused", () => {
+  errors.push(refusal());
+  for (const _ of Array(${after})) expect(refusal()).toBeInstanceOf(RangeError);
+  for (const error of errors) Promise.reject(error);
+});
+`, ["--max-memory=16777216"]), 1, [0, 1, 1, 0], ["Test \"refused\": unhandled promise rejection: RangeError: Array buffer allocation of 12000000 bytes exceeds the memory limit of 16777216 bytes"]);
+    }
+    // nor after the last test: a promise or a job that takes any number of turns, what the file's afterAll left in a
+    // timeout or interval; a real error after it still fails the file
+    const turns = (count: number) => `
+let kept;
+test("first", (context) => { kept = context; });
+test("last", ({ skip }) => {
+  const after = (turns, call) => { queueMicrotask(turns === 0 ? call : () => after(turns - 1, call)); };
+  (async () => { for (const turn of Array.from({ length: ${count} })) await turn; skip(); })();
+  after(${count}, () => skip());
+});
+afterAll(() => { setTimeout(() => kept.skip(), 1); setInterval(() => kept.skip(), 1); });
+`;
+    for (const count of [10, 40, 400]) {
+      const late = run("turns.test.js", turns(count));
+      if (late.exit !== 0 || late.failures.length > 0)
+        throw new Error(`TestRunner should end a file whose last test skips ${count} turns late without a failure, got ${JSON.stringify(late, null, 2)}`);
+    }
+    for (const [by, code] of [
+      ["a timer", 'afterAll(() => { setTimeout(() => { throw new Error("real"); }, 5); });'],
+      ["a job", 'afterAll(() => { setTimeout(() => { queueMicrotask(() => kept.skip()); queueMicrotask(() => { throw new Error("real"); }); }, 5); });'],
+      ["a rejection", 'afterAll(() => { setTimeout(() => { Promise.reject(new Error("real")); }, 5); });'],
+    ]) {
+      const late = run("real.test.js", turns(20) + code);
+      if (late.exit !== 1 || late.failures.length !== 1 || !late.failures[0].endsWith("Error: real"))
+        throw new Error(`TestRunner should report the error of ${by} after a late skip, got ${JSON.stringify(late, null, 2)}`);
+    }
+    check("a skip after the deadline", run("overdue.test.js", `
+const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };
+let resume;
+test("overdue", async ({ skip }) => { await new Promise((resolve) => { resume = resolve; Promise.resolve().then(() => { for (const _ of endless); }); }); skip(); });
+test("healthy", async () => { resume(); await null; await null; });
+`, ["--test-timeout=300"]), 1, [1, 1, 0, 0], ['Test "overdue": TIMEOUT after 300ms']);
+
+    // a context kept from an ended test cannot silence that test's later failure
+    check("a late skip and a late failure", run("silenced.test.js", `
+let kept, soft;
+test("ended", (context) => { kept = context; soft = expect.soft(1); });
+test("later", () => { try { kept.skip(); } catch {} soft.toBe(2); });
+`), 1, [1, 1, 0, 0], ['Test "ended": Expected 1 to be 2']);
+    // nor does skip hide what a soft assertion of its test finds later (Vitest reports that only when it has not sent
+    // the test's result yet)
+    check("a late failure of a skipped test", run("late-soft.test.js", `
+let soft, settle;
+test("skipped", ({ skip }) => { soft = expect.soft(1); expect.soft(new Promise((resolve) => { settle = resolve; })).resolves.toBe(4); skip(); });
+test("later", async () => { soft.toBe(2); settle(3); });
+`), 1, [1, 1, 0, 0], ['Test "skipped": Expected 1 to be 2', 'Test "skipped": Expected 3 to be 4']);
+
+    // the snapshots of a test that is skipped this time are not obsolete
+    const snapshots = (skips: boolean) => `
+test("kept", ({ skip }) => { ${skips ? "skip();" : ""} expect("value").toMatchSnapshot(); });
+test("other", () => { expect(1).toMatchSnapshot(); });
+`;
+    check("snapshots written", run("snap.test.js", snapshots(false), ["--update-snapshots"]), 0, [2, 0, 0, 0], []);
+    const stored = join(tmp, "__snapshots__", "snap.test.js.snap"), before = readFileSync(stored, "utf-8");
+    check("snapshots of a skipped test", run("snap.test.js", snapshots(true), ["--update-snapshots"]), 0, [1, 0, 1, 0], []);
+    if (!before.includes("kept 1") || readFileSync(stored, "utf-8") !== before)
+      throw new Error(`TestRunner should keep the snapshots of a test its context skipped, got ${readFileSync(stored, "utf-8")} from ${before}`);
+
+    // a deadline and a wait nothing can settle fail a test: its onTestFailed callbacks run, and one can still skip it
+    const spin = "const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };\nconst spin = () => { for (const _ of endless); };";
+    check("tests that did not end", run("late.test.js", `
+const seen = [];
+${spin}
+test("deadline", ({ onTestFailed }) => { onTestFailed(({ task }) => { seen.push(task.name + " " + task.result.errors.length); }); spin(); });
+test("stuck", async ({ onTestFailed }) => { onTestFailed(({ task }) => { seen.push(task.name + " " + task.result.errors.length); }); await new Promise(() => {}); });
+test("skipped", ({ onTestFailed, skip }) => { onTestFailed(() => skip()); spin(); });
+test("log", () => { expect(seen).toEqual(["deadline 1", "stuck 1"]); });
+`, ["--test-timeout=300"]), 1, [1, 2, 1, 0], [
+      'Test "deadline": TIMEOUT after 300ms',
+      'Test "stuck": Test did not finish: it waits on work that never comes',
+    ]);
+
+    // what such a test left before the deadline or in a callback fails the file when it is skipped, and the error that
+    // the deadline ended its async functions with does not
+    check("skipped tests that did not end", run("late-left.test.js", `
+${spin}
+const skipped = (name, body) => test(name, async (context) => { context.onTestFailed(() => context.skip()); await body(context); });
+skipped("rejection", () => { Promise.reject(new Error("left before the deadline")); spin(); });
+skipped("timer", () => new Promise(() => { setTimeout(() => { throw new Error("thrown before the deadline"); }, 1); setTimeout(spin, 2); }));
+skipped("callback", ({ onTestFailed }) => { onTestFailed(() => { Promise.reject(new Error("left by a callback")); }); spin(); });
+skipped("stuck", () => { Promise.reject(new Error("left before the wait")); return new Promise(() => {}); });
+skipped("awaited", async () => { await null; spin(); });
+skipped("not awaited", () => { (async () => { await null; spin(); })(); return new Promise(() => {}); });
+skipped("job", () => { Promise.resolve().then(spin); return new Promise(() => {}); });
+test("next", () => {});
+`, ["--test-timeout=200"]), 1, [1, 0, 7, 4], ["left before the deadline", "thrown before the deadline", "left by a callback", "left before the wait"].map((text) => `Uncaught exception outside a test: Error: ${text}`));
+    // (the timeout stays the failure of a test that is not skipped)
+    check("a test that left an error and did not end", run("late-failed.test.js", `
+${spin}
+test("both", () => { Promise.reject(new Error("left")); spin(); });
+test("next", () => {});
+`, ["--test-timeout=200"]), 1, [1, 1, 0, 0], ['Test "both": TIMEOUT after 200ms']);
+
+    // onTestFailed runs for a test that only what it left failed
+    check("a failure after the test", run("after.test.js", `
+const seen = [];
+test("timer", ({ onTestFailed }) => { onTestFailed(() => { seen.push("timer"); }); setTimeout(() => { throw new Error("late"); }, 1); });
+test("rejection", ({ onTestFailed }) => { onTestFailed(() => { seen.push("rejection"); }); Promise.reject(new Error("left")); });
+test("passes", ({ onTestFailed }) => { onTestFailed(() => { seen.push("no"); }); });
+test("log", () => { expect(seen).toEqual(["timer", "rejection"]); });
+`), 1, [2, 2, 0, 0], [
+      'Test "timer": uncaught exception in a timer callback: Error: late',
+      'Test "rejection": unhandled promise rejection: Error: left',
+    ]);
+
+    // what such callbacks leave is their test's too, not the next one's
+    check("what a late callback left", run("after-left.test.js", `
+const late = (name, callback) => test(name, ({ onTestFailed }) => { onTestFailed(callback); Promise.reject(new Error("left by " + name)); });
+late("job", () => { queueMicrotask(() => { throw new Error("no"); }); });
+test("innocent", () => {});
+late("rejection", () => { Promise.reject(new Error("no")); });
+test("innocent too", () => {});
+late("skip", (context) => { Promise.reject(new Error("left by its callback")); context.skip(); });
+test("innocent as well", () => {});
+`), 1, [3, 2, 1, 2], [
+      'Test "job": unhandled promise rejection: Error: left by job',
+      'Test "rejection": unhandled promise rejection: Error: left by rejection',
+      "Uncaught exception outside a test: Error: left by skip",
+      "Uncaught exception outside a test: Error: left by its callback",
+    ]);
+
+    // what a test does to its context or task changes no other's report
+    check("a context its test broke", run("broken.test.js", `
+const seen = [];
+const says = ({ onTestFinished, onTestFailed }, name) => { onTestFinished(() => { seen.push(name + " finished"); }); onTestFailed(() => { seen.push(name + " failed"); }); };
+test("frozen", (context) => { says(context, "frozen"); [context, context.task, context.task.result].forEach(Object.freeze); throw new Error("frozen boom"); });
+test("replaced", (context) => { says(context, "replaced"); context.task.result = null; context.task = 1; context.onTestFinished = 2; throw new Error("replaced boom"); });
+test("errors", (context) => { says(context, "errors"); expect.soft(1).toBe(2); Object.freeze(context.task.result.errors); throw new Error("errors boom"); });
+test("state", (context) => { says(context, "state"); context.task.result.state = "fail"; });
+test("log", () => { expect(seen).toEqual(["frozen finished", "frozen failed", "replaced finished", "replaced failed", "errors finished", "errors failed", "state finished"]); });
+`), 1, [2, 3, 0, 0], [
+      'Test "frozen": Error: frozen boom',
+      'Test "replaced": Error: replaced boom',
+      'Test "errors": Expected 1 to be 2',
+      'Test "errors": Error: errors boom',
+    ]);
+
+    // the context takes nothing from the calls a test can make
+    const depth = (args: string[]) => run("depth.test.js", `
+const calls = () => { let n = 0; const recurse = () => { n++; recurse(); }; try { recurse(); } catch {} return n; };
+let without;
+test("no parameter", () => { without = calls(); });
+test("its context", (context) => { const own = calls(); expect(typeof context.skip).toBe("function"); expect(own).toBe(without); });
+`, args);
+    check("nested calls", depth([]), 0, [2, 0, 0, 0], []);
+    check("nested calls under --max-stack", depth(["--max-stack=1000"]), 0, [2, 0, 0, 0], []);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a teardown has the work pending when a hook failed, and one nothing can settle fails alone...", async () => {
   // ADR 0418. What the same files do in Vitest is compared in
   // scripts/differential/f-lifecycle.test.js, but for the waits nothing can
@@ -25436,7 +25654,7 @@ await section("Loader: goccia:test is importable and injects no globals...", asy
         "",
         "// Importing the module must not publish anything globally.",
         'for (const name of ["describe", "test", "it", "expect", "mock", "spyOn",',
-        '  "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished",',
+        '  "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished", "onTestFailed",',
         '  "runTests", "__gocciaTest262Describe", "__gocciaTest262Test"]) {',
         "  if (globalThis[name] !== undefined)",
         '    throw new Error("leaked testing global: " + name);',
@@ -25659,7 +25877,7 @@ await section("TestRunner: globals stay injected and share the imported registry
         'describe("runner globals", () => {',
         '  test("the whole API is global", () => {',
         '    for (const name of ["describe", "test", "it", "expect", "mock", "spyOn",',
-        '      "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished",',
+        '      "beforeAll", "beforeEach", "afterEach", "afterAll", "onTestFinished", "onTestFailed",',
         '      "runTests", "__gocciaTest262Describe", "__gocciaTest262Test"]) {',
         '      expect(typeof globalThis[name]).toBe("function");',
         "    }",

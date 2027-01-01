@@ -1,6 +1,6 @@
 # Test Framework API
 
-<!-- doc-length-limit: 884 -->
+<!-- doc-length-limit: 930 -->
 
 *Assertions, mocks, lifecycle hooks, async patterns, and cross-runtime compatibility.*
 
@@ -50,7 +50,7 @@ Nested `describe` blocks compose their suite names with ` > ` separators. In the
 import { describe, expect, mock, spyOn, test } from "goccia:test";
 ```
 
-The module exports everything the globals do — `describe`, `test`, `it`, `expect`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`, `mock`, `spyOn`, and `runTests` — and the imported `test` and `describe` carry their modifiers (`.each`, `.for`, `.skip`, `.only`, `.todo`, `.skipIf`, `.runIf`). Both spellings drive the same registry, so a mock created through the import is assertable through the global `expect` and the other way round.
+The module exports everything the globals do — `describe`, `test`, `it`, `expect`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`, `onTestFailed`, `mock`, `spyOn`, and `runTests` — and the imported `test` and `describe` carry their modifiers (`.each`, `.for`, `.skip`, `.only`, `.todo`, `.skipIf`, `.runIf`). Both spellings drive the same registry, so a mock created through the import is assertable through the global `expect` and the other way round.
 
 #### Availability per binary
 
@@ -393,6 +393,7 @@ All mock matchers use deep equality for argument and return value comparison: th
 | `afterEach(fn)` | Suite (inherited) | After each test | Last to first, the inner suite's first |
 | `afterAll(fn)` | Suite | Once after all tests in the suite | Last to first |
 | `onTestFinished(fn)` | Current test | After afterEach, only for the current test | Last to first |
+| `onTestFailed(fn)` | Current test | After onTestFinished, when the test has failed | Last to first |
 
 ```javascript
 describe("with setup", () => {
@@ -432,7 +433,7 @@ test("temporary resource", () => {
 });
 ```
 
-Callbacks are scoped to the current test --- they do not leak to subsequent tests. A suite's hooks are registered before its tests run: one registered later, in a test or in another hook, is never called, and neither is an `onTestFinished` callback registered by another.
+Callbacks are scoped to the current test --- they do not leak to subsequent tests, and registering one where no test runs throws. Each test and its hooks get a [context](testing-context.md), which has both and can skip the test. A suite's hooks are registered before its tests run: one registered later, in a test or in another hook, is never called, and neither is an `onTestFinished` callback registered by another.
 
 A function that a `beforeAll` or `beforeEach` hook returns, or its promise resolves to, is that hook's cleanup, as in Vitest 4.1.10. A test's cleanups run last to first after its `afterEach` hooks and before its `onTestFinished` callbacks, and one that throws fails the test; a suite's run last to first after its `afterAll` hooks, and one that throws fails the file. Any other value a hook returns is ignored. Hooks and cleanups can be `async`:
 
@@ -486,7 +487,7 @@ test.for([
 });
 ```
 
-`test.each` and `describe.each` spread each row into the arguments when every row of the table is an array, and otherwise pass every row whole, an array included, as Vitest 4.1.10 does. A hole in the table is no row. A table that is no array is read through its own `every` and `forEach`, each called once when a test or suite is registered from it, and one without them fails then with a `TypeError`. A tagged template's names are its first line with every space taken out, split at `|`; each full set of values after them is a row, an object with those names, and values that fill no whole row are dropped. Any array followed by more arguments is read as a template, and a template with no values is a table of one string. `.each` takes `.skip`, `.only` and `.todo` on both `test` and `describe`. `test.for` and `describe.for` read a table through its `forEach` alone, so one needs no `every`, take a template as `test.each` and `describe.each` do, and fill the title the same way, but pass each case whole as the one argument, an array included, as in Vitest 4.1.10. A case that is `null` or `undefined` fills no placeholder. A `test.for` test gets the test's context as its second argument. The context has `expect` and `onTestFinished`, the global ones, so its `expect` shares the count `expect.assertions` reads, where Vitest's context has an `expect` of its own; Vitest's `task`, `skip`, `onTestFailed`, `signal`, `annotate` and fixtures are not there. Both take `.skip`, `.only` and `.todo` (`test.skip.for(…)`, `describe.only.for(…)`). Vitest 4.1.10 honors those on `test.for` and ignores them on `describe.for`, which registers its suites as a plain `describe.for` would; this library honors them on both.
+`test.each` and `describe.each` spread each row into the arguments when every row of the table is an array, and otherwise pass every row whole, an array included, as Vitest 4.1.10 does. A hole in the table is no row. A table that is no array is read through its own `every` and `forEach`, each called once when a test or suite is registered from it, and one without them fails then with a `TypeError`. A tagged template's names are its first line with every space taken out, split at `|`; each full set of values after them is a row, an object with those names, and values that fill no whole row are dropped. Any array followed by more arguments is read as a template, and a template with no values is a table of one string. `.each` takes `.skip`, `.only` and `.todo` on both `test` and `describe`. `test.for` and `describe.for` read a table through its `forEach` alone, so one needs no `every`, take a template as `test.each` and `describe.each` do, and fill the title the same way, but pass each case whole as the one argument, an array included, as in Vitest 4.1.10. A case that is `null` or `undefined` fills no placeholder. A `test.for` test gets the [test's context](testing-context.md) as its second argument. Both take `.skip`, `.only` and `.todo` (`test.skip.for(…)`, `describe.only.for(…)`). Vitest 4.1.10 honors those on `test.for` and ignores them on `describe.for`, which registers its suites as a plain `describe.for` would; this library honors them on both.
 
 A `test.each` or `describe.each` title is filled as Vitest 4.1.10's is, under which an external snapshot is stored ([Snapshot Testing](testing.md#snapshot-testing)): `%s` calls a value's own `toString` and prints `-0` and `12n`, an array `1,2,3`, a `Map` `Map{ 1 => 2 }`; `%o` and `%O` print with loupe, a string quoted, and `$name`, `$a.b` and a tagged template's names as chai's message does, cut near 40 characters as `{ a: 1, b: 2, c: 3, d: 4, e: 5, …(3) }`; `%c` takes a value and prints nothing; a placeholder past the last value prints `undefined`; and `%%` prints `%` followed by the next value, which it uses up. Each reads getters and traps as Vitest's does, and an error one of them throws ends the `test.each` call, as in Vitest. A `Date` under `%s` prints without its time zone's name, as the engine's `Date.prototype.toString` writes it. Which tests run is decided as Vitest 4.1.10's collector decides it. Every `describe` calls its function while the file is collected, `describe.todo` and `describe.skip` included: each test in a todo suite, at any depth, is todo unless it has a mode of its own (`test.skip`, `test.only`), each in a skipped suite is skipped unless it is `test.todo`, and neither runs its hooks. A suite inside one with a mode of its own (`.skip`, `.todo` or `.only`) keeps it, and its tests are skipped, its todo tests todo. With any `.only` in the file, the innermost `.only` of each suite runs: a `describe.only` runs all its tests only when nothing inside it is `.only`, and a `.only` inside a todo or skipped suite does not run, though the rest of the file is still skipped. A suite none of whose tests runs runs no hooks. `test.todo(name, fn)` keeps a function it never calls. A todo test prints a `📝 … TODO` line and is counted with the skipped tests in the summary and the JSON report.
 

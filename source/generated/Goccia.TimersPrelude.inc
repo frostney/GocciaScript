@@ -259,10 +259,12 @@ const
     '    const saved = n.asyncGet();'#10 +
     '    n.asyncSet(t.ctx);'#10 +
     '    // a real timer''s callback is invoked with "report" (HTML): an exception no error listener cancels is thrown on;'#10 +
-    '    // a fake timer''s is rethrown at the advance, as Vitest''s are (ADR 0260)'#10 +
+    '    // a fake timer''s is rethrown at the advance, as Vitest''s are (ADR 0260). The error a test''s skip throws is reported'#10 +
+    '    // nowhere (Goccia.HostAPI Work_MarkNoFailure)'#10 +
     '    try {'#10 +
     '      if (fake) ReflectApply(t.fn, undefined, t.args);'#10 +
-    '      else try { ReflectApply(t.fn, undefined, t.args); } catch (e) { reportOrThrow(e); }'#10 +
+    '      else try { ReflectApply(t.fn, undefined, t.args); }'#10 +
+    '      catch (e) { if (shared.work === undefined || !shared.work.isNoFailure(e)) reportOrThrow(e); }'#10 +
     '    } finally {'#10 +
     '      n.asyncSet(saved);'#10 +
     '      taskNesting = outer;'#10 +
@@ -593,7 +595,7 @@ const
     '    discard();'#10 +
     '    hostTasks.length = 0;'#10 +
     '  }'#10 +
-    '  // the test runner''s hooks: fn called with owner in the async context, which what fn starts keeps, whenever it starts it'#10 +
+    '  // the test runner''s hooks: fn called with args and with owner in the async context, which what fn starts keeps, whenever it starts it'#10 +
     '  // (Goccia.Promise). A context that fn entered (enterWith) stays, without the owner'#10 +
     '  const OWNER = {};'#10 +
     '  function ownerOf(ctx) { return ctx === undefined ? undefined : MapPrototypeGet(ctx, OWNER); }'#10 +
@@ -604,11 +606,11 @@ const
     '    if (owner !== undefined) MapPrototypeSet(next, OWNER, owner);'#10 +
     '    return next;'#10 +
     '  }'#10 +
-    '  function callOwned(owner, fn) {'#10 +
+    '  function callOwned(owner, fn, args) {'#10 +
     '    const saved = n.asyncGet();'#10 +
     '    const own = ownedBy(saved, owner);'#10 +
     '    n.asyncSet(own);'#10 +
-    '    try { return fn(); } finally {'#10 +
+    '    try { return ReflectApply(fn, undefined, args); } finally {'#10 +
     '      const left = n.asyncGet();'#10 +
     '      n.asyncSet(left === own ? saved : left === undefined ? left : ownedBy(left, undefined));'#10 +
     '    }'#10 +

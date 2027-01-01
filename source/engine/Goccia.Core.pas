@@ -64,7 +64,7 @@ const
   okFunction = 2;   { bytecode closure: Native = PFuncTemplate, Aux2 = upvalue array }
   okNative = 3;     { native function: Native = TNativeFn, Aux1 = data }
   okBound = 4;      { Aux1 = target, Aux2 = value array [this, args...] }
-  okError = 5;
+  okError = 5;      { OFlags ofNoFailure: thrown to end something, and no failure where nothing catches it }
   okBoolean = 6; okNumber = 7; okStringObj = 8;  { Aux1 = primitive }
   okArguments = 9;
   okModuleNS = 24;       { a module namespace (10.4.6): Aux1 = [key, cell, ...] sorted by key; Goccia.Modules }
@@ -90,6 +90,7 @@ const
     collection sets to GCMajorCount when it finds the RegExp alive: the patterns it leaves unset are freed }
   okRegExp = 17;
   { 29: Goccia.RegExpV's RegExp String Iterator (okRegExpStrIter) }
+  ofNoFailure = 4;  { an error the host does not report when nothing catches it (IsNoFailure) }
   { a memory refusal's error: how many of the next marks leave it out (HeapHeldMark), counted down there }
   ofRefusal = 3;
   ofBigLen = 32;    { an array whose length is past its dense elements (see ArrayLength) }
@@ -791,6 +792,7 @@ function NewUpval: PUpval;
 function NewAccessor(Getter, Setter: TValue): PAccessor;
 function KindFlags(O: PObj): Byte; inline;
 procedure SetKindFlags(O: PObj; Code: Byte); inline;
+function IsNoFailure(V: TValue): Boolean;
 function GetSlot(O: PObj; I: Integer): TValue; inline;
 procedure SetSlot(O: PObj; I: Integer; V: TValue); inline;
 function AddProperty(O: PObj; Key: PStr; V: TValue; Flags: Byte): Integer;
@@ -5269,6 +5271,11 @@ end;
 procedure SetKindFlags(O: PObj; Code: Byte); inline;
 begin
   O^.OFlags := (O^.OFlags and ofObjectBits) or Code;
+end;
+
+function IsNoFailure(V: TValue): Boolean;
+begin
+  Result := IsObject(V) and (ObjOf(V)^.OKind = okError) and (ObjOf(V)^.OFlags and ofNoFailure <> 0);
 end;
 
 function GetSlot(O: PObj; I: Integer): TValue; inline;

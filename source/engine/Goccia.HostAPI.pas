@@ -5853,7 +5853,7 @@ begin
 end;
 
 { work.unhandled(list): [true, reason] for the first promise of the list work.take gave that still has no handler,
-  else [false] }
+  else [false]. The list no longer keeps it nor those before it, so the next call goes on behind it }
 function Work_Unhandled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Reason: TValue; Found: Boolean;
 begin
@@ -5870,6 +5870,23 @@ var E: TValue; Found: Boolean;
 begin
   if (Argc >= 1) and (Args[1] = VTrue) then Found := TakeJobErrors(E) else Found := TakeJobError(E);
   Res := FoundPair(Found, E);
+  Result := True;
+end;
+
+{ work.markNoFailure(error), work.isNoFailure(value): an error thrown to end something, as a test's skip throws one. A
+  promise rejected with it, a queued callback or a timer that throws it is reported nowhere, after the tests' report
+  too }
+function Work_MarkNoFailure(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if (Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind = okError) then
+    ObjOf(Args[1])^.OFlags := ObjOf(Args[1])^.OFlags or ofNoFailure;
+  Res := VUndefined;
+  Result := True;
+end;
+
+function Work_IsNoFailure(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool((Argc >= 1) and IsNoFailure(Args[1]));
   Result := True;
 end;
 
@@ -5981,12 +5998,12 @@ begin
   Result := True;
 end;
 
-{ deadline.callTest(fn): a test function called with --max-stack counted from its own frame }
+{ deadline.callTest(fn, ...args): a test function called with args and with --max-stack counted from its own frame }
 function Test_CallTest(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   if (Argc < 1) or not IsCallable(Args[1]) then Exit(ThrowTypeError('callTest needs a function'));
   Res := VUndefined;
-  Result := CallRebased(Args[1], VUndefined, Res);
+  Result := CallRebased(Args[1], VUndefined, @Args[2], Argc - 1, Res);
 end;
 
 function InstallTestingAPI(var Err: UnicodeString): Boolean;
@@ -6032,6 +6049,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'rejectionsPending', Work_RejectionsPending, 0);
   DefineNative(RootAt(TempTop - 1), 'unhandled', Work_Unhandled, 1);
   DefineNative(RootAt(TempTop - 1), 'jobError', Work_JobError, 1);
+  DefineNative(RootAt(TempTop - 1), 'markNoFailure', Work_MarkNoFailure, 1);
+  DefineNative(RootAt(TempTop - 1), 'isNoFailure', Work_IsNoFailure, 1);
   DefineNative(RootAt(TempTop - 1), 'point', Work_Point, 0);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 3);
   DefineNative(RootAt(TempTop - 1), 'collected', Work_Collected, 0);

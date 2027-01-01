@@ -256,10 +256,12 @@
     const saved = n.asyncGet();
     n.asyncSet(t.ctx);
     // a real timer's callback is invoked with "report" (HTML): an exception no error listener cancels is thrown on;
-    // a fake timer's is rethrown at the advance, as Vitest's are (ADR 0260)
+    // a fake timer's is rethrown at the advance, as Vitest's are (ADR 0260). The error a test's skip throws is reported
+    // nowhere (Goccia.HostAPI Work_MarkNoFailure)
     try {
       if (fake) ReflectApply(t.fn, undefined, t.args);
-      else try { ReflectApply(t.fn, undefined, t.args); } catch (e) { reportOrThrow(e); }
+      else try { ReflectApply(t.fn, undefined, t.args); }
+      catch (e) { if (shared.work === undefined || !shared.work.isNoFailure(e)) reportOrThrow(e); }
     } finally {
       n.asyncSet(saved);
       taskNesting = outer;
@@ -590,7 +592,7 @@
     discard();
     hostTasks.length = 0;
   }
-  // the test runner's hooks: fn called with owner in the async context, which what fn starts keeps, whenever it starts it
+  // the test runner's hooks: fn called with args and with owner in the async context, which what fn starts keeps, whenever it starts it
   // (Goccia.Promise). A context that fn entered (enterWith) stays, without the owner
   const OWNER = {};
   function ownerOf(ctx) { return ctx === undefined ? undefined : MapPrototypeGet(ctx, OWNER); }
@@ -601,11 +603,11 @@
     if (owner !== undefined) MapPrototypeSet(next, OWNER, owner);
     return next;
   }
-  function callOwned(owner, fn) {
+  function callOwned(owner, fn, args) {
     const saved = n.asyncGet();
     const own = ownedBy(saved, owner);
     n.asyncSet(own);
-    try { return fn(); } finally {
+    try { return ReflectApply(fn, undefined, args); } finally {
       const left = n.asyncGet();
       n.asyncSet(left === own ? saved : left === undefined ? left : ownedBy(left, undefined));
     }
