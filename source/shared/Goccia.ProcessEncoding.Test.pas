@@ -267,7 +267,14 @@ procedure ReportArguments;
 var
   I: Integer;
   Character: Char;
+  Params: TLocaleParams;
 begin
+  Params := LocaleParams;
+  if High(Params) <> LocaleParamCount then
+    Write('LocaleParamCount gives ', LocaleParamCount);
+  for I := 0 to High(Params) do
+    if Params[I] <> LocaleParamStr(I) then
+      Write('LocaleParams differs at ', I);
   for I := 2 to LocaleParamCount do
   begin
     for Character in LocaleParamStr(I) do

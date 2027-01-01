@@ -45,6 +45,10 @@ unit Goccia.ProcessEncoding;
 
 interface
 
+type
+  { The command line's arguments as text, the program's own path first }
+  TLocaleParams = array of string;
+
 { The code page the system exchanges text in on Linux and macOS: the
   console's, the command line's and the environment's, as the locale names
   it (UTF-8, ASCII, ISO-8859-1 or ISO-8859-15). File names are UTF-8 whatever
@@ -103,6 +107,11 @@ function EnvironmentHostPath(const AName: string): string;
   UTF-8. On Windows the argument's UTF-16 as the system gave it, an unpaired
   surrogate included. }
 function LocaleParamStr(const AIndex: Integer): string;
+
+{ LocaleParamStr(0) to LocaleParamStr(LocaleParamCount). On Windows each of the
+  three splits the whole line again, so a program that takes many arguments
+  reads them with this one. }
+function LocaleParams: TLocaleParams;
 
 implementation
 
@@ -249,44 +258,42 @@ function CommandLineToArgvW(ACommandLine: PWideChar;
   AArgumentCount: PInteger): PWideCharPointer; stdcall;
   external 'shell32' name 'CommandLineToArgvW';
 
-var
-  { The command line as CommandLineToArgvW splits it, the program's name
-    first; empty until the first argument is asked for }
-  GArguments: array of string;
-
-procedure ReadArguments;
+function LocaleParams: TLocaleParams;
 var
   Arguments, Argument: PWideCharPointer;
   Count, I: Integer;
 begin
-  if Length(GArguments) > 0 then
-    Exit;
+  Result := nil;
   Arguments := CommandLineToArgvW(GetCommandLineW, @Count);
   if not Assigned(Arguments) then
     RaiseLastOSError;
-  SetLength(GArguments, Count);
-  Argument := Arguments;
-  for I := 0 to High(GArguments) do
-  begin
-    GArguments[I] := string(Argument^);
-    Inc(Argument);
+  try
+    SetLength(Result, Count);
+    Argument := Arguments;
+    for I := 0 to High(Result) do
+    begin
+      Result[I] := string(Argument^);
+      Inc(Argument);
+    end;
+  finally
+    LocalFree(HLOCAL(Arguments));
   end;
-  LocalFree(HLOCAL(Arguments));
+  Result[0] := ParamStr(0);
 end;
 
 function LocaleParamCount: Integer;
 begin
-  ReadArguments;
-  Result := High(GArguments);
+  Result := High(LocaleParams);
 end;
 
 function LocaleParamStr(const AIndex: Integer): string;
+var
+  Params: TLocaleParams;
 begin
-  if AIndex = 0 then
-    Exit(ParamStr(0));
-  if (AIndex < 0) or (AIndex > LocaleParamCount) then
+  Params := LocaleParams;
+  if (AIndex < 0) or (AIndex > High(Params)) then
     Exit('');
-  Result := GArguments[AIndex];
+  Result := Params[AIndex];
 end;
 
 function LocaleCodePage: TSystemCodePage;
@@ -1020,6 +1027,16 @@ begin
   {$ENDIF}
 end;
 
+function LocaleParams: TLocaleParams;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, LocaleParamCount + 1);
+  for I := 0 to High(Result) do
+    Result[I] := LocaleParamStr(I);
+end;
+
 procedure SetStdIOCodePage(var T: Text);
 begin
   case TextRec(T).Mode of
@@ -1087,6 +1104,16 @@ end;
 function LocaleParamStr(const AIndex: Integer): string;
 begin
   Result := ParamStr(AIndex);
+end;
+
+function LocaleParams: TLocaleParams;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, LocaleParamCount + 1);
+  for I := 0 to High(Result) do
+    Result[I] := LocaleParamStr(I);
 end;
 
 function LocaleCodePage: TSystemCodePage;

@@ -286,11 +286,13 @@ end;
 
 function GetCommandLineArguments: TCommandLineArguments;
 var
+  Params: TLocaleParams;
   I: Integer;
 begin
-  SetLength(Result, LocaleParamCount);
+  Params := LocaleParams;
+  SetLength(Result, High(Params));
   for I := 0 to High(Result) do
-    Result[I] := LocaleParamStr(I + 1);
+    Result[I] := Params[I + 1];
 end;
 
 function ParseCommandLine(const AOptions: TOptionArray;
