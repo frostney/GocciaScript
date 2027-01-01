@@ -2038,7 +2038,16 @@ var
 begin
   { As an engine does it, which keeps a quarter of the smallest stack free also
     where less than that stack can be used: Windows takes up to 40 KiB of it. }
-  TryGetThreadStackBounds(Bottom, Size);
+  WriteLn('RTL bottom ', HexStr(StackBottom), ' length ', StackLength, ' frame ', HexStr(NativeStackPosition, 16));
+  try
+    TryGetThreadStackBounds(Bottom, Size);
+  except
+    on E: Exception do
+    begin
+      WriteLn('bounds: ', E.ClassName, ' ', E.Message, ' ', BackTraceStrFunc(ExceptAddr));
+      raise;
+    end;
+  end;
   FScriptsEnd := Bottom + Max(Size, SMALLEST_NATIVE_STACK) div 4;
   WriteLn('usable ', Size, ', goes down to ', FScriptsEnd - Bottom, ', shell refuses below ', NativeStackWalkLimit - Bottom);
   GoDown;

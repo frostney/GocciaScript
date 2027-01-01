@@ -1,6 +1,10 @@
 unit Goccia.NativeStackBounds;
 
 {$I Goccia.inc}
+// Addresses of two stacks are subtracted here to see whether one holds the other's frame, and on Windows the runtime
+// library's StackBottom is below 0 for a thread whose stack is near the start of memory. A result that wraps is the
+// right one.
+{$overflowchecks off}
 {$IFDEF DARWIN}
   // For `external` after a variable, and only here does the compiler take it.
   {$MODESWITCH CVAR}
@@ -196,7 +200,7 @@ var
 begin
   if StackBottom = nil then
     Exit(True);
-  // (on 32-bit Windows the bottom can be below 0, and the sum is right again)
+  // (the bottom can be below 0, and the sum is right again)
   Recorded := NativeUInt(StackBottom) + StackLength;
   Result := (Recorded > ALow) and (Recorded <= AHigh);
 end;

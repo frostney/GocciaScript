@@ -8,7 +8,7 @@ permissions:
 jobs:
   shell:
     name: Shell tests (${{ matrix.target }})
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -29,17 +29,26 @@ jobs:
         uses: ./.github/actions/setup-lwpt
         with:
           target: ${{ matrix.target }}
-      - name: The test as it was
+      - name: A development build as it was
         continue-on-error: true
-        run: lwpt test --mode release source/shared/Goccia.SandboxShellBefore.Test.pas
-      - name: The test now, in both modes
+        run: |
+          sed -i '/overflowchecks off/d' source/shared/Goccia.NativeStackBounds.pas
+          lwpt test source/shared/Goccia.SandboxShell.Test.pas
+          git checkout source/shared/Goccia.NativeStackBounds.pas
+      - name: With the fix, in both modes
         if: always()
         run: |
+          git checkout source/shared/Goccia.NativeStackBounds.pas
           e=0
-          T="source/shared/Goccia.SandboxShell.Test.pas source/shared/Goccia.SandboxVirtualFileSystem.Test.pas source/shared/Goccia.SandboxHostInputs.Test.pas source/shared/Goccia.NativeStackBounds.Test.pas source/units/Goccia.Sandbox.Modules.Test.pas"
-          for i in 1 2 3; do lwpt test --mode release $T || e=1; done
-          lwpt test $T || e=1
+          T="source/shared/Goccia.SandboxShell.Test.pas source/shared/Goccia.SandboxVirtualFileSystem.Test.pas source/shared/Goccia.SandboxHostInputs.Test.pas source/shared/Goccia.NativeStackBounds.Test.pas source/units/Goccia.Sandbox.Modules.Test.pas source/units/Goccia.DataTree.Test.pas"
+          for i in 1 2 3; do lwpt test $T || e=1; done
+          lwpt test --mode release $T || e=1
           exit $e
       - name: What each run said
         if: always()
-        run: grep -rhE "usable|refusals|small native stack" .lwpt/sessions/*/logs || true
+        run: grep -rhE "RTL bottom|bounds:|usable|refusals|small native stack|needs no more of the stack" .lwpt/sessions/*/logs || true
+      - name: Every unit test as a development build
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 25
+        run: lwpt test
