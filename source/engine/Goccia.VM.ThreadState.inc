@@ -232,6 +232,7 @@ ThreadStateAdd(InjectedGLex, SizeOf(InjectedGLex), 'Goccia.VM.InjectedGLex');
 ThreadStateAdd(InjectedGLexCount, SizeOf(InjectedGLexCount), 'Goccia.VM.InjectedGLexCount');
 ThreadStateAdd(NativeRaising, SizeOf(NativeRaising), 'Goccia.VM.NativeRaising');
 ThreadStateAdd(SuggestionKey, SizeOf(SuggestionKey), 'Goccia.VM.SuggestionKey');
+ThreadStateAdd(FeatureKey, SizeOf(FeatureKey), 'Goccia.VM.FeatureKey');
 ThreadStateAdd(SuggestionKeyGen, SizeOf(SuggestionKeyGen), 'Goccia.VM.SuggestionKeyGen');
 ThreadStateAdd(HeaderNameKey, SizeOf(HeaderNameKey), 'Goccia.VM.HeaderNameKey');
 ThreadStateAdd(HeaderMessageKey, SizeOf(HeaderMessageKey), 'Goccia.VM.HeaderMessageKey');

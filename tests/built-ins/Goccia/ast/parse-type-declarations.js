@@ -370,7 +370,11 @@ describe("ast.parse type-level declarations", () => {
     ["an ambient const enum", "declare const enum Size", 'Expected "{" after enum name (2:1)'],
     ["an ambient namespace with a dotted name", "declare namespace Shapes.Solids", 'Expected "{" after namespace name (2:1)'],
     ["an ambient module named by an identifier", "declare module Shapes", 'Expected "{" after module name (2:1)'],
-    ["an ambient module named by a string", 'declare module "shapes"', 'Expected "{" or ";" after module name (2:1)'],
+    [
+      "an ambient module named by a string",
+      'declare module "shapes"',
+      'Expected "{" or ";" after module name (automatic semicolon insertion is off by default) (2:1)',
+    ],
   ];
   const ambientWithoutBodyViews = [
     ["statements", {}],

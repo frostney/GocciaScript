@@ -151,7 +151,7 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_error_status(const goccia_error *err
 /* What the script threw, for GOCCIA_THROWN, or no value. The error holds it: goccia_ref it to keep it longer. */
 GOCCIA_API void GOCCIA_CALL goccia_error_value(const goccia_error *error, goccia_value *value);
 
-/* The error's name, such as "TypeError" or "SyntaxError", or "" when it is no error of the script's. This and the three
+/* The error's name, such as "TypeError" or "SyntaxError", or "" when it is no error of the script's. This and the four
    texts below are never NULL, belong to the error and go with it. `length` may be NULL. */
 GOCCIA_API const char *GOCCIA_CALL goccia_error_name(const goccia_error *error, size_t *length);
 
@@ -163,6 +163,11 @@ GOCCIA_API const char *GOCCIA_CALL goccia_error_stack(const goccia_error *error,
 
 /* The name of the source it was made in, or "". */
 GOCCIA_API const char *GOCCIA_CALL goccia_error_file(const goccia_error *error, size_t *length);
+
+/* When a language feature that is off is why the script failed, and turning it on gets the script past this error, the
+   switch that does, by the name that goccia_config_set_language takes, such as "compat-var". Otherwise "", also for what
+   "compat-annex-b" turns on. */
+GOCCIA_API const char *GOCCIA_CALL goccia_error_feature(const goccia_error *error, size_t *length);
 
 /* Its line there, from 1, or 0 when it is unknown. */
 GOCCIA_API int32_t GOCCIA_CALL goccia_error_line(const goccia_error *error);
@@ -810,6 +815,7 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_file_list(goccia_engine engine, gocc
   X(goccia_error_message) \
   X(goccia_error_stack) \
   X(goccia_error_file) \
+  X(goccia_error_feature) \
   X(goccia_error_line) \
   X(goccia_error_column) \
   X(goccia_config_new) \

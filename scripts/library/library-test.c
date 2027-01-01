@@ -151,7 +151,7 @@ static const char *library_path;
     goccia_error *error_ = NULL;                                             \
     goccia_status status_ = lib.function(__VA_ARGS__, &error_);              \
     if (status_ != (wanted) || lib.goccia_error_status(error_) != (wanted) || \
-        !*lib.goccia_error_message(error_, NULL))                            \
+        !*lib.goccia_error_message(error_, NULL) || *lib.goccia_error_feature(error_, NULL)) \
       fail_call(#function, wanted, status_, error_);                         \
     lib.goccia_error_free(error_);                                           \
     status_ = lib.function(__VA_ARGS__, NULL);                               \
@@ -1040,6 +1040,7 @@ static void errors_in_detail(void) {
   if (status != GOCCIA_THROWN || lib.goccia_error_status(error) != status) fail("the run returned %d", status);
   if (strcmp(lib.goccia_error_name(error, NULL), "RangeError") || strcmp(lib.goccia_error_message(error, NULL), "too far"))
     fail("the error is %s: %s", lib.goccia_error_name(error, NULL), lib.goccia_error_message(error, NULL));
+  if (*lib.goccia_error_feature(error, NULL)) fail("the error names %s", lib.goccia_error_feature(error, NULL));
   if (!strstr(lib.goccia_error_stack(error, NULL), "make")) fail("the stack is: %s", lib.goccia_error_stack(error, NULL));
   if (!strstr(lib.goccia_error_file(error, NULL), "made.js") || lib.goccia_error_line(error) != 2 ||
       lib.goccia_error_column(error) < 1)
@@ -1061,6 +1062,76 @@ static void errors_in_detail(void) {
   if (status != GOCCIA_THROWN || *lib.goccia_error_name(later, NULL) || strcmp(lib.goccia_error_message(later, NULL), "42"))
     fail("throw 42 gave %d and %s", status, lib.goccia_error_message(later, NULL));
   lib.goccia_error_free(later);
+}
+
+/* an error for a feature that is off names its switch: each source runs once the switches named one after the other
+   are on, and an error that no switch settles names none */
+static void switches_named_by_errors(void) {
+  static const struct {
+    const char *source;
+    goccia_source kind;
+    const char *named, *result;
+  } CASES[] = {
+      {"let a = 1\nlet b = 2\na + b;", GOCCIA_SOURCE_SCRIPT, "compat-asi ", "3"},
+      {"var v = 1; v;", GOCCIA_SOURCE_SCRIPT, "compat-var ", "1"},
+      {"function f() { return 1; } f();", GOCCIA_SOURCE_SCRIPT, "compat-function ", "1"},
+      {"let n = 0; for (let i = 0; i < 3; i++) n += i; n;", GOCCIA_SOURCE_SCRIPT, "compat-traditional-for-loop ", "3"},
+      {"for (var i = 0; i < 3; i++) {} i;", GOCCIA_SOURCE_SCRIPT, "compat-var compat-traditional-for-loop ", "3"},
+      {"for (var k in { a: 1 }) {} k;", GOCCIA_SOURCE_SCRIPT, "compat-var compat-for-in-loop ", "a"},
+      {"for (var x of [1, 2]) {} x;", GOCCIA_SOURCE_SCRIPT, "compat-var ", "2"},
+      {"let n = 0; while (n < 3) { n++; } n;", GOCCIA_SOURCE_SCRIPT, "compat-while-loops ", "3"},
+      {"const one = '1'; 1 == one;", GOCCIA_SOURCE_SCRIPT, "compat-loose-equality ", "true"},
+      {"outer: for (const x of [1]) { break outer; } 1;", GOCCIA_SOURCE_SCRIPT, "compat-label ", "1"},
+      {"with ({ w: 6 }) { w; }", GOCCIA_SOURCE_SCRIPT, "compat-non-strict-mode ", "6"},
+      {"({ m() { return arguments.length; } }).m(1, 2);", GOCCIA_SOURCE_SCRIPT, "compat-arguments-object ", "2"},
+      {"({ m() { return () => arguments.length; } }).m(1, 2)();", GOCCIA_SOURCE_SCRIPT, "compat-arguments-object ", "2"},
+      {"var o = { m() { return arguments[0]; } }\no.m(4) == '4';", GOCCIA_SOURCE_SCRIPT,
+       "compat-var compat-asi compat-loose-equality compat-arguments-object ", "true"},
+      {"const a = 1 2;", GOCCIA_SOURCE_SCRIPT, "", NULL},
+      {"1 +", GOCCIA_SOURCE_SCRIPT, "", NULL},
+      {"arguments;", GOCCIA_SOURCE_SCRIPT, "", NULL},
+      {"(() => arguments)();", GOCCIA_SOURCE_SCRIPT, "", NULL},
+      {"({ m() { return missing; } }).m();", GOCCIA_SOURCE_SCRIPT, "", NULL},
+      {"with ({ w: 6 }) { w; }", GOCCIA_SOURCE_MODULE, "", NULL},
+  };
+  size_t i;
+  for (i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+    char named[256] = "";
+    goccia_config *config = NULL;
+    WORKS(goccia_config_new, &config);
+    for (;;) {
+      goccia_engine engine;
+      goccia_value value;
+      goccia_error *error = NULL;
+      goccia_status status;
+      const char *feature;
+      size_t length;
+      WORKS(goccia_engine_new, config, &engine);
+      status = lib.goccia_run(engine, SIZED("case.js"), CASES[i].source, GOCCIA_NUL_TERMINATED, CASES[i].kind, &value,
+                              &error);
+      feature = lib.goccia_error_feature(error, &length);
+      if (strlen(feature) != length) fail("the switch is %u bytes long: %s", (unsigned)length, feature);
+      if (status == GOCCIA_OK && *feature) fail("no error names %s", feature);
+      if (status == GOCCIA_OK && CASES[i].result) {
+        expect_text(engine, value, CASES[i].result, strlen(CASES[i].result));
+      }
+      if (!*feature) {
+        if ((status == GOCCIA_OK) != (CASES[i].result != NULL) || strcmp(named, CASES[i].named))
+          fail("%s\n  named %s and not %s, and ended with status %d: %s", CASES[i].source, named, CASES[i].named, status,
+               lib.goccia_error_message(error, NULL));
+        lib.goccia_error_free(error);
+        destroy(engine);
+        break;
+      }
+      if (strstr(named, feature) || strlen(named) + length + 2 > sizeof named)
+        fail("%s\n  names %s again after %s", CASES[i].source, feature, named);
+      WORKS(goccia_config_set_language, config, feature, length, 1);
+      strcat(strcat(named, feature), " ");
+      lib.goccia_error_free(error);
+      destroy(engine);
+    }
+    lib.goccia_config_free(config);
+  }
 }
 
 /* ---- cases: callbacks ---- */
@@ -2153,6 +2224,47 @@ static void set_function(goccia_engine engine, const char *source,
   goccia_status status = set(engine, function, &error);
   if (status) fail_call("setting a function", 0, status, error);
   lib.goccia_unref(function);
+}
+
+/* the same for an error that a function throws when the program calls it, or a getter when the program reads it */
+static void switches_named_by_calls(void) {
+  static const char SWITCH[] = "compat-arguments-object";
+  goccia_config *config = NULL;
+  goccia_engine engine;
+  goccia_value object, call, value;
+  goccia_error *error = NULL;
+  goccia_status status;
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_engine_new, config, &engine);
+  lib.goccia_config_free(config);
+  object = evaluate(engine, "({ m() { return arguments.length; }, get g() { return arguments.length; },"
+                            " n() { return missing; } });");
+  WORKS(goccia_get, engine, object, SIZED("m"), &call);
+  status = lib.goccia_call(engine, call, object, NULL, 0, &value, &error);
+  if (status != GOCCIA_THROWN || strcmp(lib.goccia_error_feature(error, NULL), SWITCH))
+    fail("the call ended with %d and names %s", status, lib.goccia_error_feature(error, NULL));
+  lib.goccia_error_free(error);
+  lib.goccia_unref(call);
+  status = lib.goccia_get(engine, object, SIZED("g"), &value, &error);
+  if (status != GOCCIA_THROWN || strcmp(lib.goccia_error_feature(error, NULL), SWITCH))
+    fail("the getter ended with %d and names %s", status, lib.goccia_error_feature(error, NULL));
+  lib.goccia_error_free(error);
+  /* the error of a module that did not parse is kept, and thrown again by a function */
+  set_function(engine, "((name) => name === 'app:/off.js' ? '\\nexport var x = 1;' : undefined)", lib.goccia_set_module_loader);
+  expect(engine, GOCCIA_OK, "import('app:/off.js').catch((e) => { globalThis.kept = e; }); 1", "1");
+  call = evaluate(engine, "() => { throw kept; };");
+  status = lib.goccia_call(engine, call, object, NULL, 0, &value, &error);
+  if (status != GOCCIA_THROWN || strcmp(lib.goccia_error_feature(error, NULL), "compat-var") || lib.goccia_error_line(error) != 2 ||
+      !strstr(lib.goccia_error_file(error, NULL), "off.js"))
+    fail("the call ended with %d, names %s and is at %s:%d", status, lib.goccia_error_feature(error, NULL),
+         lib.goccia_error_file(error, NULL), lib.goccia_error_line(error));
+  lib.goccia_error_free(error);
+  lib.goccia_unref(call);
+  WORKS(goccia_get, engine, object, SIZED("n"), &call);
+  FAILS(GOCCIA_THROWN, goccia_call, engine, call, object, NULL, 0, &value);
+  lib.goccia_unref(call);
+  lib.goccia_unref(object);
+  destroy(engine);
 }
 
 static int net_allows(goccia_engine engine, const char *url, const char *method, const char *address) {
@@ -5262,6 +5374,8 @@ static const struct {
     {"values and scopes", values_and_scopes},
     {"mistakes in the use of the library", mistakes},
     {"errors in detail", errors_in_detail},
+    {"switches named by errors", switches_named_by_errors},
+    {"the switches that errors of calls name", switches_named_by_calls},
     {"callbacks", callbacks},
     {"values made and read", values_made_and_read},
     {"a call with many arguments", many_arguments},
@@ -5503,6 +5617,7 @@ static void run_out_of_memory(void) {
   struct log console = {0}, audit = {0}, late = {0};
   goccia_config *config;
   goccia_engine engine = create(), other = create(), nested;
+  goccia_error *error = NULL;
   goccia_value list = {0};
   int i;
   WORKS(goccia_on_console, engine, log_console, &console, clean_log);
@@ -5562,6 +5677,13 @@ static void run_out_of_memory(void) {
   expect(nested, GOCCIA_OK, "__gocciaInjectFault('out-of-memory@scoped-handles'); 1", "1");
   FAILS_ONCE(GOCCIA_OUT_OF_MEMORY, goccia_file_list, nested, &list);
   expect_held(nested, 0);
+  /* its error has every text, though only the message says anything */
+  expect(nested, GOCCIA_OK, "__gocciaInjectFault('out-of-memory@scoped-handles'); 1", "1");
+  if (lib.goccia_file_list(nested, &list, &error) != GOCCIA_OUT_OF_MEMORY || strcmp(lib.goccia_error_message(error, NULL), MESSAGE) ||
+      *lib.goccia_error_name(error, NULL) || *lib.goccia_error_stack(error, NULL) || *lib.goccia_error_file(error, NULL) ||
+      *lib.goccia_error_feature(error, NULL))
+    fail("the error is %s: %s", lib.goccia_error_name(error, NULL), lib.goccia_error_message(error, NULL));
+  lib.goccia_error_free(error);
   WORKS(goccia_file_list, nested, &list);
   expect_held(nested, 1);
   lib.goccia_unref(list);
