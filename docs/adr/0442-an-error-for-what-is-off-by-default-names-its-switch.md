@@ -38,6 +38,11 @@ code refuses. `TGocciaSourcePipeline.Parse` then reads the source again with the
   with every switch but `compat-annex-b` on. A source can turn out to be a module at its last line, where the switch
   would not help, so a reading that stops earlier proves nothing.
 
+The later readings cost up to about as much as reading an accepted source twice: a refused script of 5.4 MiB took 0.5 s
+when its error was on line 2, and takes 2.4 s to 4.3 s. They count towards the run's time limit, so a limit that passes
+meanwhile is reported as the timeout, as for any source that fails to compile after its limit. One that fails in another
+way, such as for want of memory, leaves the error as it was.
+
 A source that is accepted is read once, as before, and none is accepted that was not. The compiler refuses `yield` and
 an escaped `let` as names in strict code after the parse, so their errors have no id.
 

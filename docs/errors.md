@@ -143,7 +143,7 @@ Two switches also change how other source is read. The parser then meets no form
 - **A missing `;`** names `--compat-asi` where the switch would put it in, which is only before a token on a later line. `const a = 1 2` has a missing `;` with or without the switch. The error is `Expected ";" after variable declaration (automatic semicolon insertion is off by default)`, or `Expected ";" before this line (…)` where the parser had not come to the end of the statement.
 - **What only strict code refuses** names `--compat-non-strict-mode` in a script, such as `010`, `delete x` or a second parameter of the same name: `Strict mode is on by default; --compat-non-strict-mode turns it off`. A module and a class are always strict, so there the error stays as it is. So does the error of a source with another mistake that no switch settles, and the error for `yield` or a `let` with an escape as a name, which the compiler finds after the source is read.
 
-GocciaScript finds both by reading a refused source again with the switch on. It names the switch when that reading gets past the error.
+GocciaScript finds both by reading a refused source again with the switch on. It names the switch when that reading gets past the error. The time this takes counts towards `--timeout`.
 
 `arguments` is not refused when the source is read, since the program or its host may define a global of that name. Reading it where nothing defines it is the `ReferenceError` of any such name. In a function that is not an arrow function, its suggestion is rest parameters or `--compat-arguments-object`.
 

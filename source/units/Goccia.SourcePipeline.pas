@@ -237,6 +237,7 @@ uses
 
   Goccia.AST.BindingPatterns,
   Goccia.AST.Statements,
+  Goccia.EngineFault,
   Goccia.Error,
   Goccia.Error.Messages,
   Goccia.Error.OffByDefault,
@@ -1059,7 +1060,9 @@ type
     had. Past it the source parses, or its first error is further on. An error
     that a second switch settles counts too, wherever it is: a `with` is only
     reported once the whole source is read. So does another error at the same
-    token once strict mode is off: `010` is refused at the token after it. }
+    token once strict mode is off: `010` is refused at the token after it. A
+    reading that fails in another way, such as for want of memory, settles
+    nothing: the source keeps its error. }
   TReadingEnd = (reParses, rePast, reBefore, reSame);
 const
   EVERY_SWITCH_BUT_ANNEX_B = [cfASI..cfForIn];
@@ -1099,6 +1102,13 @@ const
           Result := rePast
         else
           Result := reBefore;
+      on E: Exception do
+      begin
+        { a run that its limits stop has no error but theirs }
+        if IsEngineFault(E) or (E is ECompileStopped) then
+          raise;
+        Result := reSame;
+      end;
     end;
   end;
 
