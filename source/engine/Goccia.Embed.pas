@@ -113,9 +113,10 @@ type
     { the error in parts, for a host's diagnostic: its name and message (ErrorIsError: the thrown value was an
       object with a string name or message, or a syntax error; otherwise ErrorMessage is the thrown value as a
       string), where it was made (the link declaration, first engine-recorded stack frame, or where the source
-      was rejected; ErrorLine 0 when unknown) and the parser's suggestion }
+      was rejected; ErrorLine 0 when unknown), the parser's suggestion, and, for a construct that is off by default,
+      ErrorFeature: the name of the language switch that turns it on, as goccia.json has it ('' otherwise) }
     ErrorIsError: Boolean;
-    ErrorName, ErrorText, ErrorFile, ErrorSuggestion: UnicodeString;
+    ErrorName, ErrorText, ErrorFile, ErrorSuggestion, ErrorFeature: UnicodeString;
     ErrorLine, ErrorColumn: Integer;
     { the stack the error was made with, '' without one }
     ErrorStack: UnicodeString;
@@ -219,6 +220,9 @@ type
     AuditHook: TAuditHook;
     Stop: TStopLink;
   end;
+
+  { TGocciaEngine.FResultFrom }
+  TResultFrom = (rfNone, rfRoot, rfThrown, rfModule);
 
   TGocciaEngineAction = procedure of object;
 
@@ -351,6 +355,14 @@ type
     { an abort may have stopped a timer's callback (RecoverTimers) }
     FTimersStopped: Boolean;
     FOnUnhandledRejection: TGocciaRejectionEvent;
+    FResultIgnored: Boolean;
+    { what the entry under way gives the host once it ends, which holds a promise before there is a handle for it
+      (HoldsPromise): nothing, the value in the root FResultRoot, the one in it that was thrown, or the completion value
+      of an entry module, whose evaluation promise that root has in a step }
+    FResultFrom: TResultFrom;
+    FResultRoot: Integer;
+    { JobErrorIs's AFrom }
+    FJobErrorAt: Integer;
     { roots of the engine once FHostValuesRooted: the function of SetModuleLoader, and the objects of DefineModule }
     FModuleLoader, FModuleObjects: TValue;
     FHostValuesRooted: Boolean;
@@ -372,6 +384,15 @@ type
       var R: TGocciaRunResult): Boolean;
     { Goccia.HostAPI's rejection sink }
     function TellRejection(AReason: TValue): Boolean;
+    { its THostHolds: a handle holds P, or P is the result of the entry under way }
+    function HoldsPromise(P: TValue; var APlace: Int32): Boolean;
+    { whether RunPending will return P to the host, as what a callback threw or a waiting entry failed with }
+    function FailsWith(P: TValue): Boolean;
+    procedure SetResultIgnored(AIgnored: Boolean);
+    { the entry's result is the value in the root on top }
+    procedure ResultInRoot;
+    { a run that failed gives an error, and not the result in the root on top: the host is told of its rejection }
+    procedure TellOfResult;
     procedure RootHostValues;
     { the value of a handle that a set-up of the host's gives the engine, made current by AUse; raises gvsRefused }
     function BeginHostValue(out AUse: TEngineUse; const AHandle: TGocciaHandle): TValue;
@@ -487,6 +508,8 @@ type
     procedure DropFinished;
     function AnyWaiting(Settled: Boolean): Boolean;
     function TakeHeldError: Boolean;
+    function RejectionsCount: Boolean;
+    function RejectionsFail: Boolean;
     procedure ReportPending(var R: TGocciaRunResult);
     procedure NeedWakeSignal;
     function CallRefusal(ArgCount: Integer): UnicodeString;
@@ -719,6 +742,10 @@ type
     property Bare: Boolean read FBare write FBare;
     { report the entry's completion value (TGocciaRunResult.ResultText) }
     property ResultForm: TGocciaResultForm read FResultForm write FResultForm;
+    { with grfValue: the host lets go of the next entry's result at once. OnUnhandledRejection is then told of a promise
+      that is the result inside the entry, as of one that nothing holds. Inside an entry a write does nothing: the
+      result is the outer entry's }
+    property ResultIgnored: Boolean read FResultIgnored write SetResultIgnored;
     { console lines go here instead of to stdout (nil: stdout) }
     property OnConsole: TGocciaConsoleEvent read FOnConsole write FOnConsole;
     { the import settings (Resolver to ProviderGraph, Capabilities and ProjectRoot) hold from when they are set until
@@ -765,7 +792,10 @@ type
     property AuditSink: TGocciaCapabilityAuditSink read FAuditSink write FAuditSink;
     { told of each promise rejected with no handler that has none once the ready promise callbacks have run and no
       unhandledrejection listener of the script's has cancelled its event. The rejection is the host's from then on, so
-      FailOnUnhandledRejection does not see it. An exception it raises ends the run as one of a host's function does }
+      FailOnUnhandledRejection does not see it. Not of a promise that a handle holds, or that is the result the entry
+      gives as one (grfValue): the host can still ask with PromiseResult, which handles the rejection. Once the last
+      hold is gone without that, it is told of it in the next entry (ADR 0444). An exception it raises ends the run as
+      one of a host's function does }
     property OnUnhandledRejection: TGocciaRejectionEvent read FOnUnhandledRejection write SetOnUnhandledRejection;
     { the engine's own audit sink could not take an event, which ended the operation with HostAbort (Aborted =
       gaHostAbort) before anything else ended it: reset when Run (and RunArtifact) starts, set by Run, which keeps it
@@ -818,7 +848,7 @@ type
     property HostEnvironmentGuest: Boolean read FHostEnvironmentGuest write FHostEnvironmentGuest;
     property ProfileFunctions: Boolean read FProfileFunctions write FProfileFunctions;
     { a promise rejected with no handler that still has none when the run ends fails the run, its reason the
-      uncaught error (GocciaRunner) }
+      uncaught error (GocciaRunner). Not one that a handle holds, as OnUnhandledRejection has it }
     property FailOnUnhandledRejection: Boolean read FFailOnUnhandledRejection write FFailOnUnhandledRejection;
     { 0 for none }
     property TimeoutMs: Int64 read FTimeoutMs write FTimeoutMs;
@@ -971,6 +1001,7 @@ begin
   R.ErrorLine := D.Line;
   R.ErrorColumn := D.Column;
   R.ErrorSuggestion := D.Suggestion;
+  R.ErrorFeature := D.Feature;
 end;
 
 { the report forms of the value at the top of the root stack; False with an exception pending when a conversion threw.
@@ -1035,6 +1066,7 @@ begin
     R.ErrorName := LoadFailed.Name;
     if (EntryKey <> '') and (LoadFailed.Path = EntryKey) then R.ErrorFile := EntryName;
     R.ErrorSuggestion := LoadFailed.Suggestion;
+    R.ErrorFeature := LoadFailed.Feature;
   end
   else
   begin
@@ -1930,7 +1962,64 @@ end;
 
 procedure TGocciaEngine.ApplyRejectionSink;
 begin
-  if Assigned(FOnUnhandledRejection) then SetRejectionSink(TellRejection) else SetRejectionSink(nil);
+  if Assigned(FOnUnhandledRejection) then SetRejectionSink(TellRejection, HoldsPromise)
+  else SetRejectionSink(nil, HoldsPromise);
+end;
+
+function TGocciaEngine.HoldsPromise(P: TValue; var APlace: Int32): Boolean;
+var V: TValue;
+begin
+  if (FTable <> nil) and FTable.Holds(P, APlace) then Exit(True);
+  Result := FailsWith(P);
+  if Result then Exit;
+  case FResultFrom of
+    rfRoot: Result := not FResultIgnored and (TempRoots[FResultRoot] = P);
+    rfThrown: Result := TempRoots[FResultRoot] = P;
+    { a module that still waits gives no result }
+    rfModule:
+      if not FStepping then Result := not FResultIgnored and not EntryEvaluationPending and (EntryCompletion = P)
+      else if IsPromiseValue(TempRoots[FResultRoot]) then
+        case PromiseStatus(TempRoots[FResultRoot], V) of
+          1: Result := not FResultIgnored and (EntryCompletion = P);
+          2: Result := V = P;
+        end;
+  end;
+end;
+
+function TGocciaEngine.FailsWith(P: TValue): Boolean;
+var I: Integer; V: TValue;
+begin
+  if FResultForm <> grfValue then Exit(False);
+  if JobErrorIs(P, FJobErrorAt) then Exit(True);
+  for I := 0 to High(FWaiting) do
+    if (PromiseStatus(ObjOf(FWaitingPromises)^.Elements^.Data[I], V) = 2) and (V = P) then Exit(True);
+  Result := False;
+end;
+
+procedure TGocciaEngine.SetResultIgnored(AIgnored: Boolean);
+begin
+  if not Busy then FResultIgnored := AIgnored;
+end;
+
+procedure TGocciaEngine.TellOfResult;
+var Reason: TValue; Place: Int32;
+begin
+  { the host gets the same promise as what the run failed with }
+  if (RootAt(TempTop - 1) = Pending) and (FResultForm = grfValue) then Exit;
+  Place := -1;
+  if (FTable <> nil) and IsPromiseValue(RootAt(TempTop - 1)) and FTable.Holds(RootAt(TempTop - 1), Place) or
+    not TakeRejection(RootAt(TempTop - 1), Reason) then Exit;
+  { the run fails with what it failed with, unless the host's callback fails too }
+  PushRoot(Pending);
+  Pending := VUndefined;
+  if TellRejection(Reason) then Pending := RootAt(TempTop - 1);
+  PopRoots(1);
+end;
+
+procedure TGocciaEngine.ResultInRoot;
+begin
+  FResultFrom := rfRoot;
+  FResultRoot := TempTop - 1;
 end;
 
 { also for a run under way, whose own callback may take itself away }
@@ -2770,6 +2859,7 @@ begin
         R.ErrorLine := ParseErrorLine;
         R.ErrorColumn := ParseErrorColumn;
         R.ErrorSuggestion := ParseErrorSuggestion;
+        R.ErrorFeature := ParseErrorFeature;
         R.ErrorText := Err;
         R.ErrorMessage := Err;
         R.ErrorIsError := True;
@@ -3047,6 +3137,7 @@ begin
   R.ErrorLine := 0;
   R.ErrorColumn := 0;
   R.ErrorSuggestion := '';
+  R.ErrorFeature := '';
   R.ErrorStack := '';
   R.ErrorResolvedPath := '';
   R.HasResult := False;
@@ -3080,11 +3171,13 @@ begin
   if R.Ok then
   begin
     if R.HasResult then R.Value := Values.FromRaw(RootAt(TempTop - 1));
+    if R.HasResult and not FResultIgnored then NoteGiven(RootAt(TempTop - 1));
     FGiven := R.Value;
   end
   else if R.Aborted = gaNone then
   begin
     R.Thrown := Values.FromRaw(RootAt(TempTop - 1));
+    NoteGiven(RootAt(TempTop - 1));
     FGiven := R.Thrown;
   end;
 end;
@@ -3092,7 +3185,7 @@ end;
 { the result became a stop request's }
 procedure TGocciaEngine.DropHandles(var R: TGocciaRunResult);
 begin
-  if FGiven.IsSet then FValues.Release(FGiven);
+  if FGiven.IsSet then FTable.DropGiven(FGiven);
   FGiven := Default(TGocciaHandle);
   R.Value := FGiven;
   R.Thrown := FGiven;
@@ -3274,35 +3367,40 @@ begin
     ReportEntryRefused(Result, Name);
     Exit;
   end;
-  if (E.Kind <> ekRun) and (FTestMode or FBenchMode) then
-  begin
-    { its limits and what its callbacks throw belong to the suites }
-    Result := Default(TGocciaRunResult);
-    Result.ErrorMessage := Name + ' cannot be called on a test or benchmark engine';
-    { the abort handle was for this entry }
-    FNextRunAbort := nil;
-    Exit;
-  end;
-  OpenScope(S);
   try
-    if E.Refusal = '' then Result := RunEntered(E)
-    else
+    if (E.Kind <> ekRun) and (FTestMode or FBenchMode) then
     begin
+      { its limits and what its callbacks throw belong to the suites }
       Result := Default(TGocciaRunResult);
-      Result.ErrorMessage := E.Refusal;
+      Result.ErrorMessage := Name + ' cannot be called on a test or benchmark engine';
+      { the abort handle was for this entry }
       FNextRunAbort := nil;
+      Exit;
     end;
-    if E.Kind <> ekRun then ReportPending(Result);
-    S.Returned := True;
-    FGiven := Default(TGocciaHandle);
-  finally
-    { an exception took the place of the result }
-    if FGiven.IsSet then
-    begin
-      FValues.Release(FGiven);
+    OpenScope(S);
+    try
+      if E.Refusal = '' then Result := RunEntered(E)
+      else
+      begin
+        Result := Default(TGocciaRunResult);
+        Result.ErrorMessage := E.Refusal;
+        FNextRunAbort := nil;
+      end;
+      if E.Kind <> ekRun then ReportPending(Result);
+      S.Returned := True;
       FGiven := Default(TGocciaHandle);
+    finally
+      { an exception took the place of the result }
+      if FGiven.IsSet then
+      begin
+        FValues.Release(FGiven);
+        FGiven := Default(TGocciaHandle);
+      end;
+      CloseScope(S);
     end;
-    CloseScope(S);
+  finally
+    { it was for this entry, however that ended }
+    FResultIgnored := False;
   end;
 end;
 
@@ -3716,6 +3814,7 @@ begin
         Result.ErrorLine := ParseErrorLine;
         Result.ErrorColumn := ParseErrorColumn;
         Result.ErrorSuggestion := ParseErrorSuggestion;
+        Result.ErrorFeature := ParseErrorFeature;
       end;
       { a bytecode file that did not load reports what LoadEntryArtifact wrote }
       ReportSharedCount(Result);
@@ -3740,6 +3839,12 @@ begin
     SetMaxFrames(FMaxFrames);
     if FProfileOpcodes or FProfileFunctions then ProfileStart(FProfileOpcodes, FProfileFunctions);
     Start := GetNanoseconds;
+    { a run that fails on the rejections it leaves fails on its result's too }
+    if (FResultForm = grfValue) and (Steps or Assigned(FOnUnhandledRejection)) then
+    begin
+      ResultInRoot;
+      if Result.IsModule then FResultFrom := rfModule;
+    end;
     if Result.IsModule then
     begin
       Phase := 0;
@@ -3757,6 +3862,7 @@ begin
         begin
           { reported from here, now or once it stops waiting }
           PushRoot(TakeEntryEvaluation);
+          FResultRoot := TempTop - 1;
           MarkRejectionHandled(RootAt(TempTop - 1));
           Result.Ok := RunReadyCallbacks(Result.Ok);
           if Result.Ok then
@@ -3777,6 +3883,8 @@ begin
       Completion := EntryCompletion;
       PopRoots(1);
       PushRoot(Completion);
+      if FResultFrom = rfModule then
+        if Waits then FResultFrom := rfNone else ResultInRoot;
       SetEntryCompletionWanted(False);
     end
     else
@@ -3822,14 +3930,21 @@ begin
         Pending := Thrown;
         Result.Ok := False;
       end;
-      if Result.Ok and FFailOnUnhandledRejection and TakeUnhandledRejection(Thrown) then
+      if Result.Ok and RejectionsFail and TakeFirstRejection(HoldsPromise, Thrown) then
       begin
         Pending := Thrown;
         Result.Ok := False;
       end;
-      { what a run left rejected goes with it, reported or not: a later run on this engine (a REPL's next input) is
-        not blamed for it }
-      if FFailOnUnhandledRejection then DiscardRejections else ForgetRejections;
+      if not Result.Ok and (AbortKind = 0) then
+      begin
+        if (FResultFrom = rfRoot) and Assigned(FOnUnhandledRejection) then TellOfResult;
+        if FResultForm = grfValue then NoteGiven(Pending);
+      end;
+      { what a run left rejected goes with it, reported or not: a later run on this engine (a REPL's next input) is not
+        blamed for it. A promise that the host gets, holds or held before stays }
+      if FFailOnUnhandledRejection then DiscardRejections(HoldsPromise)
+      else if RejectionsCount then ForgetRejections(HoldsPromise)
+      else ForgetRejections(nil);
       { an entry module still waiting once nothing is left to settle it failed (a static import that never came, or
         GocciaScript's await of a promise that never settles); a rejection nothing handled comes first }
       if Result.Ok and Result.IsModule and EntryEvaluationPending then
@@ -3854,6 +3969,7 @@ begin
     { each step runs whatever the one before it did: the discard calls the embedder's own HasPending and Discard,
       which may raise, and the steps after it (the abort's modules, the hooks, the root, the limits) still run; the
       exception goes on to the embedder once they have }
+    FResultFrom := rfNone;
     { a run that failed must not fail the calls and steps after it too: the event loop looks at this promise }
     TakeEntryEvaluation;
     try
@@ -3904,6 +4020,11 @@ begin
     Result.Ok := ArmLimits(FMeasureInstructions) and
       CallValue(RootAt(E.Base + 1), RootAt(E.Base + 2), @TempRoots[E.Base + 3], E.ArgCount, V);
     if Result.Ok then TempRoots[E.Base] := V;
+    if E.Handles or (FResultForm = grfValue) then
+    begin
+      FResultFrom := rfRoot;
+      FResultRoot := E.Base;
+    end;
     Result.Ok := RunReadyCallbacks(Result.Ok);
     if Result.Ok and (E.Handles or (FResultForm = grfValue)) then Result.HasResult := True
     else if Result.Ok and (FResultForm <> grfNone) then
@@ -3922,6 +4043,7 @@ begin
     if E.Handles or (FResultForm = grfValue) then GiveHandles(Result);
     PopRoots(1);
   finally
+    FResultFrom := rfNone;
     LeaveStep;
   end;
 end;
@@ -3932,8 +4054,9 @@ begin
   if not BeginStep(Result) then Exit;
   Key := '';
   FileName := FRunFile;
-  { an entry that stopped waiting in a call or a run is ready }
-  if AnyWaiting(True) then Wait := 0 else Wait := E.TimeoutMs;
+  { an entry that stopped waiting in a call or a run is ready, and so is a rejection to tell the host of }
+  if AnyWaiting(True) or (Assigned(FOnUnhandledRejection) and RejectionLeft(HoldsPromise)) then Wait := 0
+  else Wait := E.TimeoutMs;
   try
     NeedWakeSignal;
     { the errors held for this call come first, one at a time, then those of the turn }
@@ -4091,15 +4214,26 @@ end;
 { the promise callbacks that are ready, after the entry's own code, which ended with Ok; its error stays pending, and
   what a callback throws is held for RunPending }
 function TGocciaEngine.RunReadyCallbacks(Ok: Boolean): Boolean;
+var From: TResultFrom; Root: Integer;
 begin
   if AbortKind <> 0 then Exit(False);
   PushRoot(Pending);
   Pending := VUndefined;
+  { an entry that gives its result as a handle gives what was thrown as one too }
+  From := FResultFrom;
+  Root := FResultRoot;
+  if not Ok and ((FResultFrom <> rfNone) or (FResultForm = grfValue)) then
+  begin
+    ResultInRoot;
+    FResultFrom := rfThrown;
+  end;
   JobErrorsToHost := True;
   try
     Result := RunReadyJobs;
   finally
     JobErrorsToHost := False;
+    FResultFrom := From;
+    FResultRoot := Root;
   end;
   if Result then
   begin
@@ -4225,14 +4359,26 @@ begin
   end;
 end;
 
+{ whether the host hears of rejections without a handler, and whether as errors: one that has OnUnhandledRejection is told
+  there instead }
+function TGocciaEngine.RejectionsCount: Boolean;
+begin
+  Result := FFailOnUnhandledRejection or Assigned(FOnUnhandledRejection);
+end;
+
+function TGocciaEngine.RejectionsFail: Boolean;
+begin
+  Result := FFailOnUnhandledRejection and not Assigned(FOnUnhandledRejection);
+end;
+
 { the first error held for the host, pending: what a callback of an earlier step threw, then, when they fail a run, a
   rejection without a handler. The promise callbacks and events that an error kept from running come before that: one
   may handle it }
 function TGocciaEngine.TakeHeldError: Boolean;
 var V: TValue;
 begin
-  Result := TakeJobError(V) or (FFailOnUnhandledRejection and (PendingJobCount = 0) and
-    not RejectionsPending and TakeFirstRejection(V));
+  Result := TakeJobError(V) or (RejectionsFail and (PendingJobCount = 0) and not RejectionsPending and
+    TakeFirstRejection(HoldsPromise, V));
   if Result then Pending := V;
 end;
 
@@ -4249,9 +4395,10 @@ begin
   end;
   DropFinished;
   { those the host does not ask for do not pile up }
-  if not FFailOnUnhandledRejection then ForgetRejections;
+  if not RejectionsCount then ForgetRejections(nil);
   R.Waiting := AnyWaiting(False);
-  if AnyWaiting(True) or (FFailOnUnhandledRejection and RejectionHeld) then
+  { a rejection to tell the host of: it let go of the promise since, or an exception of its own kept it from this one }
+  if AnyWaiting(True) or (RejectionsCount and RejectionLeft(HoldsPromise)) then
   begin
     Work.Any := True;
     Work.OutsideMs := 0;

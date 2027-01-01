@@ -1185,7 +1185,7 @@ end;
   call, so no clock decides: a short text is done before the first look, a long one stops at it. }
 procedure CheckStringBuiltinsLook(AEngine: TGocciaEngine);
 const
-  Calls: array[0..32] of record
+  Calls: array[0..33] of record
     Text, Call: UnicodeString;
   end = (
     (Text: '"\u00e9".repeat(COUNT)'; Call: 'String.prototype.normalize, text, "NFC"'),
@@ -1201,6 +1201,8 @@ const
     (Text: '"0".repeat(COUNT) + "1"'; Call: 'parseFloat, undefined, text'),
     (Text: '"0".repeat(COUNT) + "1"'; Call: 'BigInt, undefined, text'),
     (Text: '"a".repeat(COUNT)'; Call: 'JSON.stringify, undefined, text'),
+    { one search that goes past the whole text }
+    (Text: '"a".repeat(COUNT)'; Call: 'String.prototype.split, text, /,/'),
     (Text: '"a".repeat(COUNT)'; Call: '"===", text, "a".repeat(COUNT - 1) + "a"'),
     (Text: '"a".repeat(COUNT)'; Call: '"==", text, "a".repeat(COUNT - 1) + "a"'),
     (Text: '"a".repeat(COUNT)'; Call: '"<", text, "a".repeat(COUNT) + "b"'),

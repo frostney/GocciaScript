@@ -140,7 +140,7 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_error_status(const goccia_error *err
 /* What the script threw, for GOCCIA_THROWN, or no value. The error holds it: goccia_ref it to keep it longer. */
 GOCCIA_API void GOCCIA_CALL goccia_error_value(const goccia_error *error, goccia_value *value);
 
-/* The error's name, such as "TypeError" or "SyntaxError", or "" when it is no error of the script's. This and the three
+/* The error's name, such as "TypeError" or "SyntaxError", or "" when it is no error of the script's. This and the four
    texts below are never NULL, belong to the error and go with it. `length` may be NULL. */
 GOCCIA_API const char *GOCCIA_CALL goccia_error_name(const goccia_error *error, size_t *length);
 
@@ -152,6 +152,11 @@ GOCCIA_API const char *GOCCIA_CALL goccia_error_stack(const goccia_error *error,
 
 /* The name of the source it was made in, or "". */
 GOCCIA_API const char *GOCCIA_CALL goccia_error_file(const goccia_error *error, size_t *length);
+
+/* When a language feature that is off is why the script failed, and turning it on gets the script past this error, the
+   switch that does, by the name that goccia_config_set_language takes, such as "compat-var". Otherwise "", also for what
+   "compat-annex-b" turns on. */
+GOCCIA_API const char *GOCCIA_CALL goccia_error_feature(const goccia_error *error, size_t *length);
 
 /* Its line there, from 1, or 0 when it is unknown. */
 GOCCIA_API int32_t GOCCIA_CALL goccia_error_line(const goccia_error *error);
@@ -274,7 +279,11 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_engine_new(const goccia_config *conf
     goccia_error **error);
 
 /* Ends the engine with all of its values, and runs the clean-ups that are left. It is GOCCIA_REFUSED while the engine is
-   inside a call, also in a callback of another engine. */
+   inside a call, also in a callback of another engine.
+
+   It runs nothing of the script's, and the callback of goccia_on_unhandled_rejection is not told of promises that you
+   held or let go of since the last call. To hear of those, let go of them and call goccia_run_pending with a timeout of
+   0 first. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_engine_free(goccia_engine engine, goccia_error **error);
 
 /* Whether this engine compiles code that runs often to machine code. Without that an interpreter runs everything, with
@@ -325,7 +334,7 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_run_bytecode(goccia_engine engine, c
 /* Whether an engine has something left to do. */
 typedef int32_t goccia_pending;
 #define GOCCIA_PENDING_NONE 0 /* nothing */
-#define GOCCIA_PENDING_WORK 1 /* goccia_run_pending will do it or wait for it. This includes a promise of goccia_promise_new to be settled */
+#define GOCCIA_PENDING_WORK 1 /* goccia_run_pending will do it or wait for it. This includes a promise of goccia_promise_new to be settled, and a rejection to tell you of */
 #define GOCCIA_PENDING_WAITING 2 /* a module waits at a top-level await, for something that only a call of yours can bring about */
 
 /* Says what is left, such as timers. `due_ms` is the number of milliseconds until something is due: 0 when it is ready,
@@ -642,7 +651,7 @@ typedef int32_t goccia_promise_state;
 #define GOCCIA_PROMISE_REJECTED 2
 
 /* `result` is what it was fulfilled or rejected with, or no value while it is pending. Asking about a rejected one
-   counts as handling it. */
+   counts as handling it: the callback of goccia_on_unhandled_rejection is not told of it. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_promise_result(goccia_engine engine, goccia_value promise,
     goccia_promise_state *state, goccia_value *result, goccia_error **error);
 
@@ -672,7 +681,13 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_on_audit(goccia_engine engine, gocci
     goccia_clean_up clean_up, goccia_error **error);
 
 /* A promise was rejected with `reason`, and nothing had handled it when the ready promise callbacks had run. When you
-   return anything but GOCCIA_OK, the call that ran the script returns that status with your error. */
+   return anything but GOCCIA_OK, the call that ran the script returns that status with your error.
+
+   You are not told of a promise that you hold, such as the result of goccia_run or goccia_call, because you can still ask
+   about it with goccia_promise_result. When you let go of it without having asked, you are told in the engine's next call
+   that runs promise callbacks, such as goccia_run_pending. A program that keeps every result and never asks is told of
+   nothing until it lets go of them. Before you free the engine, call goccia_run_pending with a timeout of 0:
+   goccia_engine_free does not tell you. */
 typedef goccia_status (GOCCIA_CALL *goccia_rejection)(goccia_engine engine, void *data,
     const goccia_value *reason, goccia_error **error);
 
@@ -789,6 +804,7 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_file_list(goccia_engine engine, gocc
   X(goccia_error_message) \
   X(goccia_error_stack) \
   X(goccia_error_file) \
+  X(goccia_error_feature) \
   X(goccia_error_line) \
   X(goccia_error_column) \
   X(goccia_config_new) \

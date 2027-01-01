@@ -14,6 +14,11 @@ step "A script that prints ok and then fails or crashes fails its test" <<'STEP'
 bash scripts/engine/ci/prints-ok-test.sh
 STEP
 
+# CI does not run the whole GC stress pass; whoever runs it reads its exit status. The test needs no build
+step "The GC stress script fails when it finds something or leaves a part out" <<'STEP'
+python3 scripts/engine/gcstress-test.py
+STEP
+
 # Before any build, since a build brings them up to date itself
 step "Check the C interface's files" <<'STEP'
 ./scripts/library/generate-interface.pas --check
@@ -307,12 +312,11 @@ STEP
 # time when the tier takes every register as read there. Each of the script's four functions must get a region and keep
 # it.
 step "A hole in an array pattern leaves the loop around it to the optimizing tier" <<'STEP'
-out=$(GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-pattern-hole-loop.js 2> "$RUNNER_TEMP/optlog.txt") || true
-printf '%s\n' "$out"
+scripts/engine/ci/prints-ok.sh --log "$RUNNER_TEMP/optlog.txt" env GOCCIA_OPTLOG=1 \
+  build/engine/goccia scripts/engine/regress/opt-pattern-hole-loop.js
 functions=$(awk '/^opt .* ok TRUE/ { print $2 }' "$RUNNER_TEMP/optlog.txt" | sort -u | wc -l)
 regions=$(grep -c '^opt .* ok TRUE' "$RUNNER_TEMP/optlog.txt") || true
 printf '%s functions optimized, %s regions\n' "$functions" "$regions"
-test "$(printf '%s\n' "$out" | tail -1)" = ok
 test "$functions" -eq 4
 test "$regions" -le 8
 STEP
@@ -646,10 +650,23 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/fetch-body-copies-test
 STEP
 
+step "The heap check of --gc-verify finds a planted fault in each kind of field and names it" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/heap-verify-test scripts/engine/heap-verify-test.pas
+timeout 120 build/heap-verify-test
+STEP
+
 step "Constructing a class with fields survives a single collection at each of its allocations" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/new-field-init-collection-test scripts/engine/new-field-init-collection-test.pas
 timeout 120 build/new-field-init-collection-test
+STEP
+
+step "Closures over many variables survive a single collection at each of their allocations, interpreted and compiled" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/closure-captures-collection-test scripts/engine/closure-captures-collection-test.pas
+timeout 120 build/closure-captures-collection-test
+GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/closure-captures-collection-test
 STEP
 
 step "Proxy getOwnPropertyDescriptor survives a single collection at each of its allocations" <<'STEP'
@@ -662,6 +679,16 @@ step "A run that creeps up to its memory limit keeps the young values it stores"
 scripts/engine/unit-fpc.sh engine \
   -obuild/charge-cut-nursery-test scripts/engine/charge-cut-nursery-test.pas
 timeout 120 build/charge-cut-nursery-test
+STEP
+
+step "A collection that the system refuses memory leaves every value as it was, in the script and in the host" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/collection-no-memory-test scripts/engine/collection-no-memory-test.pas
+export GOCCIA_NURSERY_KB=64 GOCCIA_GC_VERIFY=1
+# a case each, side by side
+seq 0 9 | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
+# what the JIT keeps outside the heap
+timeout 120 build/collection-no-memory-test 6
 STEP
 
 step "The collection before the memory limit counts what the nursery's cells take in old space" <<'STEP'

@@ -2958,6 +2958,17 @@ end;
 { N's value into register Dest; a read that throws leaves a variable's own register (y = later) as it was }
 procedure TCompiler.LoadIdentStatic(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
 var Reg, U, T: Integer; F: TFuncState;
+
+  { whether N is the arguments object that --compat-arguments-object would make: the name inside a function that is no
+    arrow function. A name that no binding takes is then the global of a host or a ReferenceError, which says so }
+  function MissesArgumentsObject: Boolean;
+  begin
+    if (N <> 'arguments') or ProfileArgumentsObject then Exit(False);
+    F := FS;
+    while (F <> nil) and F.IsArrow do F := F.Parent;
+    Result := (F <> nil) and (F.Parent <> nil);
+  end;
+
 begin
   if ResolveLocal(FS, N, Reg) then
   begin
@@ -3021,7 +3032,7 @@ begin
   if N = 'Infinity' then begin LoadNumber(Infinity, Dest); Exit; end;
   U := GLexIndexOf(N);
   if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opGetGLex, Dest, 0, U)); Exit; end;
-  Emit(Ins(opGetGlobal, Dest, 0, NewIC(N)));
+  Emit(Ins(opGetGlobal, Dest, Ord(MissesArgumentsObject), NewIC(N)));
 end;
 
 procedure TCompiler.StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean; Node: TGocciaASTNode;
@@ -9667,18 +9678,8 @@ begin
 end;
 
 procedure TCompiler.CompileNew(E: TGocciaNewExpression; Dest: Integer);
-var Base, Argc: Integer; Spread: Boolean; B: TGocciaExpression;
+var Base, Argc: Integer; Spread: Boolean;
 begin
-  { 13.3.10: an ImportCall is not a MemberExpression: new import(...) and new import(...).x are SyntaxErrors
-    (a parenthesized one is a primary expression) }
-  B := E.Callee;
-  while not B.Parenthesized do
-  begin
-    if B is TGocciaImportCallExpression then RaiseEarlyError('Cannot use new with import', B);
-    if B is TGocciaMemberExpression then B := TGocciaMemberExpression(B).ObjectExpr
-    else if B is TGocciaCallExpression then B := TGocciaCallExpression(B).Callee
-    else Break;
-  end;
   Base := FS.FreeReg;
   AllocRegs(2);
   ExprTo(E.Callee, Base);

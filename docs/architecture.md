@@ -80,7 +80,7 @@ The CLI tools share a two-level application class hierarchy and a declarative op
 **CLI lifecycle** (`TGocciaCLIApplication.Execute`):
 
 1. `Configure` — register option groups and tool-specific flags
-2. `ParseCommandLine` — parse `ParamStr` via virtual `Apply` dispatch; the trust modes run here and end the command
+2. `ParseCommandLine` — parse the arguments via virtual `Apply` dispatch; the trust modes run here and end the command
 3. `ValidateCommandLine` — the tool's own checks, before the shared capability and limit checks
 4. `Validate` — post-parse semantic checks (e.g., conflicting flags)
 5. `InitializeSingletons` — coverage tracker, profiler
@@ -202,7 +202,7 @@ When nothing is left but a FinalizationRegistry cell still waits on its target, 
 
 **Nested runs:** each engine has its own queue, so a nested run (a sandbox `runScript`) drains only its own jobs; its caller's are still queued when it returns. A ShadowRealm is a second realm of the same engine and shares its queue.
 
-**Unhandled rejections:** rejections are tracked as ES2026 §27.2.1.9 HostPromiseRejectionTracker allows (`TakeUnhandledRejection`); with `TGocciaEngine.FailOnUnhandledRejection` a rejection still without a handler when the loop ends fails the run with its reason, and the test runner attributes each to the test or hook that left it ([Errors](errors.md)).
+**Unhandled rejections:** rejections are tracked as ES2026 §27.2.1.9 HostPromiseRejectionTracker allows; with `TGocciaEngine.FailOnUnhandledRejection` a rejection still without a handler when the loop ends fails the run with its reason (`TakeFirstRejection`), unless the host holds the promise ([Embedding](embedding.md#error-handling)), and the test runner attributes each to the test or hook that left it ([Errors](errors.md)).
 
 **`queueMicrotask`:** enqueues a callback job in the same queue as Promise reactions ([HTML](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#microtask-queuing)). A callback that throws ends the run as an uncaught exception, except in a test file, where it fails the unit that queued it, or the file once no unit is left to take it.
 

@@ -9822,8 +9822,14 @@ begin
   for I := 0 to JitPrivListCount - 1 do
     if (JitPrivList[I]^.Shape <> nil) and ShapeRetired(JitPrivList[I]^.Shape) then JitPrivList[I]^.Shape := nil;
   if ODblShapeCount = 0 then Exit;
-  { the table again without them (open addressing: no entry can just be emptied) }
-  SetLength(Old, Length(ODblShapes));
+  { the table again without them (open addressing: no entry can just be emptied). The collection goes on without memory
+    for a copy: then it starts over, since it only says where unboxed doubles are worth it }
+  Old := nil;
+  try
+    SetLength(Old, Length(ODblShapes));
+  except
+    on EOutOfMemory do Old := nil;
+  end;
   for K := 0 to High(Old) do begin Old[K].Sh := ODblShapes[K].Sh; Old[K].Slot := ODblShapes[K].Slot; end;
   FillChar(ODblShapes[0], Length(ODblShapes) * SizeOf(ODblShapes[0]), 0);
   ODblShapeCount := 0;
