@@ -31,10 +31,11 @@ STEP
 fi
 
 # The waits of a host that runs an engine in steps, its floating-point settings, its threads, the numbers a
-# handle is packed into and where its threadvars lie are each platform's own. A deadline's timer thread waits for the
+# handle is packed into and where its threadvars lie are each platform's own. So are the locks and events that
+# memory refused to agents, requests, waits and native calls must not leave held. A deadline's timer thread waits for the
 # next run (ADR 0327) everywhere but on macOS.
 step "Build the tests that platform-test.sh runs" <<'STEP'
-tests=(pending-steps-test value-handles-test several-engines-test sandbox-host-nesting-test)
+tests=(pending-steps-test value-handles-test several-engines-test sandbox-host-nesting-test run-no-memory-test)
 exe=
 case "$ENGINE_TARGET" in
   *-darwin) ;;

@@ -10,7 +10,7 @@ program RunNoMemoryTest;
   Requests that end with their run, and shared buffers: nothing stays charged for them. And a native call whose callback
   is another engine's: memory refused to either engine ends the run of the one that called, and both go on.
 
-  A case's number or name as the argument runs it alone, and a second argument starts with that allocation.
+  A case's name as the argument runs it alone, and a second argument starts with that allocation.
   GOCCIA_GC_VERIFY=1 checks the heap in each collection, of which there are two after each refused run. Prints "runs without memory: ok". }
 
 {$mode delphiunicode}{$H+}
@@ -34,7 +34,13 @@ type
   end;
 
 const
-  CASES: array[0..{$IF DEFINED(LINUX) AND DEFINED(CPU64)}16{$ELSE}15{$IFEND}] of TCase = (
+  { connecting fails at once. Windows tries a closed port of 127.0.0.1 again for two seconds }
+  NO_SERVER = 'http://0.0.0.0:9/';
+  { the C library and its size_t, for a native function that calls back }
+  LIBC = {$IFDEF MSWINDOWS}'msvcrt.dll'{$ELSE}{$IFDEF DARWIN}'/usr/lib/libSystem.B.dylib'{$ELSE}'libc.so.6'{$ENDIF}{$ENDIF};
+  SIZE_T = {$IFDEF CPU64}'u64'{$ELSE}'u32'{$ENDIF};
+
+  CASES: array[0..16] of TCase = (
     (Name: 'properties added and deleted';
      Source: 'let r = ""; for (let n = 0; n < 3; n++) { const o = {}; for (let i = 0; i < 12; i++) o["p" + i] = i * 10; ' +
        'delete o.p4; o.q = 1; o.p4 = 2; r += JSON.stringify(o); for (const k in o) r += k + o[k]; } return r;'),
@@ -102,19 +108,17 @@ const
        'getOwnPropertyDescriptor: () => ({ value: 1, enumerable: true, configurable: true }) }); ' +
        'return String(s) + p.q + p.zz + Object.keys(p) + new Date(86400000).toISOString() + `t${s}`;'),
     (Name: 'the first request';
-     Source: 'const log = globalThis.late = []; fetch("http://127.0.0.1:9/").catch((e) => log.push(e.name)); return "sent";')
-    {$IF DEFINED(LINUX) AND DEFINED(CPU64)}
+     Source: 'const log = globalThis.late = []; fetch("' + NO_SERVER + '").catch((e) => log.push(e.name)); return "sent";'),
     { late counts the native places for callbacks, all of which each run gives back }
-    , (Name: 'callbacks of native calls';
-     Source: 'const order = FFI.callback({ args: ["pointer", "pointer"], returns: "i32" }); const c = FFI.open("libc.so.6"); ' +
-       'const sort = c.bind("qsort", { args: ["pointer", "u64", "u64", order], returns: "void" }); ' +
+    (Name: 'callbacks of native calls';
+     Source: 'const order = FFI.callback({ args: ["pointer", "pointer"], returns: "i32" }); const c = FFI.open("' + LIBC + '"); ' +
+       'const sort = c.bind("qsort", { args: ["pointer", "' + SIZE_T + '", "' + SIZE_T + '", order], returns: "void" }); ' +
        'globalThis.late = { join() { const open = []; try { for (;;) open.push(order.create(() => 0)); } catch (e) { ' +
        'open.forEach((c) => c.close()); return open.length + e.name; } } }; ' +
        'let calls = 0; for (let i = 0; i < 3; i++) { sort(new Int32Array(4), 4, 4, () => { calls++; return 0; }); ' +
        'order.create(() => 0).close(); } const pair = FFI.struct({ a: "i32", b: FFI.array("u8", 4) }).create({ a: 7 }); ' +
        'pair.b[1] = 9; const abs = FFI.callback({ args: ["i32"], returns: "i32" }).at(c.symbol("abs")); ' +
        'return [calls > 0, pair.a, pair.b[1], abs(-3)].join();')
-    {$IFEND}
   );
   { a script in a loop that does not end is a failure. A right one takes a fraction of a second }
   TIMEOUT_MS = 60 * 1000;
@@ -367,7 +371,7 @@ const
   BODY_BYTES = 1000 * 1000;
   { one that an ended run has cancelled leaves the list once its worker is done and another request is waited for }
   WAITS_MAX = 100;
-  WAITS = 'fetch("http://127.0.0.1:9/").catch(() => 0); 1;';
+  WAITS = 'fetch("' + NO_SERVER + '").catch(() => 0); 1;';
 var
   Engine: TGocciaEngine;
   Got: UnicodeString;
@@ -387,7 +391,7 @@ begin
     Engine.TimeoutMs := TIMEOUT_MS;
     RunOf(Engine, 'globalThis.body = new Uint8Array(' + IntToStr(BODY_BYTES) + '); globalThis.late = []; ' +
       'globalThis.work = () => { for (let i = 0; i < 2; i++) ' +
-      'fetch("http://127.0.0.1:9/", { method: "POST", body }).catch((e) => late.push(e.name)); return "sent"; }; work();');
+      'fetch("' + NO_SERVER + '", { method: "POST", body }).catch((e) => late.push(e.name)); return "sent"; }; work();');
     for I := 1 to 2 do
     begin
       Before := Charged;
@@ -410,7 +414,6 @@ begin
   Result := Refused;
 end;
 
-{$IF DEFINED(LINUX) AND DEFINED(CPU64)}
 { one callback gives a value and one throws }
 function OtherEngineOnce(var AExpected: UnicodeString): Boolean;
 var
@@ -426,8 +429,9 @@ begin
     Got := RunOf(Other, 'globalThis.calls = 0; const order = FFI.callback({ args: ["pointer", "pointer"], returns: "i32" }); ' +
       'globalThis.counts = order.create(() => { calls += [1, 2].map((v) => v * 2).length; return 0; }); ' +
       'globalThis.throws = order.create(() => { throw new RangeError("after " + (calls > 0)); }); ' +
-      '"BigInt(\"" + counts.address + "\"), BigInt(\"" + throws.address + "\")";');
-    Got := 'const sort = FFI.open("libc.so.6").bind("qsort", { args: ["pointer", "u64", "u64", "u64"], returns: "void" }); ' +
+      'counts.address + ", " + throws.address;');
+    Got := 'const sort = FFI.open("' + LIBC + '").bind("qsort", { args: ["pointer", "' + SIZE_T + '", "' + SIZE_T + '", "' +
+      SIZE_T + '"], returns: "void" }); ' +
       'globalThis.work = () => [' + Got + '].map((f) => { try { sort(new Int32Array(4), 4, 4, f); return "sorted"; } ' +
       'catch (e) { return e.name + " " + e.message; } }).join();';
     RunOf(Engine, Got);
@@ -445,7 +449,6 @@ begin
   end;
   Result := Refused;
 end;
-{$IFEND}
 
 procedure CheckCase(const AName: UnicodeString; AOnce: TRefusedOnce);
 var
@@ -489,7 +492,7 @@ var
 begin
   RefuseMemory;
   for I := Low(CASES) to High(CASES) do
-    if Wanted(IntToStr(I)) then
+    if Wanted(CASES[I].Name) then
     begin
       Current := CASES[I];
       CheckCase(Current.Name, ScriptOnce);
@@ -499,8 +502,6 @@ begin
   if Wanted('shared buffers') then CheckCase('shared buffers', SharedBuffersOnce);
   if Wanted('agents') then CheckCase('agents', AgentsOnce);
   if Wanted('requests') then CheckCase('requests', RequestsOnce);
-  {$IF DEFINED(LINUX) AND DEFINED(CPU64)}
   if Wanted('a callback of another engine') then CheckCase('a callback of another engine', OtherEngineOnce);
-  {$IFEND}
   Finish('runs without memory: ok');
 end.

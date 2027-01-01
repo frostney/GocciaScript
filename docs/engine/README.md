@@ -686,6 +686,7 @@ on `x86_64-darwin` both switch Spotlight indexing off right after their checkout
 On both macOS targets `platform-build` also runs `scripts/engine/limit-timer-on-time-test.pas` and
 `scripts/engine/test-deadline-end-test.pas` against the units it built ([Execution limits](#execution-limits)).
 For Linux on aarch64 and the two Windows targets it builds `scripts/engine/limit-timer-kept-test.pas`, which `platform-test` runs.
+On every target `platform-test` also runs the cases of `scripts/engine/run-no-memory-test.pas` that wait, take locks or call native code.
 For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts that `platform-test.sh` lists with a 16 KB
 nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB nursery, which collects at calls in a realm's setup
 that a 16 KB one passes over ([#2662](https://github.com/frostney/GocciaScript/issues/2662)), since i386 orders a call's
