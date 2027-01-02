@@ -49,8 +49,7 @@ const
   MAX_SANDBOX_NAME_LENGTH = 255;
   { The longest path of a file or directory, in UTF-16 code units: twice what
     a call can name on Linux, so a deeper tree of the host's can still be
-    copied in. A list of what changed holds each path whole, and the routines
-    that walk a tree call themselves for each directory on the way down. }
+    copied in. A list of what changed holds each path whole. }
   MAX_SANDBOX_PATH_LENGTH = 8192;
 
 type
@@ -143,6 +142,15 @@ type
     procedure DetachChild(const AChild: TSandboxFsNode;
       const ATime: TDateTime);
     procedure CopyContent(const ASource: TSandboxFsNode);
+    { A new node with what this one holds itself, without its children, and
+      with all its times ATime. }
+    function CopyAlone(const ATime: TDateTime): TSandboxFsNode;
+    procedure CopyTimes(const ASource: TSandboxFsNode);
+    { The entry after this one in the tree below ARoot, each directory before
+      what it holds; nil after the last. A path can have thousands of names,
+      and a function that calls itself for each would run out of a small
+      native stack. }
+    function NextIn(const ARoot: TSandboxFsNode): TSandboxFsNode;
   public
     constructor Create(const AName: string; const AKind: TSandboxFsNodeKind;
       const ATime: TDateTime);
@@ -177,10 +185,11 @@ type
     function ResolveParent(const ACanonicalPath: string;
       out ALeafName: string): TSandboxFsNode;
     function StatOf(const ANode: TSandboxFsNode): TSandboxFsStat;
-    function CloneNodePreservingMetadata(
-      const ASource: TSandboxFsNode): TSandboxFsNode;
-    function CloneNodeForCopy(const ASource: TSandboxFsNode;
-      const ATime: TDateTime): TSandboxFsNode;
+    { A copy of the tree. AKeepsTimes: with the times of each entry, as a
+      snapshot of it; else all of ATime, which is also when ASource's entries
+      were read. }
+    function CloneTree(const ASource: TSandboxFsNode;
+      const AKeepsTimes: Boolean; const ATime: TDateTime): TSandboxFsNode;
     function SubtreeBytes(const ANode: TSandboxFsNode): Int64;
     function SubtreeNodes(const ANode: TSandboxFsNode): Integer;
     function SubtreePathLength(const ANode: TSandboxFsNode): Integer;
@@ -297,6 +306,9 @@ type
 
     { Non-observing reads for baselines, diffing, and diagnostics. }
     function SnapshotList(const APath: string): TSandboxFsStatArray;
+    { The path of every entry, the root included, or with AFilesOnly of every
+      file. }
+    function SnapshotPaths(const AFilesOnly: Boolean): TStringArray;
     function SnapshotReadAllBytes(const APath: string): TBytes;
     function SnapshotReadAllText(const APath: string): string;
     { The bytes the file APath's buffer holds: its size after WriteAllBytes
@@ -728,25 +740,73 @@ end;
 
 destructor TSandboxFsNode.Destroy;
 var
-  Index: Integer;
+  Node, Parent: TSandboxFsNode;
 begin
   if Assigned(FChildren) then
   begin
-    for Index := 0 to FChildren.Count - 1 do
-      FChildren[Index].Free;
+    { From the last entry of the deepest directory up, so that each one that
+      is freed holds nothing any more. }
+    Node := Self;
+    while (Node <> Self) or (FChildren.Count > 0) do
+      if Assigned(Node.FChildren) and (Node.FChildren.Count > 0) then
+        Node := Node.FChildren[Node.FChildren.Count - 1]
+      else
+      begin
+        Parent := Node.FParent;
+        Parent.FChildren.Delete(Parent.FChildren.Count - 1);
+        Node.Free;
+        Node := Parent;
+      end;
     FChildren.Free;
   end;
   inherited Destroy;
 end;
 
 function TSandboxFsNode.FullPath: string;
+var
+  Node: TSandboxFsNode;
+  Size, Start: Integer;
 begin
   if FParent = nil then
-    Result := PathSeparator
-  else if FParent.FParent = nil then
-    Result := PathSeparator + FName
-  else
-    Result := FParent.FullPath + PathSeparator + FName;
+    Exit(PathSeparator);
+  Size := 0;
+  Node := Self;
+  while Node.FParent <> nil do
+  begin
+    Inc(Size, 1 + Length(Node.FName));
+    Node := Node.FParent;
+  end;
+  SetLength(Result, Size);
+  Start := Size + 1;
+  Node := Self;
+  while Node.FParent <> nil do
+  begin
+    Dec(Start, Length(Node.FName));
+    if Node.FName <> '' then
+      System.Move(Node.FName[1], Result[Start],
+        Length(Node.FName) * SizeOf(Char));
+    Dec(Start);
+    Result[Start] := PathSeparator;
+    Node := Node.FParent;
+  end;
+end;
+
+function TSandboxFsNode.NextIn(const ARoot: TSandboxFsNode): TSandboxFsNode;
+var
+  Node: TSandboxFsNode;
+  Index: Integer;
+begin
+  if Assigned(FChildren) and (FChildren.Count > 0) then
+    Exit(FChildren[0]);
+  Node := Self;
+  while Node <> ARoot do
+  begin
+    if Node.FParent.FindChildIndex(Node.FName, Index) and
+      (Index + 1 < Node.FParent.FChildren.Count) then
+      Exit(Node.FParent.FChildren[Index + 1]);
+    Node := Node.FParent;
+  end;
+  Result := nil;
 end;
 
 function TSandboxFsNode.FindChildIndex(const AName: string;
@@ -816,6 +876,26 @@ begin
     System.Move(ASource.FData[0], FData[0], FSize);
 end;
 
+function TSandboxFsNode.CopyAlone(const ATime: TDateTime): TSandboxFsNode;
+begin
+  Result := TSandboxFsNode.Create(FName, FKind, ATime);
+  try
+    if FKind = nkFile then
+      Result.CopyContent(Self);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+procedure TSandboxFsNode.CopyTimes(const ASource: TSandboxFsNode);
+begin
+  FAccessedAt := ASource.FAccessedAt;
+  FModifiedAt := ASource.FModifiedAt;
+  FChangedAt := ASource.FChangedAt;
+  FBirthTime := ASource.FBirthTime;
+end;
+
 procedure TSandboxFsNode.DetachChild(const AChild: TSandboxFsNode;
   const ATime: TDateTime);
 var
@@ -853,7 +933,7 @@ constructor TSandboxVirtualFileSystem.CreateFork(
 begin
   inherited Create;
   FClock := ASource.FClock;
-  FRoot := CloneNodePreservingMetadata(ASource.FRoot);
+  FRoot := CloneTree(ASource.FRoot, True, 0);
   FQuotaBytes := ASource.FQuotaBytes;
   FNodeQuota := ASource.FNodeQuota;
   FUsedBytes := ASource.FUsedBytes;
@@ -1501,57 +1581,64 @@ end;
 
 function TSandboxVirtualFileSystem.SubtreeBytes(const ANode: TSandboxFsNode): Int64;
 var
-  Index: Integer;
+  Node: TSandboxFsNode;
 begin
-  if ANode.FKind = nkFile then
-    Exit(ANode.FSize);
   Result := 0;
-  for Index := 0 to ANode.FChildren.Count - 1 do
-    Result := Result +
-      SubtreeBytes(ANode.FChildren[Index]);
+  Node := ANode;
+  while Assigned(Node) do
+  begin
+    Inc(Result, Node.FSize);
+    Node := Node.NextIn(ANode);
+  end;
 end;
 
 function TSandboxVirtualFileSystem.SubtreeNodes(const ANode: TSandboxFsNode): Integer;
 var
-  Index: Integer;
+  Node: TSandboxFsNode;
 begin
-  Result := 1;
-  if ANode.FKind = nkDirectory then
-    for Index := 0 to ANode.FChildren.Count - 1 do
-      Result := Result +
-        SubtreeNodes(ANode.FChildren[Index]);
+  Result := 0;
+  Node := ANode;
+  while Assigned(Node) do
+  begin
+    Inc(Result);
+    Node := Node.NextIn(ANode);
+  end;
 end;
 
 { The length of the longest path below ANode, from ANode on. }
 function TSandboxVirtualFileSystem.SubtreePathLength(
   const ANode: TSandboxFsNode): Integer;
 var
-  Child: TSandboxFsNode;
-  Index: Integer;
+  Node, Next: TSandboxFsNode;
+  Below: Integer;
 begin
   Result := 0;
-  if ANode.FKind = nkDirectory then
-    for Index := 0 to ANode.FChildren.Count - 1 do
+  Below := 0;
+  Node := ANode;
+  repeat
+    Next := Node.NextIn(ANode);
+    if Next = nil then
+      Exit;
+    while Node <> Next.FParent do
     begin
-      Child := ANode.FChildren[Index];
-      Result := Max(Result, 1 + Length(Child.FName) +
-        SubtreePathLength(Child));
+      Dec(Below, 1 + Length(Node.FName));
+      Node := Node.FParent;
     end;
+    Inc(Below, 1 + Length(Next.FName));
+    Result := Max(Result, Below);
+    Node := Next;
+  until False;
 end;
 
 function TSandboxVirtualFileSystem.SubtreeHasOpenHandles(
   const ANode: TSandboxFsNode): Boolean;
 var
-  Index: Integer;
+  Node: TSandboxFsNode;
 begin
-  if ANode.FOpenCount > 0 then
-    Exit(True);
-  Result := False;
-  if ANode.FKind = nkDirectory then
-    for Index := 0 to ANode.FChildren.Count - 1 do
-      if SubtreeHasOpenHandles(
-        ANode.FChildren[Index]) then
-        Exit(True);
+  Node := ANode;
+  while Assigned(Node) and (Node.FOpenCount = 0) do
+    Node := Node.NextIn(ANode);
+  Result := Assigned(Node);
 end;
 
 procedure TSandboxVirtualFileSystem.EnsureClosed(const ANode: TSandboxFsNode);
@@ -1591,9 +1678,10 @@ begin
     raise ESandboxFsNotEmpty.CreateFmt('%s: directory not empty',
       [Node.FullPath]);
   EnsureClosed(Node);
+  { before the counts change: a host's clock can raise }
+  Time := CurrentTime;
   FUsedBytes := FUsedBytes - SubtreeBytes(Node);
   FNodeCount := FNodeCount - SubtreeNodes(Node);
-  Time := CurrentTime;
   Node.FParent.DetachChild(Node, Time);
   Node.Free;
 end;
@@ -1668,44 +1756,42 @@ begin
   DestParent.AttachChild(SourceNode, Time);
 end;
 
-function TSandboxVirtualFileSystem.CloneNodePreservingMetadata(
-  const ASource: TSandboxFsNode): TSandboxFsNode;
+function TSandboxVirtualFileSystem.CloneTree(const ASource: TSandboxFsNode;
+  const AKeepsTimes: Boolean; const ATime: TDateTime): TSandboxFsNode;
 var
-  Index: Integer;
+  Source, Next, Parent, Child: TSandboxFsNode;
 begin
-  Result := TSandboxFsNode.Create(ASource.FName, ASource.FKind,
-    ASource.FBirthTime);
+  if not AKeepsTimes then
+    ASource.FAccessedAt := ATime;
+  Result := ASource.CopyAlone(ATime);
   try
-    if ASource.FKind = nkFile then
-      Result.CopyContent(ASource)
-    else
-      for Index := 0 to ASource.FChildren.Count - 1 do
-        Result.AdoptChild(CloneNodePreservingMetadata(
-          ASource.FChildren[Index]), ASource.FModifiedAt);
-  except
-    Result.Free;
-    raise;
-  end;
-  Result.FAccessedAt := ASource.FAccessedAt;
-  Result.FModifiedAt := ASource.FModifiedAt;
-  Result.FChangedAt := ASource.FChangedAt;
-  Result.FBirthTime := ASource.FBirthTime;
-end;
-
-function TSandboxVirtualFileSystem.CloneNodeForCopy(
-  const ASource: TSandboxFsNode; const ATime: TDateTime): TSandboxFsNode;
-var
-  Index: Integer;
-begin
-  ASource.FAccessedAt := ATime;
-  Result := TSandboxFsNode.Create(ASource.FName, ASource.FKind, ATime);
-  try
-    if ASource.FKind = nkFile then
-      Result.CopyContent(ASource)
-    else
-      for Index := 0 to ASource.FChildren.Count - 1 do
-        Result.AdoptChild(CloneNodeForCopy(ASource.FChildren[Index], ATime),
-          ATime);
+    if AKeepsTimes then
+      Result.CopyTimes(ASource);
+    { The copy of Source. }
+    Parent := Result;
+    Source := ASource;
+    repeat
+      Next := Source.NextIn(ASource);
+      if Next = nil then
+        Exit;
+      while Source <> Next.FParent do
+      begin
+        Source := Source.FParent;
+        Parent := Parent.FParent;
+      end;
+      if not AKeepsTimes then
+        Next.FAccessedAt := ATime;
+      Child := Next.CopyAlone(ATime);
+      Parent.AdoptChild(Child, ATime);
+      if AKeepsTimes then
+      begin
+        Child.CopyTimes(Next);
+        { A new entry changes the times of its directory. }
+        Parent.CopyTimes(Source);
+      end;
+      Source := Next;
+      Parent := Child;
+    until False;
   except
     Result.Free;
     raise;
@@ -1774,9 +1860,15 @@ begin
   EnsureGrowth(SubtreeBytes(SourceNode) - ReplacedBytes);
   EnsureNodeGrowth(SubtreeNodes(SourceNode) - ReplacedNodes);
   Time := CurrentTime;
-  Clone := CloneNodeForCopy(SourceNode, Time);
+  Clone := CloneTree(SourceNode, False, Time);
   if Assigned(DestNode) then
-    DeletePath(DestNode.FullPath);
+    try
+      DeletePath(DestNode.FullPath);
+    except
+      { It reads the clock, which can raise. }
+      Clone.Free;
+      raise;
+    end;
   Clone.FName := LeafName;
   DestParent.AdoptChild(Clone, Time);
   FUsedBytes := FUsedBytes + SubtreeBytes(Clone);
@@ -1897,6 +1989,28 @@ begin
   SetLength(Result, Node.FChildren.Count);
   for Index := 0 to Node.FChildren.Count - 1 do
     Result[Index] := StatOf(Node.FChildren[Index]);
+end;
+
+function TSandboxVirtualFileSystem.SnapshotPaths(
+  const AFilesOnly: Boolean): TStringArray;
+var
+  Node: TSandboxFsNode;
+  Count: Integer;
+begin
+  Result := nil;
+  SetLength(Result, SubtreeNodes(FRoot));
+  Count := 0;
+  Node := FRoot;
+  while Assigned(Node) do
+  begin
+    if (Node.FKind = nkFile) or not AFilesOnly then
+    begin
+      Result[Count] := Node.FullPath;
+      Inc(Count);
+    end;
+    Node := Node.NextIn(FRoot);
+  end;
+  SetLength(Result, Count);
 end;
 
 function TSandboxVirtualFileSystem.SnapshotReadAllBytes(
