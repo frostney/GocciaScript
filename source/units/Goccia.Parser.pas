@@ -67,10 +67,40 @@ type
     RecordTypeRanges: Boolean;
   end;
 
+  // A use of a private name that no class around it has settled yet.
   TGocciaPrivateNameReference = record
     Name: string;
     Line: Integer;
     Column: Integer;
+    // the open use of the same name before this one, or -1
+    Previous: Integer;
+    Settled: Boolean;
+  end;
+
+  { The uses of private names in the classes that are open, in source order. A
+    class that ends settles the uses of the names it declares, by name, so the
+    others are neither looked at nor copied for each class around them
+    (#4165). }
+  TGocciaPrivateNameReferences = class
+  private
+    FItems: array of TGocciaPrivateNameReference;
+    FCount: Integer;
+    // the last open use of each name, or -1
+    FLast: TOrderedStringMap<Integer>;
+  public
+    constructor Create;
+    destructor Destroy; override;
+
+    procedure Add(const AName: string; const ALine, AColumn: Integer);
+    { Settles the uses of AName from index AStart on. }
+    procedure Settle(const AName: string; const AStart: Integer);
+    { The first use from index AStart on that is still open, or -1. }
+    function FirstOpen(const AStart: Integer): Integer;
+    { Forgets the uses from index AStart on. }
+    procedure Truncate(const AStart: Integer);
+    function Item(const AIndex: Integer): TGocciaPrivateNameReference;
+
+    property Count: Integer read FCount;
   end;
 
   TGocciaPrivateNameDeclarationKind = (
@@ -91,24 +121,30 @@ type
 
   TGocciaPrivateClassContext = class
   private
-    // Keyed by name, so that a class's n declarations and references take time
-    // in n, not n squared: test262's start-unicode-*-class tests declare some
-    // 8,000 private names in one class.
+    // Keyed by name, so that a class's n declarations take time in n, not n
+    // squared: test262's start-unicode-*-class tests declare some 8,000
+    // private names in one class.
     FDeclaredNames: TOrderedStringMap<TGocciaPrivateNameDeclaration>;
-    FReferences: array of TGocciaPrivateNameReference;
+    FFirstReference: Integer;
+    FHandsReferencesOn: Boolean;
     function IsAccessorPair(const AExistingKind, ANewKind: TGocciaPrivateNameDeclarationKind;
       const AExistingStatic, ANewStatic: Boolean): Boolean;
   public
-    constructor Create;
+    constructor Create(const AFirstReference: Integer);
     destructor Destroy; override;
 
     function DeclareName(const AName: string;
       const AKind: TGocciaPrivateNameDeclarationKind;
       const AIsStatic: Boolean): Boolean;
-    procedure AddReference(const AName: string; const ALine, AColumn: Integer);
-    function HasDeclaration(const AName: string): Boolean;
-    function ReferenceCount: Integer;
-    function GetReference(const AIndex: Integer): TGocciaPrivateNameReference;
+    { Settles the uses of the names that the class declares. }
+    procedure SettleReferences(
+      const AReferences: TGocciaPrivateNameReferences);
+
+    { where the uses in the class start among the parser's }
+    property FirstReference: Integer read FFirstReference;
+    { the uses left open are for the class around this one to settle }
+    property HandsReferencesOn: Boolean read FHandsReferencesOn
+      write FHandsReferencesOn;
   end;
 
   // What the type argument list that a '<' opens can belong to, by the token
@@ -1209,6 +1245,7 @@ type
     FTopLevelAwaitExpression: Boolean;
     FTopLevelAwaitStatement: Boolean;
     FPrivateClassContexts: TObjectList<TGocciaPrivateClassContext>;
+    FPrivateNameReferences: TGocciaPrivateNameReferences;
     FActiveLabels: TUnicodeStringList;
     FActiveIterationLabels: TUnicodeStringList;
     FDirectLabelStart: Integer;
@@ -1386,7 +1423,6 @@ type
       const AIsStatic: Boolean = False);
     procedure RecordPrivateNameReference(const AName: string; const ALine, AColumn: Integer);
     function CurrentPrivateClassContext: TGocciaPrivateClassContext;
-    function HasVisiblePrivateNameDeclaration(const AName: string): Boolean;
     procedure EnterFunctionLabelScope(out ASavedActiveLabels,
       ASavedActiveIterationLabels: TUnicodeStringList;
       out ASavedDirectLabelStart: Integer);
@@ -2548,11 +2584,95 @@ const
     gttLogicalOrAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
     gttBitwiseXorAssign];
 
-{ TGocciaPrivateClassContext }
+{ TGocciaPrivateNameReferences }
 
-constructor TGocciaPrivateClassContext.Create;
+constructor TGocciaPrivateNameReferences.Create;
 begin
   inherited Create;
+  FLast := TOrderedStringMap<Integer>.Create;
+end;
+
+destructor TGocciaPrivateNameReferences.Destroy;
+begin
+  FLast.Free;
+  inherited;
+end;
+
+procedure TGocciaPrivateNameReferences.Add(const AName: string;
+  const ALine, AColumn: Integer);
+begin
+  if FCount = Length(FItems) then
+    SetLength(FItems, FCount * 2 + 8);
+  FItems[FCount].Name := AName;
+  FItems[FCount].Line := ALine;
+  FItems[FCount].Column := AColumn;
+  FItems[FCount].Settled := False;
+  if not FLast.TryGetValue(AName, FItems[FCount].Previous) then
+    FItems[FCount].Previous := -1;
+  FLast.Add(AName, FCount);
+  Inc(FCount);
+end;
+
+procedure TGocciaPrivateNameReferences.Settle(const AName: string;
+  const AStart: Integer);
+var
+  Index, Steps: Integer;
+begin
+  if not FLast.TryGetValue(AName, Index) or (Index < AStart) then
+    Exit;
+  Steps := COMPILE_LIMIT_STEPS;
+  while Index >= AStart do
+  begin
+    Dec(Steps);
+    if Steps <= 0 then
+      CheckCompileLimits(Steps);
+    FItems[Index].Settled := True;
+    Index := FItems[Index].Previous;
+  end;
+  FLast.Add(AName, Index);
+end;
+
+function TGocciaPrivateNameReferences.FirstOpen(
+  const AStart: Integer): Integer;
+var
+  Steps: Integer;
+begin
+  Steps := COMPILE_LIMIT_STEPS;
+  for Result := AStart to FCount - 1 do
+  begin
+    Dec(Steps);
+    if Steps <= 0 then
+      CheckCompileLimits(Steps);
+    if not FItems[Result].Settled then
+      Exit;
+  end;
+  Result := -1;
+end;
+
+procedure TGocciaPrivateNameReferences.Truncate(const AStart: Integer);
+begin
+  // the last use first, so that each name is left with its last one before
+  // AStart
+  while FCount > AStart do
+  begin
+    Dec(FCount);
+    if not FItems[FCount].Settled then
+      FLast.Add(FItems[FCount].Name, FItems[FCount].Previous);
+  end;
+end;
+
+function TGocciaPrivateNameReferences.Item(
+  const AIndex: Integer): TGocciaPrivateNameReference;
+begin
+  Result := FItems[AIndex];
+end;
+
+{ TGocciaPrivateClassContext }
+
+constructor TGocciaPrivateClassContext.Create(const AFirstReference: Integer);
+begin
+  inherited Create;
+  FFirstReference := AFirstReference;
   FDeclaredNames := TOrderedStringMap<TGocciaPrivateNameDeclaration>.Create;
 end;
 
@@ -2580,9 +2700,9 @@ function TGocciaPrivateClassContext.DeclareName(const AName: string;
 var
   Existing: TGocciaPrivateNameDeclaration;
 begin
-  // A class declares as many names as its source has, and a reference check
-  // can ask for each of them without reading another token: a look at the
-  // run's limits for each (ADR 0277).
+  // A class declares as many names as its source has, and settles the uses of
+  // each of them without reading another token: a look at the run's limits for
+  // each (ADR 0277).
   CheckCompileLimitsNow;
   if FDeclaredNames.TryGetValue(AName, Existing) then
   begin
@@ -2602,32 +2722,19 @@ begin
   Result := True;
 end;
 
-procedure TGocciaPrivateClassContext.AddReference(const AName: string; const ALine, AColumn: Integer);
+procedure TGocciaPrivateClassContext.SettleReferences(
+  const AReferences: TGocciaPrivateNameReferences);
 var
-  Index: Integer;
+  Declared: TOrderedStringMap<TGocciaPrivateNameDeclaration>.TKeyValuePair;
 begin
-  Index := Length(FReferences);
-  SetLength(FReferences, Index + 1);
-  FReferences[Index].Name := AName;
-  FReferences[Index].Line := ALine;
-  FReferences[Index].Column := AColumn;
-end;
-
-function TGocciaPrivateClassContext.HasDeclaration(const AName: string): Boolean;
-begin
-  // as DeclareName
-  CheckCompileLimitsNow;
-  Result := FDeclaredNames.ContainsKey(AName);
-end;
-
-function TGocciaPrivateClassContext.ReferenceCount: Integer;
-begin
-  Result := Length(FReferences);
-end;
-
-function TGocciaPrivateClassContext.GetReference(const AIndex: Integer): TGocciaPrivateNameReference;
-begin
-  Result := FReferences[AIndex];
+  if AReferences.Count = FFirstReference then
+    Exit;
+  for Declared in FDeclaredNames do
+  begin
+    // as DeclareName
+    CheckCompileLimitsNow;
+    AReferences.Settle(Declared.Key, FFirstReference);
+  end;
 end;
 
 constructor TGocciaParser.Create(const ATokens: TGocciaTokenList;
@@ -2658,6 +2765,7 @@ begin
   FHeadSearchSpanEnd := -1;
   FHeadSearchGapClose := -1;
   FPrivateClassContexts := TObjectList<TGocciaPrivateClassContext>.Create(True);
+  FPrivateNameReferences := TGocciaPrivateNameReferences.Create;
   FActiveLabels := TUnicodeStringList.Create;
   FActiveIterationLabels := TUnicodeStringList.Create;
   FDirectLabelStart := -1;
@@ -2707,6 +2815,7 @@ begin
   FHeadSearchSpanEnd := -1;
   FHeadSearchGapClose := -1;
   FPrivateClassContexts := TObjectList<TGocciaPrivateClassContext>.Create(True);
+  FPrivateNameReferences := TGocciaPrivateNameReferences.Create;
   FActiveLabels := TUnicodeStringList.Create;
   FActiveIterationLabels := TUnicodeStringList.Create;
   FDirectLabelStart := -1;
@@ -2824,6 +2933,7 @@ begin
   FActiveIterationLabels.Free;
   FActiveLabels.Free;
   FPrivateClassContexts.Free;
+  FPrivateNameReferences.Free;
   inherited;
 end;
 
@@ -3073,13 +3183,20 @@ end;
 
 procedure TGocciaParser.PushPrivateClassContext;
 begin
-  FPrivateClassContexts.Add(TGocciaPrivateClassContext.Create);
+  FPrivateClassContexts.Add(TGocciaPrivateClassContext.Create(
+    FPrivateNameReferences.Count));
 end;
 
 procedure TGocciaParser.PopPrivateClassContext;
+var
+  Context: TGocciaPrivateClassContext;
 begin
-  if FPrivateClassContexts.Count > 0 then
-    FPrivateClassContexts.Delete(FPrivateClassContexts.Count - 1);
+  Context := CurrentPrivateClassContext;
+  if not Assigned(Context) then
+    Exit;
+  if not Context.HandsReferencesOn then
+    FPrivateNameReferences.Truncate(Context.FirstReference);
+  FPrivateClassContexts.Delete(FPrivateClassContexts.Count - 1);
 end;
 
 function TGocciaParser.CurrentPrivateClassContext: TGocciaPrivateClassContext;
@@ -3087,16 +3204,6 @@ begin
   if FPrivateClassContexts.Count = 0 then
     Exit(nil);
   Result := FPrivateClassContexts[FPrivateClassContexts.Count - 1];
-end;
-
-function TGocciaParser.HasVisiblePrivateNameDeclaration(const AName: string): Boolean;
-var
-  I: Integer;
-begin
-  for I := FPrivateClassContexts.Count - 1 downto 0 do
-    if FPrivateClassContexts[I].HasDeclaration(AName) then
-      Exit(True);
-  Result := False;
 end;
 
 { ADR 0134 static detection. Each function-like construct collects its own
@@ -3574,9 +3681,8 @@ end;
 procedure TGocciaParser.ValidateCurrentPrivateClassContext;
 var
   Context: TGocciaPrivateClassContext;
-  ParentContext: TGocciaPrivateClassContext;
+  Open: Integer;
   Ref: TGocciaPrivateNameReference;
-  I: Integer;
 begin
   Context := CurrentPrivateClassContext;
   if not Assigned(Context) then
@@ -3584,23 +3690,20 @@ begin
   if FSkipPrivateNameValidation > 0 then
     Exit;
 
-  for I := 0 to Context.ReferenceCount - 1 do
+  Context.SettleReferences(FPrivateNameReferences);
+  if FPrivateClassContexts.Count > 1 then
   begin
-    Ref := Context.GetReference(I);
-    if not HasVisiblePrivateNameDeclaration(Ref.Name) then
-    begin
-      if FPrivateClassContexts.Count > 1 then
-      begin
-        ParentContext := FPrivateClassContexts[FPrivateClassContexts.Count - 2];
-        ParentContext.AddReference(Ref.Name, Ref.Line, Ref.Column);
-        Continue;
-      end;
-      raise TGocciaSyntaxError.Create(
-        Format('Private field ''#%s'' must be declared in an enclosing class', [Ref.Name]),
-        Ref.Line, Ref.Column, FFileName, FSourceLines,
-        SSuggestDeclarePrivateField);
-    end;
+    Context.HandsReferencesOn := True;
+    Exit;
   end;
+  Open := FPrivateNameReferences.FirstOpen(Context.FirstReference);
+  if Open < 0 then
+    Exit;
+  Ref := FPrivateNameReferences.Item(Open);
+  raise TGocciaSyntaxError.Create(
+    Format('Private field ''#%s'' must be declared in an enclosing class', [Ref.Name]),
+    Ref.Line, Ref.Column, FFileName, FSourceLines,
+    SSuggestDeclarePrivateField);
 end;
 
 procedure TGocciaParser.DeclarePrivateName(const AName: string;
@@ -3630,7 +3733,7 @@ begin
       ALine, AColumn, FFileName, FSourceLines,
       SSuggestDeclarePrivateField);
   end;
-  Context.AddReference(AName, ALine, AColumn);
+  FPrivateNameReferences.Add(AName, ALine, AColumn);
 end;
 
 function TGocciaParser.GetWarning(const AIndex: Integer): TGocciaParserWarning;
