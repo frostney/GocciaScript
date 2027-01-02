@@ -4,8 +4,8 @@ features: [RegExp, Goccia]
 ---*/
 
 // A lazy loop such as [^;]*? tries what follows it before each character. Where the next character is none that can
-// follow, the matcher goes past it without trying, several code units at a time and, in a long text, in parts of at
-// most 65,536 code units.
+// follow, the matcher goes past it without trying, several code units at a time and, in a long text, in parts that end
+// at its next look at the run's limits.
 
 const LENGTHS = Array.from({ length: 26 }, (_, i) => i);
 const text = (length, fill = "x") => fill.repeat(length);
@@ -78,13 +78,18 @@ test("a unicode loop passes whole characters", () => {
 });
 
 test("a loop over a long text ends where it has to", () => {
-  for (const length of [65520, 65533, 65534, 65535, 65536, 65537, 65538, 131072, 200000]) {
+  for (const length of [65535, 65536, 65537, 200000, 1048558, 1048560, 1048561, 1048574, 1048576, 1048577, 2200000]) {
     const body = text(length);
     expect(/a[^;]*?b/.exec("a" + body + "bb")[0].length).toBe(length + 2);
     expect(/a(.*?)from/.exec("a" + body + "fromfrom")[1].length).toBe(length);
     expect(/a[^;]*?b/.exec("a" + body + ";b")).toBe(null);
     expect(/a[^;]*?b/.exec("a" + body)).toBe(null);
   }
+});
+
+test("a loop that only scans does not reach the step limit before its work is large", () => {
+  // each a starts a scan of the rest of the text: 50 million code units in all
+  expect(/^(?:(?:a.*?c)?a)*$/.test("a".repeat(10000))).toBe(true);
 });
 
 test("a unicode loop over surrogate pairs takes no more of the step limit than trying its exit at each", () => {

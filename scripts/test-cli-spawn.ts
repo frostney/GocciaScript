@@ -23,12 +23,14 @@
  *   child through Bun.spawnSync(), Bun's own `$` or node's child-process
  *   module except spawn.ts, and each has a recordSpawned() call for every
  *   Bun.spawn() call but the ones the scan names.
+ * - mkdtemp() of scripts/test-cli/tmpdir.ts makes a new directory whose random
+ *   part spells no word that a harness looks for in a program's output.
  *
  * Run: bun run scripts/test-cli-spawn.ts
  */
 
-import { readdirSync, readFileSync, writeFileSync } from "fs";
-import { join, resolve } from "path";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "fs";
+import { basename, join, resolve } from "path";
 import { pathToFileURL } from "url";
 import { SectionRunner } from "./test-cli/sections";
 import {
@@ -78,6 +80,24 @@ const facts = (overrides: Partial<RunFacts>): RunFacts => ({
   stderr: "",
   ...overrides,
 });
+
+// -- mkdtemp(): a name that no check for a word can find -----------------------------
+
+console.log("mkdtemp() makes a new directory whose name spells no word...");
+{
+  const dirs = Array.from({ length: 50 }, () => mkdtemp("goccia-name-"));
+  try {
+    assertEqual(new Set(dirs).size, dirs.length, "every directory is new");
+    for (const dir of dirs) {
+      assertEqual(/^goccia-name-[bjkqvz]{10}$/.test(basename(dir)), true, `only letters that spell nothing: ${basename(dir)}`);
+      const stat = statSync(dir);
+      assertEqual(stat.isDirectory(), true, "a directory");
+      if (!isWindows) assertEqual(stat.mode & 0o077, 0, "only its owner can use it");
+    }
+  } finally {
+    dirs.forEach(clean);
+  }
+}
 
 // -- spawnSync(): what the child wrote, and the facts of the run ---------------------
 

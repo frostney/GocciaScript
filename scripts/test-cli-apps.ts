@@ -16272,6 +16272,8 @@ const REGEXP_DEADLINE_CASES: {
   },
   // grows with the square of the text: each attempt's lazy loop runs to the end
   { name: "A search through a lazy loop", build: (scale) => `"a".repeat(${100_000 * scale})`, call: "/a[^;]*?b/.test(text)" },
+  // the same for a greedy loop, which takes its run and goes back over it in two scans
+  { name: "A search through a greedy loop", build: (scale) => `"a".repeat(${100_000 * scale})`, call: "/a[^;]*b/.test(text)" },
   { name: "A global match", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.match(/a/g).length" },
   { name: "A global replace", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: 'text.replace(/a/g, "b").length' },
   // each match's search stays below one look of the matcher, and the result is short: the loop that collects the

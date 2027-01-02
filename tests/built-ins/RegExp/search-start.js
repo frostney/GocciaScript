@@ -27,6 +27,13 @@ test("the text every match starts with is found at every distance", () => {
   expect(indexes(/from/, "fro")).toEqual(["none"]);
 });
 
+test("text that differs from the start of every match in one character is passed over", () => {
+  expect(indexes(/from/, "xromfxomfrxmfroxfrom")).toEqual([16]);
+  expect(indexes(/from/, "frofrfrxm")).toEqual(["none"]);
+  expect(indexes(/aac/, "aaaaaac")).toEqual([4]);
+  expect(indexes(/options/, "optics optixns options")).toEqual([15]);
+});
+
 test("one of a few characters, or of a large set, is found at every distance", () => {
   expect(indexes(/a/, "a")).toEqual([0]);
   expect(indexes(/\u0101/, "\u0101")).toEqual([0]);

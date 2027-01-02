@@ -29,3 +29,34 @@ test.runIf(is64Bit)("a match needing more than ten million steps succeeds on a s
   // subject releases it.
   expect(/a/.test("a")).toBe(true);
 });
+
+test("what a greedy loop passes on its way back counts toward the limit", () => {
+  // The limit is 10,240,000 steps here. Each alternative scans the text to its end and back: one step per 16 code
+  // units, so 12,800 steps, and a few more. The last of 800 passes the limit on its way back.
+  const pattern = (count, alternative) => new RegExp("^(?:" + Array(count).fill(alternative).join("|") + ")");
+  const text = "a".repeat(102400);
+  const message = "Maximum regular expression step count exceeded";
+  expect(pattern(799, ".*b").test(text)).toBe(false);
+  expect(() => pattern(800, ".*b").test(text)).toThrow(Error);
+  expect(() => pattern(800, ".*b").test(text)).toThrow(message);
+  // here it goes back from a place where what follows failed
+  expect(pattern(799, ".*b[cd]").test(text + "b")).toBe(false);
+  expect(() => pattern(800, ".*b[cd]").test(text + "b")).toThrow(Error);
+  expect(() => pattern(800, ".*b[cd]").test(text + "b")).toThrow(message);
+});
+
+test("a greedy loop that knows where to go back to does not meet the limit sooner", () => {
+  // Taking a character and going back to it count three steps together, as one that goes back to every character does.
+  // At four, the last two of these 18 alternatives passed the limit of 10,240,000.
+  const pattern = new RegExp("^(?:" + Array(18).fill("[\\w\\u0100-\\uffff]*[\\u0100-\\uffff]x").join("|") + ")");
+  expect(pattern.test("\u0100".repeat(102400))).toBe(false);
+});
+
+test("a text that what follows a greedy loop starts with counts toward the limit where it is compared", () => {
+  // The text almost stands at every character, so each way back compares it there. Without a step for that, this took
+  // seconds.
+  const pattern = new RegExp("^(?:(?:a.*" + "a".repeat(30) + "b)?a)*$");
+  const text = "a".repeat(10000);
+  expect(() => pattern.test(text)).toThrow(Error);
+  expect(() => pattern.test(text)).toThrow("Maximum regular expression step count exceeded");
+});

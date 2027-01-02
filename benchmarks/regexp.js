@@ -135,6 +135,13 @@ group("RegExp searches of a long text", () => {
     };
   } }).setup);
 
+  bench("match() of the lines that have a word", ({ *setup() {
+    const input = source();
+    yield () => {
+      const lines = input.match(/^.*options.*$/gm);
+    };
+  } }).setup);
+
   bench("test() of a pattern that matches nowhere", ({ *setup() {
     const input = source();
     yield () => {

@@ -164,17 +164,28 @@ end;
 
 { searchesUntilStopped(): the interrupt set after one search of a pattern, how many more searches go through before one
   sees it (at most 8). The first count is for searches that match, the second for searches that find nothing: each takes
-  20,000 to 40,000 steps of the matcher, less than one look. The others are for a single skip to the next start
-  position over three million code units, by a text, by a set of characters and by lines, which looks on its way }
+  20,000 to 40,000 steps of the matcher, less than one look. The next three are for a single skip to the next start
+  position over three million code units, by a text, by a set of characters and by lines, which looks on its way.
+  The next is for an attempt whose greedy loop goes back over as many at once, after a short search, so that no look is
+  due before it. The last is for 3,000 loops in a row that all end without a place to go back to: about 12,000 steps, of
+  which the way back is a quarter }
 function SearchesUntilStopped(AArgs: PValue; AArgc: Integer; var AResult: TValue): Boolean;
 
-  function Count(const APattern: UnicodeString; const AText: UnicodeString; AMatches: Boolean): Integer;
+  function Repeated(const AText: UnicodeString; ACount: Integer): UnicodeString;
+  var I: Integer;
+  begin
+    Result := '';
+    for I := 1 to ACount do Result := Result + AText;
+  end;
+
+  function Count(const APattern: UnicodeString; const AText: UnicodeString; AMatches: Boolean; AShortFirst: Boolean = False): Integer;
   var Matcher: TRegexMatcher;
   begin
     Result := 0;
     Matcher := TRegexMatcher.Create(CompileRegExp(APattern, ''), APattern);
     try
       Check(Matcher.Exec(PWideChar(AText), Length(AText), 0, False) = AMatches, 'the search of ' + APattern + ' went wrong');
+      if AShortFirst then Matcher.Exec(PWideChar(AText), 1, 0, False);
       Interrupt := 1;
       while (Result < 8) and (Matcher.Exec(PWideChar(AText), Length(AText), 0, False) = AMatches) and
         not Matcher.Interrupted do Inc(Result);
@@ -189,7 +200,9 @@ begin
     IntToStr(Count('a[bc]', StringOfChar(WideChar('a'), 10000), False)) + ' ' +
     IntToStr(Count('bc', StringOfChar(WideChar('a'), 3000000), False)) + ' ' +
     IntToStr(Count('[b-h]', StringOfChar(WideChar('a'), 3000000), False)) + ' ' +
-    IntToStr(Count('(?m:^)b', StringOfChar(WideChar('a'), 3000000), False)));
+    IntToStr(Count('(?m:^)b', StringOfChar(WideChar('a'), 3000000), False)) + ' ' +
+    IntToStr(Count('^[^]*b', StringOfChar(WideChar('a'), 3000000), False, True)) + ' ' +
+    IntToStr(Count('^(?:[ab]*bc){3000}d', Repeated('abc', 3000), False)));
   Result := True;
 end;
 
@@ -262,9 +275,11 @@ begin
   try
     Counts.Delimiter := ' ';
     Counts.DelimitedText := UTF8Encode(RunResult.ResultText);
-    Check((Counts.Count = 5) and (StrToIntDef(Counts[0], 8) <= 3) and (StrToIntDef(Counts[1], 8) <= 3) and
-      (Counts[2] = '0') and (Counts[3] = '0') and (Counts[4] = '0'),
-      'searches went on after the interrupt (matching, failing, a skip by a text, a set, lines): ' + RunResult.ResultText);
+    Check((Counts.Count = 7) and (StrToIntDef(Counts[0], 8) <= 3) and (StrToIntDef(Counts[1], 8) <= 3) and
+      (Counts[2] = '0') and (Counts[3] = '0') and (Counts[4] = '0') and (Counts[5] = '0') and
+      (StrToIntDef(Counts[6], 8) <= 4),
+      'searches went on after the interrupt (matching, failing, a skip by a text, a set, lines, a loop that goes ' +
+      'back, loops with nothing to go back to): ' + RunResult.ResultText);
   finally
     Counts.Free;
   end;
