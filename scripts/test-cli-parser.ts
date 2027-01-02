@@ -3539,6 +3539,36 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
   }
 }
 
+// -- Nested parameter lists -----------------------------------------------------------
+
+console.log("Nested parameter lists of async functions and generators...");
+{
+  // The parameters of an async function, of a generator and of an arrow
+  // function inside either hold no await or yield expression. Each list is
+  // read for its own function alone, not again for every function around it
+  // (#3818). On x86_64 Linux one read of 200 levels took 1.1 to 1.4 times as
+  // long as eight of 25; read from every level, it took 5.3 to 9.5 times. Not
+  // measured on the macOS Intel runner.
+  const tmp = mkdtemp("goccia-parameter-walk-");
+  const ones = "1, ".repeat(40);
+  try {
+    for (const { label, before = "", open, close } of [
+      { label: "async arrow functions", open: "async (a = [", close: "]) => 1" },
+      { label: "generators in arrow functions", open: "(a = function* (b = [", close: "]) {}) => 1" },
+      { label: "arrow functions in an async function", before: "async () => ", open: "(a = [", close: "]) => 1" },
+      { label: "async functions, in patterns", open: "async function ({ p: [a] = [", close: "] }) {}" },
+      { label: "async generator methods", open: "({ async *m(a = [", close: "]) {} })" },
+      { label: "async arrow functions, in a class's heritage", open: "async (a = class extends [", close: "][0] {}) => 1" },
+      { label: "async arrow functions, in a class's keys", open: "async (a = class { [[", close: "]]() {} }) => 1" },
+    ])
+      expectGrowsLinearly(`nested defaults of ${label}`, tmp,
+        parseWork({ before: `const f = ${before}`, open: open + ones, inner: "0", close, after: ";\n" },
+          { fileName: "t.js", compat: ["function"] }), 25, { bound: 2.5, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Code inside or after a skipped declaration ------------------------------------
 
 console.log("Code inside or after a skipped declaration...");
@@ -17715,6 +17745,36 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     {
       desc: "yield in a computed class key in a generator method's parameters",
       source: "({ *g(x = class { [yield 1]() {} }) {} });\n",
+      messageIncludes: "yield is not allowed in function parameters",
+      line: 1,
+      column: 4,
+    },
+    // Each function refuses an await or a yield in its own parameter list, whatever functions are around it or inside
+    // it (#3818): in an inner list it stands at that list, after one at the outer.
+    {
+      desc: "await in a parameter after nested parameter lists without one",
+      source: "async (a = (b = (c = 1) => 1) => 1, d = await 1) => 1;\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 1,
+      column: 7,
+    },
+    {
+      desc: "await three parameter lists down in those of an async arrow",
+      source: "async (a = (b = (c = await 1) => 1) => 1) => 1;\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "yield beside a default without one in the parameters of an arrow in an async generator's",
+      source: "({ async *g(a = (b = 1, c = yield) => 1) {} });\n",
+      messageIncludes: "yield is not allowed in function parameters",
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "yield after nested parameter lists without one in an async generator method's",
+      source: "({ async *g(a = { *m(b = (c = 1) => 1) {} }, d = yield) {} });\n",
       messageIncludes: "yield is not allowed in function parameters",
       line: 1,
       column: 4,

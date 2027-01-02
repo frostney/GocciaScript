@@ -71,6 +71,13 @@ function ParameterListHasDuplicateBindingNames(
   const AProfile: TGocciaCompileProfiler = nil): Boolean;
 function ParameterListIsSimple(
   const AParameters: TGocciaParameterArray): Boolean;
+{ Whether the code of AParameters holds an expression of AExpressionClass,
+  TGocciaAwaitExpression or TGocciaYieldExpression. The parameters of a
+  function inside them are not looked at: the parser makes either expression
+  in a parameter list only where the list's own function refuses it
+  (TGocciaParser.ValidateParameterEarlyErrors), so they hold none, and reading
+  them again from every function around them would take time in the depth of
+  the nest times its size (#3818). }
 function ParameterListContainsExpressionClass(
   const AParameters: TGocciaParameterArray;
   const AExpressionClass: TClass): Boolean;
@@ -499,9 +506,7 @@ function ExpressionContainsClass(const AExpr: TGocciaExpression;
   const AExpressionClass: TClass): Boolean;
 var
   ArrayExpr: TGocciaArrayExpression;
-  ArrowExpr: TGocciaArrowFunctionExpression;
   CallExpr: TGocciaCallExpression;
-  FuncExpr: TGocciaFunctionExpression;
   ImportExpr: TGocciaImportCallExpression;
   MatchClause: TGocciaMatchClause;
   MemberExpr: TGocciaMemberExpression;
@@ -511,6 +516,11 @@ var
   I: Integer;
 begin
   if not Assigned(AExpr) then
+    Exit(False);
+
+  { the most frequent nodes, which hold no other expression }
+  if (AExpr.ClassType = TGocciaLiteralExpression) or
+     (AExpr.ClassType = TGocciaIdentifierExpression) then
     Exit(False);
 
   if AExpr.InheritsFrom(AExpressionClass) then
@@ -690,22 +700,6 @@ begin
       TGocciaPrivatePropertyCompoundAssignmentExpression(AExpr).ObjectExpr,
       AExpressionClass) or ExpressionContainsClass(
       TGocciaPrivatePropertyCompoundAssignmentExpression(AExpr).Value,
-      AExpressionClass))
-  else if AExpr is TGocciaArrowFunctionExpression then
-  begin
-    ArrowExpr := TGocciaArrowFunctionExpression(AExpr);
-    Exit(ParameterListContainsExpressionClass(ArrowExpr.Parameters,
-      AExpressionClass));
-  end
-  else if AExpr is TGocciaFunctionExpression then
-  begin
-    FuncExpr := TGocciaFunctionExpression(AExpr);
-    Exit(ParameterListContainsExpressionClass(FuncExpr.Parameters,
-      AExpressionClass));
-  end
-  else if AExpr is TGocciaObjectMethodDefinition then
-    Exit(ParameterListContainsExpressionClass(
-      TGocciaObjectMethodDefinition(AExpr).FunctionExpression.Parameters,
       AExpressionClass))
   else if AExpr is TGocciaClassExpression then
     Exit(ClassContainsExpressionClass(
