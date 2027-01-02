@@ -270,6 +270,15 @@ const
     '      result.locale = foundLocale;'#10 +
     '      return result;'#10 +
     '    }'#10 +
+    '    // a service''s resolved locale as its data is asked for: without extensions and by the tag ICU lists it by. ICU lists'#10 +
+    '    // sr-ME only as sr-Cyrl-ME and sr-Latn-ME, and for sr-ME its collator would take the Cyrillic one'#10 +
+    '    function listedLocale(s) {'#10 +
+    '      if (s.listedLocale === undefined) {'#10 +
+    '        var l = removeUnicodeExtension(s.locale), px = StringPrototypeIndexOf(l, "-x-");'#10 +
+    '        s.listedLocale = intlOp(33, px >= 0 ? StringPrototypeSlice(l, 0, px) : l);'#10 +
+    '      }'#10 +
+    '      return s.listedLocale;'#10 +
+    '    }'#10 +
     '    // make(locales, options), its last result kept for a call with no options whose locales is a string or undefined:'#10 +
     '    // such a call runs no script code and resolves the same way every time, and a sort calls localeCompare per pair'#10 +
     '    function keepingLast(make) {'#10 +
@@ -566,8 +575,8 @@ const
     '    // digits and a compact exponent are plural operands'#10 +
     '    function resolvePlural(s, x) {'#10 +
     '      if (typeof x === "number" && !GlobalIsFinite(x)) return "other";'#10 +
-    '      var cat = intlOp(28, s.locale, nfOpts(s), decimalString(x), s.type === "ordinal");'#10 +
-    '      return cat !== undefined ? cat : intlOp(10, s.locale, typeof x === "number" ? x : +x.d, s.type === "ordinal");'#10 +
+    '      var cat = intlOp(28, listedLocale(s), nfOpts(s), decimalString(x), s.type === "ordinal");'#10 +
+    '      return cat !== undefined ? cat : intlOp(10, listedLocale(s), typeof x === "number" ? x : +x.d, s.type === "ordinal");'#10 +
     '    }'#10 +
     '    // 17.3.3 Intl.PluralRules.prototype.select'#10 +
     '    method(PluralRulesProto, "select", { select(value) {'#10 +
@@ -590,7 +599,7 @@ const
     '      cdp(r, "notation", s.notation);'#10 +
     '      if (s.notation === "compact") cdp(r, "compactDisplay", s.compactDisplay);'#10 +
     '      digitOptions(r, s);'#10 +
-    '      var cats = intlOp(11, s.locale, s.type === "ordinal"), order = ["zero", "one", "two", "few", "many", "other"], pc = [];'#10 +
+    '      var cats = intlOp(11, listedLocale(s), s.type === "ordinal"), order = ["zero", "one", "two", "few", "many", "other"], pc = [];'#10 +
     '      for (var i = 0; i < order.length; i++) if (listIndexOf(cats, order[i]) >= 0) append(pc, order[i]);'#10 +
     '      cdp(r, "pluralCategories", pc);'#10 +
     '      cdp(r, "roundingIncrement", s.roundingIncrement);'#10 +
@@ -660,14 +669,14 @@ const
     '      var s = slotsOf(this, "ListFormat", "Intl.ListFormat.prototype.format");'#10 +
     '      var items = StringListFromIterable(list);'#10 +
     '      if (items.length === 0) return "";'#10 +
-    '      var r = intlOp(12, s.locale, items, s.type, s.style);'#10 +
+    '      var r = intlOp(12, listedLocale(s), items, s.type, s.style);'#10 +
     '      return r === undefined ? listJoin(items, ", ") : r;'#10 +
     '    } }.format);'#10 +
     '    method(ListFormatProto, "formatToParts", { formatToParts(list) {'#10 +
     '      var s = slotsOf(this, "ListFormat", "Intl.ListFormat.prototype.formatToParts");'#10 +
     '      var items = StringListFromIterable(list);'#10 +
     '      if (items.length === 0) return [];'#10 +
-    '      var p = intlOp(13, s.locale, items, s.type, s.style), out = [];'#10 +
+    '      var p = intlOp(13, listedLocale(s), items, s.type, s.style), out = [];'#10 +
     '      if (p === undefined) p = plainListParts(items);'#10 +
     '      for (var i = 0; i < p.length; i++) { var part = {}; cdp(part, "type", p[i][0]); cdp(part, "value", p[i][1]); cdp(out, i, part); }'#10 +
     '      return out;'#10 +
@@ -825,9 +834,7 @@ const
     '    // extension ICU first loads its table of every key and value, about 10 ms of the first number format in a process'#10 +
     '    function icuLocale(s) {'#10 +
     '      if (s.icuLocale === undefined) {'#10 +
-    '        var l = removeUnicodeExtension(s.locale);'#10 +
-    '        var px = StringPrototypeIndexOf(l, "-x-");'#10 +
-    '        if (px >= 0) l = StringPrototypeSlice(l, 0, px);'#10 +
+    '        var l = listedLocale(s);'#10 +
     '        s.icuLocale = s.numberingSystem ? l + "@numbers=" + s.numberingSystem : l;'#10 +
     '      }'#10 +
     '      return s.icuLocale;'#10 +
@@ -1425,9 +1432,7 @@ const
     '    }'#10 +
     '    function dtfLocale(s) {'#10 +
     '      if (s.icuLocale === undefined) {'#10 +
-    '        var l = removeUnicodeExtension(s.locale), px = StringPrototypeIndexOf(l, "-x-");'#10 +
-    '        if (px >= 0) l = StringPrototypeSlice(l, 0, px);'#10 +
-    '        s.icuLocale = l + "-u-ca-" + s.calendar + "-nu-" + s.numberingSystem;'#10 +
+    '        s.icuLocale = listedLocale(s) + "-u-ca-" + s.calendar + "-nu-" + s.numberingSystem;'#10 +
     '      }'#10 +
     '      return s.icuLocale;'#10 +
     '    }'#10 +
@@ -1661,8 +1666,7 @@ const
     '    makeService(Collator, "Collator", 0, CollatorProto);'#10 +
     '    function collatorLocale(s) {'#10 +
     '      if (s.icuLocale === undefined) {'#10 +
-    '        var l = removeUnicodeExtension(s.locale), px = StringPrototypeIndexOf(l, "-x-");'#10 +
-    '        if (px >= 0) l = StringPrototypeSlice(l, 0, px);'#10 +
+    '        var l = listedLocale(s);'#10 +
     '        // usage "search": the locale''s search collation (10.3.1: [[Usage]] selects the locale data)'#10 +
     '        if (s.usage === "search") s.icuLocale = l + "-u-co-search";'#10 +
     '        else s.icuLocale = s.collation !== "default" ? l + "-u-co-" + s.collation : l;'#10 +
@@ -1749,9 +1753,7 @@ const
     '    }'#10 +
     '    function rtfLocale(s) {'#10 +
     '      if (s.icuLocale === undefined) {'#10 +
-    '        var l = removeUnicodeExtension(s.locale), px = StringPrototypeIndexOf(l, "-x-");'#10 +
-    '        if (px >= 0) l = StringPrototypeSlice(l, 0, px);'#10 +
-    '        s.icuLocale = l + "-u-nu-" + s.numberingSystem;'#10 +
+    '        s.icuLocale = listedLocale(s) + "-u-nu-" + s.numberingSystem;'#10 +
     '      }'#10 +
     '      return s.icuLocale;'#10 +
     '    }'#10 +
@@ -1803,7 +1805,7 @@ const
     '      }'#10 +
     '      var nf = rtfNumberFormat(s), x = MathAbs(value), numParts = FormatNumericToParts(nf, x), out = [];'#10 +
     '      if (lang === "en" || lang === "pl") {'#10 +
-    '        var cat = intlOp(10, s.locale, x, false), word;'#10 +
+    '        var cat = intlOp(10, listedLocale(s), x, false), word;'#10 +
     '        if (lang === "en") word = EN_UNITS[s.style][unit][cat === "one" ? 0 : 1];'#10 +
     '        else word = plUnit(unit, s.style, cat);'#10 +
     '        if (!past) append(out, ["literal", lang === "pl" ? "za " : "in "]);'#10 +
@@ -1811,7 +1813,7 @@ const
     '        append(out, ["literal", " " + word + (past ? (lang === "pl" ? " temu" : " ago") : "")]);'#10 +
     '        return out;'#10 +
     '      }'#10 +
-    '      var pat = intlOp(41, s.locale, unit), num = "";'#10 +
+    '      var pat = intlOp(41, listedLocale(s), unit), num = "";'#10 +
     '      for (i = 0; i < numParts.length; i++) num += numParts[i].value;'#10 +
     '      var t = pat === undefined ? "{0}" : past ? (pat[1] || pat[0]) : (pat[0] || pat[1]);'#10 +
     '      var k = StringPrototypeIndexOf(t, "{0}");'#10 +
@@ -1903,7 +1905,7 @@ const
     '      var s = slotsOf(this, "DisplayNames", "Intl.DisplayNames.prototype.of");'#10 +
     '      code = ToString(code);'#10 +
     '      code = CanonicalCodeForDisplayNames(s.type, code);'#10 +
-    '      var name = s.type === "currency" ? currencyDisplayName(s.locale, code, s.style) : intlOp(16, s.locale, code, s.type, s.style);'#10 +
+    '      var l = listedLocale(s), name = s.type === "currency" ? currencyDisplayName(l, code, s.style) : intlOp(16, l, code, s.type, s.style);'#10 +
     '      if (name !== undefined) return name;'#10 +
     '      return s.fallback === "code" ? code : undefined;'#10 +
     '    } }.of);'#10 +
@@ -1934,7 +1936,7 @@ const
     '    makeService(Segmenter, "Segmenter", 0, SegmenterProto);'#10 +
     '    // the segment boundaries of a string: starts and word-likeness, computed once per Segments object'#10 +
     '    function segmentTable(seg, str) {'#10 +
-    '      var b = str === "" ? [] : intlOp(50, seg.locale, seg.granularity, str), starts = [0], wl = [];'#10 +
+    '      var b = str === "" ? [] : intlOp(50, listedLocale(seg), seg.granularity, str), starts = [0], wl = [];'#10 +
     '      if (b === undefined) {'#10 +
     '        // no ICU: code points'#10 +
     '        b = [];'#10 +
@@ -2193,7 +2195,7 @@ const
     '        append(strings, str);'#10 +
     '      }'#10 +
     '      if (strings.length === 0) return [];'#10 +
-    '      var lp = intlOp(13, removeUnicodeExtension(s.locale), strings, "unit", ls), out = [], k = 0;'#10 +
+    '      var lp = intlOp(13, listedLocale(s), strings, "unit", ls), out = [], k = 0;'#10 +
     '      if (lp === undefined) lp = plainListParts(strings);'#10 +
     '      for (i = 0; i < lp.length; i++) {'#10 +
     '        if (lp[i][0] === "element") { var parts = result[k++]; for (j = 0; j < parts.length; j++) append(out, parts[j]); }'#10 +

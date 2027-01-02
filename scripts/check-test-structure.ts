@@ -118,6 +118,12 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Intl/likely-script.js",
+    {
+      reason: "one contract that every Intl service takes a locale without a script as its likely scripted one",
+    },
+  ],
+  [
     "tests/built-ins/Intl/DateTimeFormat/prototype/format-many-formatters.js",
     {
       reason:

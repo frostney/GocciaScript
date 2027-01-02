@@ -29,6 +29,7 @@ unit Goccia.Intl;
     28 selectPluralDecimal(locale, opts, decimalString, ordinal) -> category as opts round it, or undefined
     29 hasAvailableLocales()                -> Boolean, false without ICU
     32 isDate(value)                        -> Boolean (has [[DateValue]])
+    33 listedLocale(tag)                    -> String (the tag ICU lists an available locale by)
     50 boundaries(locale, granularity, text) -> [end, wordLike, end, wordLike, ...] in UTF-16 units, or undefined
     41 relativeTimePattern(locale, unit)    -> [future, past] CLDR patterns with {0}, or undefined
     40 compare(locale, a, b, sensitivity, ignorePunctuation, numeric, caseFirst) -> -1, 0 or 1
@@ -612,6 +613,7 @@ begin
     29: Res := MkBool(HasAvailableLocales);
     30, 31: FormatDateOp(Refused, Args, Argc, ArgInt(Args, Argc, 1) = 31, Res);
     32: Res := MkBool((Argc >= 2) and IsObject(Args[2]) and (ObjOf(Args[2])^.OKind = okDate));
+    33: Res := UStr(Refused, ListedLocale(StrToUnicode(StrOf(Args[2]))));
     23:
       if TryGetLocaleTimeZones(ArgStr(Args, Argc, 2), A) then Res := StrArray(Refused, A);
     24:

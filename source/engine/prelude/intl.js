@@ -267,6 +267,15 @@
       result.locale = foundLocale;
       return result;
     }
+    // a service's resolved locale as its data is asked for: without extensions and by the tag ICU lists it by. ICU lists
+    // sr-ME only as sr-Cyrl-ME and sr-Latn-ME, and for sr-ME its collator would take the Cyrillic one
+    function listedLocale(s) {
+      if (s.listedLocale === undefined) {
+        var l = removeUnicodeExtension(s.locale), px = StringPrototypeIndexOf(l, "-x-");
+        s.listedLocale = intlOp(33, px >= 0 ? StringPrototypeSlice(l, 0, px) : l);
+      }
+      return s.listedLocale;
+    }
     // make(locales, options), its last result kept for a call with no options whose locales is a string or undefined:
     // such a call runs no script code and resolves the same way every time, and a sort calls localeCompare per pair
     function keepingLast(make) {
@@ -563,8 +572,8 @@
     // digits and a compact exponent are plural operands
     function resolvePlural(s, x) {
       if (typeof x === "number" && !GlobalIsFinite(x)) return "other";
-      var cat = intlOp(28, s.locale, nfOpts(s), decimalString(x), s.type === "ordinal");
-      return cat !== undefined ? cat : intlOp(10, s.locale, typeof x === "number" ? x : +x.d, s.type === "ordinal");
+      var cat = intlOp(28, listedLocale(s), nfOpts(s), decimalString(x), s.type === "ordinal");
+      return cat !== undefined ? cat : intlOp(10, listedLocale(s), typeof x === "number" ? x : +x.d, s.type === "ordinal");
     }
     // 17.3.3 Intl.PluralRules.prototype.select
     method(PluralRulesProto, "select", { select(value) {
@@ -587,7 +596,7 @@
       cdp(r, "notation", s.notation);
       if (s.notation === "compact") cdp(r, "compactDisplay", s.compactDisplay);
       digitOptions(r, s);
-      var cats = intlOp(11, s.locale, s.type === "ordinal"), order = ["zero", "one", "two", "few", "many", "other"], pc = [];
+      var cats = intlOp(11, listedLocale(s), s.type === "ordinal"), order = ["zero", "one", "two", "few", "many", "other"], pc = [];
       for (var i = 0; i < order.length; i++) if (listIndexOf(cats, order[i]) >= 0) append(pc, order[i]);
       cdp(r, "pluralCategories", pc);
       cdp(r, "roundingIncrement", s.roundingIncrement);
@@ -657,14 +666,14 @@
       var s = slotsOf(this, "ListFormat", "Intl.ListFormat.prototype.format");
       var items = StringListFromIterable(list);
       if (items.length === 0) return "";
-      var r = intlOp(12, s.locale, items, s.type, s.style);
+      var r = intlOp(12, listedLocale(s), items, s.type, s.style);
       return r === undefined ? listJoin(items, ", ") : r;
     } }.format);
     method(ListFormatProto, "formatToParts", { formatToParts(list) {
       var s = slotsOf(this, "ListFormat", "Intl.ListFormat.prototype.formatToParts");
       var items = StringListFromIterable(list);
       if (items.length === 0) return [];
-      var p = intlOp(13, s.locale, items, s.type, s.style), out = [];
+      var p = intlOp(13, listedLocale(s), items, s.type, s.style), out = [];
       if (p === undefined) p = plainListParts(items);
       for (var i = 0; i < p.length; i++) { var part = {}; cdp(part, "type", p[i][0]); cdp(part, "value", p[i][1]); cdp(out, i, part); }
       return out;
@@ -822,9 +831,7 @@
     // extension ICU first loads its table of every key and value, about 10 ms of the first number format in a process
     function icuLocale(s) {
       if (s.icuLocale === undefined) {
-        var l = removeUnicodeExtension(s.locale);
-        var px = StringPrototypeIndexOf(l, "-x-");
-        if (px >= 0) l = StringPrototypeSlice(l, 0, px);
+        var l = listedLocale(s);
         s.icuLocale = s.numberingSystem ? l + "@numbers=" + s.numberingSystem : l;
       }
       return s.icuLocale;
@@ -1422,9 +1429,7 @@
     }
     function dtfLocale(s) {
       if (s.icuLocale === undefined) {
-        var l = removeUnicodeExtension(s.locale), px = StringPrototypeIndexOf(l, "-x-");
-        if (px >= 0) l = StringPrototypeSlice(l, 0, px);
-        s.icuLocale = l + "-u-ca-" + s.calendar + "-nu-" + s.numberingSystem;
+        s.icuLocale = listedLocale(s) + "-u-ca-" + s.calendar + "-nu-" + s.numberingSystem;
       }
       return s.icuLocale;
     }
@@ -1658,8 +1663,7 @@
     makeService(Collator, "Collator", 0, CollatorProto);
     function collatorLocale(s) {
       if (s.icuLocale === undefined) {
-        var l = removeUnicodeExtension(s.locale), px = StringPrototypeIndexOf(l, "-x-");
-        if (px >= 0) l = StringPrototypeSlice(l, 0, px);
+        var l = listedLocale(s);
         // usage "search": the locale's search collation (10.3.1: [[Usage]] selects the locale data)
         if (s.usage === "search") s.icuLocale = l + "-u-co-search";
         else s.icuLocale = s.collation !== "default" ? l + "-u-co-" + s.collation : l;
@@ -1746,9 +1750,7 @@
     }
     function rtfLocale(s) {
       if (s.icuLocale === undefined) {
-        var l = removeUnicodeExtension(s.locale), px = StringPrototypeIndexOf(l, "-x-");
-        if (px >= 0) l = StringPrototypeSlice(l, 0, px);
-        s.icuLocale = l + "-u-nu-" + s.numberingSystem;
+        s.icuLocale = listedLocale(s) + "-u-nu-" + s.numberingSystem;
       }
       return s.icuLocale;
     }
@@ -1800,7 +1802,7 @@
       }
       var nf = rtfNumberFormat(s), x = MathAbs(value), numParts = FormatNumericToParts(nf, x), out = [];
       if (lang === "en" || lang === "pl") {
-        var cat = intlOp(10, s.locale, x, false), word;
+        var cat = intlOp(10, listedLocale(s), x, false), word;
         if (lang === "en") word = EN_UNITS[s.style][unit][cat === "one" ? 0 : 1];
         else word = plUnit(unit, s.style, cat);
         if (!past) append(out, ["literal", lang === "pl" ? "za " : "in "]);
@@ -1808,7 +1810,7 @@
         append(out, ["literal", " " + word + (past ? (lang === "pl" ? " temu" : " ago") : "")]);
         return out;
       }
-      var pat = intlOp(41, s.locale, unit), num = "";
+      var pat = intlOp(41, listedLocale(s), unit), num = "";
       for (i = 0; i < numParts.length; i++) num += numParts[i].value;
       var t = pat === undefined ? "{0}" : past ? (pat[1] || pat[0]) : (pat[0] || pat[1]);
       var k = StringPrototypeIndexOf(t, "{0}");
@@ -1900,7 +1902,7 @@
       var s = slotsOf(this, "DisplayNames", "Intl.DisplayNames.prototype.of");
       code = ToString(code);
       code = CanonicalCodeForDisplayNames(s.type, code);
-      var name = s.type === "currency" ? currencyDisplayName(s.locale, code, s.style) : intlOp(16, s.locale, code, s.type, s.style);
+      var l = listedLocale(s), name = s.type === "currency" ? currencyDisplayName(l, code, s.style) : intlOp(16, l, code, s.type, s.style);
       if (name !== undefined) return name;
       return s.fallback === "code" ? code : undefined;
     } }.of);
@@ -1931,7 +1933,7 @@
     makeService(Segmenter, "Segmenter", 0, SegmenterProto);
     // the segment boundaries of a string: starts and word-likeness, computed once per Segments object
     function segmentTable(seg, str) {
-      var b = str === "" ? [] : intlOp(50, seg.locale, seg.granularity, str), starts = [0], wl = [];
+      var b = str === "" ? [] : intlOp(50, listedLocale(seg), seg.granularity, str), starts = [0], wl = [];
       if (b === undefined) {
         // no ICU: code points
         b = [];
@@ -2190,7 +2192,7 @@
         append(strings, str);
       }
       if (strings.length === 0) return [];
-      var lp = intlOp(13, removeUnicodeExtension(s.locale), strings, "unit", ls), out = [], k = 0;
+      var lp = intlOp(13, listedLocale(s), strings, "unit", ls), out = [], k = 0;
       if (lp === undefined) lp = plainListParts(strings);
       for (i = 0; i < lp.length; i++) {
         if (lp[i][0] === "element") { var parts = result[k++]; for (j = 0; j < parts.length; j++) append(out, parts[j]); }
