@@ -101,6 +101,7 @@ ThreadStateAdd(AtomCount, SizeOf(AtomCount), 'Goccia.Core.AtomCount');
 ThreadStateAdd(AtomMask, SizeOf(AtomMask), 'Goccia.Core.AtomMask');
 ThreadStateAdd(KeyAtoms, SizeOf(KeyAtoms), 'Goccia.Core.KeyAtoms');
 ThreadStateAdd(PermanentCells, SizeOf(PermanentCells), 'Goccia.Core.PermanentCells');
+ThreadStateAdd(KeyAtomCount, SizeOf(KeyAtomCount), 'Goccia.Core.KeyAtomCount');
 ThreadStateAdd(UsingKey0, SizeOf(UsingKey0), 'Goccia.Core.UsingKey0');
 ThreadStateAdd(UsingKey1, SizeOf(UsingKey1), 'Goccia.Core.UsingKey1');
 ThreadStateAdd(UsingKey2, SizeOf(UsingKey2), 'Goccia.Core.UsingKey2');

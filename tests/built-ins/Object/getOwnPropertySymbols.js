@@ -76,3 +76,34 @@ test("lists non-enumerable symbols and a deleted symbol no more", () => {
   delete o[a];
   expect(Object.getOwnPropertySymbols(o)).toEqual([b]);
 });
+
+test("tells many symbols with one description apart and lists them in the order they were added", () => {
+  const symbols = Array.from({ length: 300 }, () => Symbol("same"));
+  const registered = Symbol.for("same");
+  const obj = { same: "string", [registered]: "registered" };
+  symbols.forEach((symbol, i) => {
+    obj[symbol] = i;
+  });
+  expect(Object.getOwnPropertySymbols(obj)).toEqual([registered, ...symbols]);
+  expect(symbols.every((symbol, i) => obj[symbol] === i)).toBe(true);
+  expect(obj.same).toBe("string");
+  expect(obj[Symbol.for("same")]).toBe("registered");
+  expect(Symbol("same") in obj).toBe(false);
+
+  // every second one deleted, and the first of them added again at the end
+  symbols.filter((_, i) => i % 2 === 0).forEach((symbol) => {
+    delete obj[symbol];
+  });
+  obj[symbols[0]] = "again";
+  const odd = symbols.filter((_, i) => i % 2 === 1);
+  expect(Object.getOwnPropertySymbols(obj)).toEqual([registered, ...odd, symbols[0]]);
+  expect(symbols.every((symbol, i) => obj[symbol] === (i === 0 ? "again" : i % 2 === 1 ? i : undefined))).toBe(true);
+});
+
+test("gives each symbol with one description the property it is the first key of", () => {
+  const symbols = Array.from({ length: 300 }, () => Symbol("same"));
+  const objects = symbols.map((symbol, i) => ({ [symbol]: i, rest: -i }));
+  expect(objects.every((obj, i) => obj[symbols[i]] === i && obj.rest === -i)).toBe(true);
+  expect(objects.every((obj, i) => Object.getOwnPropertySymbols(obj)[0] === symbols[i])).toBe(true);
+  expect(symbols[0] in objects[1]).toBe(false);
+});

@@ -2326,6 +2326,100 @@ console.log("BigInt texts, nested joins and formatToParts (time that follows the
   }
 }
 
+console.log("Symbols and private names with one description (time that follows the count)...");
+{
+  // A symbol's key and a class's private name had the hash of their
+  // description, so those with one description all started at one place of a
+  // shape's tables, and each lookup walked over the others (#4127). The
+  // first two checks find symbols with one description: as the keys of one
+  // object, and as the first key of an object each, which its shape's
+  // transitions find. The third makes the names: a class evaluated again and
+  // again puts a new #k on one object. On x86-64 Linux, by both readings of
+  // scripts/test-cli/growth.ts, the fixed engine gave at most 1.3, 2.1 and
+  // 1.3, and with the hash of the description it gave 7.1, 6.6 and 5.7 or more.
+  const tmp = mkdtemp("goccia-symbol-keys-");
+  try {
+    const timeout = 120_000;
+    const unit = "symbols";
+    expectGrowsLinearly("symbols with one description as the keys of one object", tmp, {
+      source: [
+        'const prepare = (size) => Array.from({ length: size }, () => Symbol("k"));',
+        "const work = (keys) => {",
+        "  const object = {};",
+        "  for (const key of keys) object[key] = 1;",
+        "  let found = 0;",
+        "  for (const key of keys) found += object[key];",
+        '  if (found !== keys.length) throw new Error("found " + found + " of " + keys.length + " symbols");',
+        "};",
+      ].join("\n"),
+      unit, run: "pass", runs: "passes",
+    }, 2_000, { bound: 3, timeout });
+    expectGrowsLinearly("an object for each of the symbols with one description", tmp, {
+      source: [
+        "const prepare = (size) => {",
+        '  const keys = Array.from({ length: size }, () => Symbol("k"));',
+        "  // the size's own first key gives it a shape of its own to start from, and",
+        "  // the objects are kept, so that its transitions are there when the clock starts",
+        '  const own = "of" + size;',
+        "  return { keys, own, kept: keys.map((key) => ({ [own]: 0, [key]: 1 })) };",
+        "};",
+        "const work = ({ keys, own }) => {",
+        "  let found = 0;",
+        "  for (const key of keys) found += { [own]: 0, [key]: 1 }[key];",
+        '  if (found !== keys.length) throw new Error("found " + found + " of " + keys.length + " symbols");',
+        "};",
+      ].join("\n"),
+      unit, run: "pass", runs: "passes",
+    }, 2_000, { bound: 3.6, timeout });
+    expectGrowsLinearly("private names with one description on one object", tmp, {
+      source: [
+        "class Base { constructor(object) { return object; } }",
+        "const prepare = (size) => Array.from({ length: size }, (_, i) => i);",
+        "const work = (values) => {",
+        "  const object = {};",
+        "  for (const value of values) {",
+        "    class Stamp extends Base { #k = value; static read(from) { return from.#k; } }",
+        "    new Stamp(object);",
+        '    if (Stamp.read(object) !== value) throw new Error("another class\'s #k");',
+        "  }",
+        "};",
+      ].join("\n"),
+      unit: "names", run: "pass", runs: "passes",
+    }, 4_000, { bound: 3, timeout });
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Objects that each have another first key (time that follows the count)...");
+{
+  // Each such object adds a transition to one shape, which was looked for
+  // twice: through the shape's table of them, and then by a walk over all of
+  // them (#4140). Every pass starts from a first key of its own, whose shape
+  // has no transitions yet, and adds as many as its size says. On x86-64 Linux, by both readings of
+  // scripts/test-cli/growth.ts, the fixed engine gave at most 1.4, and with
+  // the walk it gave 4.7 or more.
+  const tmp = mkdtemp("goccia-first-keys-");
+  try {
+    expectGrowsLinearly("objects that each have another first key", tmp, {
+      source: [
+        "let passes = 0;",
+        "const prepare = (size) => Array.from({ length: size }, (_, i) => i);",
+        "const work = (values) => {",
+        "  passes++;",
+        '  const own = "pass" + passes;',
+        '  const objects = values.map((value) => ({ [own]: 0, ["k" + value]: value }));',
+        "  const last = values.length - 1;",
+        '  if (objects[last]["k" + last] !== last) throw new Error("the last object has another value");',
+        "};",
+      ].join("\n"),
+      unit: "objects", run: "pass", runs: "passes",
+    }, 2_000, { bound: 2.6, timeout: 120_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("Classes of many private names (time that follows the count)...");
 {
   // A class's private names were each checked against every name declared

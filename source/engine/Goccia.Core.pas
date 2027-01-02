@@ -669,7 +669,8 @@ function IntAtom(I: Int64): PStr;
 function IntAtomIfExists(I: Int64): PStr;
 { Key atoms no source text can name: kept out of the atom table, told apart by Hdr.Extra (kfSymbol: a
   Symbol's key, its Symbol in the payload; kfPrivate: a class's private name; kfInternal: an engine slot).
-  Text is only a description. Ordinary keys (atoms) have Extra 0. }
+  Text is only a description: its hash is its own (NextKeyAtomHash), not its text's. Ordinary keys (atoms) have
+  Extra 0. }
 const
   kfSymbol = 1; kfPrivate = 2; kfInternal = 4;
   { stands for a built-in's internal slot, so an object holding one is an instance of that built-in
@@ -699,7 +700,7 @@ const
   PREPEND_TOO_LONG = 1;
   PREPEND_NO_MEMORY = 2;
 function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
-{ NewKeyAtom of an atom's text, with the atom's hash }
+{ NewKeyAtom of an atom's text }
 function NewKeyAtomOf(Atom: PStr; Flags: Word): PStr;
 { NewKeyAtomOf, which looks at the limits as it copies the text. False: the run is to stop, and no key was made }
 function TryNewKeyAtomOf(Atom: PStr; Flags: Word; out Key: PStr): Boolean;
@@ -3811,6 +3812,7 @@ type
 
 threadvar
   KeyAtoms, PermanentCells: PFreeLaterBlock;
+  KeyAtomCount: Integer;   { the key atoms made so far: NextKeyAtomHash's number }
 
 procedure FreeLater(var List: PFreeLaterBlock; P: Pointer);
 var B: PFreeLaterBlock;
@@ -3869,12 +3871,26 @@ begin
   HeapNativeCharge(A^.Hdr.Size + NATIVE_BLOCK_OVERHEAD, True);
   PValue(PByte(A) + KeyPayloadOffset(A^.Len))^ := VUndefined;
   FreeLater(KeyAtoms, A);
+  Inc(KeyAtomCount);
 end;
 
-{ the key atom of Len characters at P, whose hash is Hash }
-function NewKeyAtomHashed(P: PWideChar; Len: Integer; Hash: UInt32; Flags: Word): PStr;
+{ The hash of the next key atom: its number among the engine's key atoms, mixed (MurmurHash3's finalizer). Its text
+  is only a description, which any number of symbols can share, and they would all start at one place of a shape's
+  tables. The number depends on nothing but the order the keys are made in. The number itself would not do: every
+  1,024th symbol, say, would share its low bits. The mix gives each number another result, and none 0, which stands
+  for "not hashed yet" }
+function NextKeyAtomHash: UInt32;
 begin
-  Result := NewAtomBlock(KeyPayloadOffset(Len) + 8, Len, Hash, Flags);
+  Result := UInt32(KeyAtomCount) + 1;
+  Result := (Result xor (Result shr 16)) * $85EBCA6B;
+  Result := (Result xor (Result shr 13)) * $C2B2AE35;
+  Result := Result xor (Result shr 16);
+end;
+
+{ the key atom of Len characters at P }
+function NewKeyAtomOfChars(P: PWideChar; Len: Integer; Flags: Word): PStr;
+begin
+  Result := NewAtomBlock(KeyPayloadOffset(Len) + 8, Len, NextKeyAtomHash, Flags);
   if Len > 0 then Move(P^, StrChars(Result)[0], Len * SizeOf(WideChar));
   LinkKeyAtom(Result);
 end;
@@ -3883,18 +3899,17 @@ function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
 var P: PWideChar;
 begin
   if Text = '' then P := nil else P := @Text[1];
-  Result := NewKeyAtomHashed(P, Length(Text), HashChars(P, Length(Text)), Flags);
+  Result := NewKeyAtomOfChars(P, Length(Text), Flags);
 end;
 
 function NewKeyAtomOf(Atom: PStr; Flags: Word): PStr;
 begin
-  Result := NewKeyAtomHashed(StrChars(Atom), Atom^.Len, StrHash(Atom), Flags);
+  Result := NewKeyAtomOfChars(StrChars(Atom), Atom^.Len, Flags);
 end;
 
 function TryNewKeyAtomOf(Atom: PStr; Flags: Word; out Key: PStr): Boolean;
 begin
-  { an atom has its hash }
-  Key := NewAtomBlock(KeyPayloadOffset(Atom^.Len) + 8, Atom^.Len, StrHash(Atom), Flags);
+  Key := NewAtomBlock(KeyPayloadOffset(Atom^.Len) + 8, Atom^.Len, NextKeyAtomHash, Flags);
   Result := TryCopyUnits(StrChars(Atom), StrChars(Key), Atom^.Len);
   if Result then LinkKeyAtom(Key)
   else FreeMem(Key);
@@ -5262,16 +5277,14 @@ begin
   if S^.IsDict and ((S^.HashMask < 0) or ((S^.Count + 1) * 2 > S^.HashMask + 1)) then MakeHashRoom(S, S^.Count + 1);
 end;
 
-{ a new transition, or a dictionary's in-place add: out of ShapeAdd's frame (its Copy calls need one). Every array grows
-  before what it is for changes, and S learns of the new shape last: a refused allocation leaves S as it was }
+{ a new transition, or a dictionary's in-place add: out of ShapeAdd's frame (its Copy calls need one). Only ShapeAdd
+  calls it, having found no transition for Key with Flags: a second look would walk over every one S has. Every array
+  grows before what it is for changes, and S learns of the new shape last: a refused allocation leaves S as it was }
 function ShapeAddSlow(S: PShape; Key: PStr; Flags: Byte): PShape; noinline;
-var I, J, E: Integer; N: PShape; MakeDict: Boolean; Idx64: Int64;
+var J, E: Integer; N: PShape; MakeDict: Boolean; Idx64: Int64;
 begin
   { very wide objects get a private dictionary shape, so they stop minting shared shapes }
   MakeDict := (S^.Count >= WIDE_SHAPE_KEYS) and not S^.IsDict;
-  if not S^.IsDict and not MakeDict then
-    for I := 0 to S^.EdgeCount - 1 do
-      if (S^.Edges[I].Key = Key) and (S^.Edges[I].Flags = Flags) then Exit(S^.Edges[I].Child);
   if S^.IsDict then
   begin
     N := S;
@@ -6232,6 +6245,7 @@ begin
   AtomTable := nil; AtomCount := 0; AtomMask := 0;
   FillChar(CharAtoms, SizeOf(CharAtoms), 0);
   FreeCells(KeyAtoms);
+  KeyAtomCount := 0;
   FreeCells(PermanentCells);
   for I := 0 to ShapeCount - 1 do ShapeRecFree(AllShapes[I]);
   AllShapes := nil; ShapeCount := 0;
