@@ -3526,7 +3526,8 @@ end;
 // cannot repeat, or conflict with vars in their body. A simple catch parameter
 // permits the legacy var redeclaration (B.3.4), but never a lexical declaration.
 procedure ValidateScopedStatementBindingsOf(const ANode: TGocciaStatement;
-  const AVarPlaces: TGocciaVarPlaces; const AFileName: string; const ASourceLines: TGocciaSourceLinesFunc);
+  const AVarPlaces: TGocciaVarPlaces; const AFileName: string;
+  const ASourceLines: TGocciaSourceLinesFunc);
 var
   Profile: TGocciaCompileProfiler;
   Names, SeenNames, VarNames: TUnicodeStringList;
@@ -3653,7 +3654,8 @@ const
     TGocciaTryStatement);
 
 procedure ValidateScopedStatementBindings(const ANode: TGocciaStatement;
-  const AVarPlaces: TGocciaVarPlaces; const AFileName: string; const ASourceLines: TGocciaSourceLinesFunc);
+  const AVarPlaces: TGocciaVarPlaces; const AFileName: string;
+  const ASourceLines: TGocciaSourceLinesFunc);
 var
   ScopedMask: Cardinal;
 begin
