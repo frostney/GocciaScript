@@ -14227,6 +14227,7 @@ console.log("Nesting limit...");
     ["pattern defaults in asserted function types", "(b as ({ q = ", " }) => 1)", 13334],
     ["template types in the keys of asserted types", "(b as `a${{ [", "]: 1 }}`)", 13331],
     ["asserted types in template literals", "`${b as ({ q = ", " }) => 1}`", 15372],
+    ["pattern keys with `in` in asserted function types", "(b as ({ [a in ", "]: q }) => 1)", 15378],
   ];
   for (const [desc, open, close, column] of typeShapes) {
     const program = (levels: number): string =>
@@ -14236,6 +14237,22 @@ console.log("Nesting limit...");
     const below = runLoaderJson(`const t = () => {\n${program(1000)}};\nconsole.log("read");\n`, [], { timeout: 60_000 });
     if (below.exitCode !== 0 || normalizeLineEndings(below.json.output) !== "read\n")
       throw new Error(`${desc} nested 1,000 deep should be accepted, got exit ${below.exitCode} ${JSON.stringify(below.json.error)}`);
+  }
+  // The same nest in a type that a guess or a collector of its own reads first:
+  // each passes the error on, and none takes it for a fault of the type.
+  const typeHosts: Array<[string, string, string, string, string, number]> = [
+    ["the type parameters of a type named from", "type from<U extends { [", "]: 1 }> = number;", "(b as { [", "]: 1 })", 9240],
+    ["the type parameters of an interface named from", "interface from<U extends { [", "]: 1 }> {}", "(b as { [", "]: 1 })", 9245],
+    ["a template type", "let x: `${{ [", "]: 1 }}` = 1;", "(b as { [", "]: 1 })", 9230],
+    ["a pattern's default in a variable's type", "let x: ({ q = ", " }) => 1 = null;", "(b as ({ q = ", " }) => 1)", 13327],
+  ];
+  for (const [desc, before, after, open, close, column] of typeHosts) {
+    const program = (levels: number): string =>
+      `const b = 1;\n${before}${open.repeat(levels)}1${close.repeat(levels)}${after}\n`;
+    assertSyntaxError(program(1500), `a nest 1,500 deep in ${desc}`, [], { messageIncludes: NESTING, line: 2, column });
+    const below = runLoaderJson(`${program(1000)}console.log("read");\n`);
+    if (below.exitCode !== 0 || normalizeLineEndings(below.json.output) !== "read\n")
+      throw new Error(`a nest 1,000 deep in ${desc} should be accepted, got exit ${below.exitCode} ${JSON.stringify(below.json.error)}`);
   }
 
   // A malformed group deep inside nested defaults: the probe's verdict at each
