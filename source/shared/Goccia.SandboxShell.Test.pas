@@ -5,10 +5,12 @@ program SandboxShellTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes,
+  Math,
   SysUtils,
 
   TestingPascalLibrary,
 
+  Goccia.NativeStackBounds,
   Goccia.SandboxShell,
   Goccia.SandboxVirtualFileSystem,
   Goccia.TestSetup,
@@ -26,6 +28,20 @@ type
 
   EShellTestWorkAbort = class(Exception);
   EShellTestMemoryAbort = class(Exception);
+
+  { runs commands from every depth of a small stack that a script can reach }
+  TDeepShellThread = class(TThread)
+  private
+    FShell: TSandboxShell;
+    FCommands: array of string;
+    FFailure: string;
+    FRefusals: array of Integer;
+    FScriptsEnd: NativeUInt;
+    procedure RunFromHere;
+    procedure GoDown;
+  protected
+    procedure Execute; override;
+  end;
 
   TTestSandboxShell = class(TTestSuite)
   private
@@ -112,6 +128,7 @@ type
     procedure TestCutCharactersAreWhole;
     procedure TestTrTranslatesWholeCharacters;
     procedure TestTrSetsHoldWholeCharacters;
+    procedure TestCommandsEndBeforeASmallStackDoes;
     procedure TestTrBalancesMemoryWhenRefused;
     procedure TestTrRangeLimitCountsWholeCharacters;
     procedure TestADeepCopyNeedsNoMoreOfTheStack;
@@ -298,6 +315,8 @@ begin
     TestTrTranslatesWholeCharacters);
   Test('tr sets, ranges and complements hold whole characters',
     TestTrSetsHoldWholeCharacters);
+  Test('Commands end with an error before a small native stack does',
+    TestCommandsEndBeforeASmallStackDoes);
   Test('tr gives back exactly what it reserved when a reserve is refused',
     TestTrBalancesMemoryWhenRefused);
   Test('a tr range''s ends lie at most 4,096 characters apart, counted whole',
@@ -1978,6 +1997,101 @@ begin
     ' x', LONE_HIGH + 'x');
 end;
 
+procedure TDeepShellThread.RunFromHere;
+var
+  Index: Integer;
+begin
+  for Index := 0 to High(FCommands) do
+    try
+      if FShell.Exec(FCommands[Index]).ExitCode <> 0 then
+        FFailure := FCommands[Index];
+    except
+      on E: ESandboxShellStackLow do
+        Inc(FRefusals[Index]);
+      {$IFNDEF PRODUCTION}
+      { a build with Free Pascal's own check of the stack, which keeps as much
+        of a stack this small }
+      on E: EStackOverflow do
+        Inc(FRefusals[Index]);
+      {$ENDIF}
+      on E: Exception do
+        FFailure := FCommands[Index] + ': ' + E.Message;
+    end;
+end;
+
+{ Uses the stack down to FScriptsEnd, then runs the commands at each step on
+  the way back. }
+procedure TDeepShellThread.GoDown;
+var
+  Used: array[0..1023] of Byte;
+begin
+  FillChar(Used, SizeOf(Used), 1);
+  if NativeStackPosition > FScriptsEnd then
+    GoDown;
+  if Used[High(Used)] = 1 then
+    RunFromHere;
+end;
+
+procedure TDeepShellThread.Execute;
+var
+  Bottom, Size: NativeUInt;
+begin
+  { As an engine does it, which keeps a quarter of the smallest stack free also
+    where less than that stack can be used: Windows takes up to 40 KiB of it. }
+  TryGetThreadStackBounds(Bottom, Size);
+  FScriptsEnd := Bottom + Max(Size, SMALLEST_NATIVE_STACK) div 4;
+  GoDown;
+end;
+
+procedure TTestSandboxShell.TestCommandsEndBeforeASmallStackDoes;
+const
+  LEVELS = 120;
+  NESTING = 60;
+  STARS = 500;
+
+  function Repeated(const AText: string; const ACount: Integer): string;
+  var
+    Index: Integer;
+  begin
+    Result := '';
+    for Index := 1 to ACount do
+      Result := Result + AText;
+  end;
+
+var
+  Thread: TDeepShellThread;
+  Index, Refused: Integer;
+begin
+  FFs.MakeDirectory(Repeated('/a', LEVELS), True);
+  FFs.MakeDirectory('/empty');
+  FFs.WriteAllText(Repeated('/a', LEVELS) + '/f', Repeated('a', 300));
+  Thread := TDeepShellThread.Create(True, SMALLEST_NATIVE_STACK);
+  try
+    Thread.FShell := FShell;
+    Thread.FCommands := ['echo hi', 'ls -R /', 'tree /', 'echo /**/f',
+      'find /', 'grep -r a /',
+      'find / -maxdepth 0 ' + Repeated('''('' ', NESTING) + '-type d' +
+        Repeated(' '')''', NESTING),
+      'test ' + Repeated('''('' ', NESTING) + 'x' + Repeated(' '')''', NESTING),
+      'find / -type f | head -n 1 | xargs grep ''' + Repeated('a*', 250) + '''',
+      'echo ' + Repeated('a', 300) + ' | grep ''' + Repeated('a?', 250) + '''',
+      'echo /empty/' + Repeated('**/', STARS) + 'f'];
+    SetLength(Thread.FRefusals, Length(Thread.FCommands));
+    LaunchThread(Thread);
+    JoinThread(Thread);
+    Expect<string>(Thread.FFailure).ToBe('');
+    { `echo hi` runs from the deepest call of a script. How many of the others
+      do not depends on the processor and the system. }
+    Expect<Integer>(Thread.FRefusals[0]).ToBe(0);
+    Refused := 0;
+    for Index := 1 to High(Thread.FCommands) do
+      Inc(Refused, Thread.FRefusals[Index]);
+    Expect<Boolean>(Refused > 0).ToBe(True);
+  finally
+    Thread.Free;
+  end;
+end;
+
 procedure TShellCommandThread.Execute;
 var
   Res: TExecResult;
@@ -1994,8 +2108,8 @@ end;
 
 procedure TTestSandboxShell.TestADeepCopyNeedsNoMoreOfTheStack;
 const
-  { Room for the paths, which take up to 272 bytes of the stack for each level,
-    and not for a copy that calls itself, which took 464 or more. }
+  { Too little for a copy that calls itself for each level, which took 464
+    bytes or more. }
   SMALL_STACK = 256 * 1024;
   DEEP = 700;
 var

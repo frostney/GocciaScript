@@ -173,11 +173,7 @@ begin
     and fingerprints and the restorer's agree whatever either run used (one that cannot run now leaves its
     placeholders, whose fingerprints a restore then refuses) }
   if not LazyRunAll then Pending := VUndefined;
-  if FirstInEngine(NamedRootGen) then
-  begin
-    NamedCells := VUndefined;
-    AddRoot(@NamedCells);
-  end;
+  RootInEngine(NamedRootGen, [@NamedCells]);
   NamedCells := VUndefined;
   FreeAndNil(Names);
   FreeAndNil(NameIndex);
@@ -1494,11 +1490,7 @@ begin
   V := Args[1];
   if not IsObject(V) then Exit;
   Inc(ObservedTotal);
-  if FirstInEngine(ObservedRootGen) then
-  begin
-    Observed := VUndefined;
-    AddRoot(@Observed);
-  end;
+  RootInEngine(ObservedRootGen, [@Observed]);
   if not IsPtr(Observed) then
   begin
     Observed := MkPtr(NewArray(0, 8));
