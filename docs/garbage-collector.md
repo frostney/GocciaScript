@@ -483,7 +483,7 @@ collects for the bytes it asked for, with the subject and the RegExp rooted, the
 Function templates, bytecode, the WeakMap and WeakSet tables, the list of live `WeakRef`s (8 bytes each), the parser's
 AST, the native allocator's free blocks and
 the heap's free space are outside it, and old-space pages are kept until the engine ends, so a heap that shrinks after
-a collection keeps its pages for reuse. A compile's code arrays are compared with the ceiling by themselves, without
+a collection keeps its pages for reuse. A compile's code is compared with the ceiling by itself, without
 what the heap holds, and a compile that needs more ends in the catchable `RangeError`
 ([ADR 0455](adr/0455-a-finally-block-has-a-fixed-number-of-copies.md)). In ADR 0202's measurements a refused run peaked at 1.3 to 1.6 times the
 ceiling above the process's own baseline (near 20 MB for GocciaRunner). A host that needs a hard ceiling on the process imposes one outside it, with

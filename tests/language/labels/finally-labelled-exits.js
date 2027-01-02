@@ -99,39 +99,3 @@ describe("labelled jumps through finally blocks", () => {
     ]);
   });
 });
-
-describe("the place of an error thrown after a finally block that labelled jumps share", () => {
-  const lineIn = (run, n) => {
-    try {
-      run(n);
-    } catch (error) {
-      return Number(error.stack.match(/at run .*?:(\d+):\d+/)[1]);
-    }
-  };
-
-  test("is the first of the jumps that go on together", () => {
-    const unclosable = { [Symbol.iterator]: () => ({ next: () => ({ done: false }), return: () => 1 }) };
-    const run = (n) => {
-      outer: for (const _ of [1]) {
-        try {
-          for (const _ of unclosable) {
-            try {
-              if (n === 0) null.missing;
-              if (n === 1) break outer;
-              if (n === 2) return n;
-              if (n === 3) return n;
-              if (n === 4) continue outer;
-            } finally {
-              try { n += 0; } finally { n += 0; }
-            }
-          }
-        } finally {
-          try { n += 0; } finally { n += 0; }
-        }
-      }
-    };
-    const first = lineIn(run, 0) + 1;
-
-    expect([1, 2, 3, 4].map((n) => lineIn(run, n))).toEqual([first, first, first, first]);
-  });
-});

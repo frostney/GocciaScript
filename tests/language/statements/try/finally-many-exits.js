@@ -142,7 +142,7 @@ describe("a finally block with many jumps through it", () => {
   });
 });
 
-describe("the place of an error thrown after a finally block that jumps share", () => {
+describe("an error thrown between a finally block and the jump's target", () => {
   const lineIn = (run, n) => {
     try {
       run(n);
@@ -150,18 +150,39 @@ describe("the place of an error thrown after a finally block that jumps share", 
       return Number(error.stack.match(/at run .*?:(\d+):\d+/)[1]);
     }
   };
+  const unclosable = { [Symbol.iterator]: () => ({ next: () => ({ done: false }), return: () => 1 }) };
 
-  test("is not a jump that was not taken", () => {
+  test("names no jump, whether the block is shared or not", () => {
+    const run = (n) => {
+      for (const _ of unclosable) {
+        try {
+          if (n === 1) return n;
+          if (n === 2) return n;
+          if (n === 3) return n;
+          if (n === 4) break;
+          if (n === 0) null.missing;
+        } finally {
+          n += 0;
+        }
+      }
+    };
+    const last = lineIn(run, 0) + 2;
+
+    expect([1, 2, 3, 4].map((n) => lineIn(run, n))).toEqual([last, last, last, last]);
+  });
+
+  test("names no jump that was not taken", () => {
     const run = (n) => {
       using resource = { [Symbol.dispose]() { throw new TypeError("disposed"); } };
       try {
         if (n === 1) return n;
+        if (n === 2) null.missing();
       } finally {
         try { n += 0; } finally { n += 0; }
       }
     };
 
-    expect(lineIn(run, 0)).toBeGreaterThan(lineIn(run, 1));
+    expect(lineIn(run, 0)).toBe(lineIn(run, 1));
   });
 });
 

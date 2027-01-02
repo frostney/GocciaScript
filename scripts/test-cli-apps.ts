@@ -29235,12 +29235,12 @@ await section("Runner: each front-end pass looks at --timeout as it goes: the JS
       writeFileSync(join(tmp, `${kind}.ts`), `${line}\nconsole.log("RAN");\n`);
       expectEarlyStop(`a ${kind} token`, RUNNER, [`${kind}.ts`], tmp, 1 / 2);
     }
-    // statements with no expression, which each close the iterators of 100 loops, and one statement of many
-    // expressions, which are names looked for in 900 scopes. Their compile takes several times their parse, so the
-    // compiler's look at each statement, and at each expression, is the pass
+    // statements with no expression, which each look for their label among 1,000, and one statement of many
+    // expressions, which are names looked for in 900 scopes. Their compile takes several times their parse and makes
+    // little code, so the compiler's look at each statement, and at each expression, is the pass
     const unrun = (body: string): string => `if (globalThis.neverSet) {\n${body}\n}\nconsole.log("RAN");\n`;
-    writeFileSync(join(tmp, "statements.ts"), unrun(`const f = () => {\n${"for (const x of []) {\n".repeat(100)}${"return;\n".repeat(20_000)}${"}\n".repeat(100)}};`));
-    expectEarlyStop("statements", RUNNER, ["statements.ts"], tmp, 1 / 4);
+    writeFileSync(join(tmp, "statements.ts"), unrun(`${Array.from({ length: 1_000 }, (_, i) => `l${i}:\n`).join("")}{\n${"break l0;\n".repeat(20_000)}}`));
+    expectEarlyStop("statements", RUNNER, ["statements.ts", "--compat-label"], tmp, 1 / 4);
     writeFileSync(join(tmp, "expressions.ts"), unrun(`${Array.from({ length: 900 }, (_, i) => `{ const a${i} = 1;\n`).join("")}[${"x, ".repeat(100_000)}];\n${"}".repeat(900)}`));
     expectEarlyStop("expressions", RUNNER, ["expressions.ts"], tmp, 1 / 4);
   } finally {

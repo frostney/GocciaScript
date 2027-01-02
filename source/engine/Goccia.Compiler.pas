@@ -711,7 +711,6 @@ type
     block (LeaveTo), and is the same number for the same way in every try statement of the function }
   TFinallyExit = record
     Token: Integer;
-    Line, Col: Integer;             { the jump's place in the source, for what runs after the block }
     CheckLine, CheckCol: Integer;   { strict-types: the place of the returned value, which is checked last }
   end;
   TFinallyExits = array of TFinallyExit;
@@ -829,8 +828,8 @@ type
     { the statements and expressions left to compile before the next look at the run's deadline
       (Goccia.NativeLimits CheckCompileLimits) }
     LimitCountdown: Integer;
-    { the bytes of the code arrays of this compile's functions (Emit, CompileFunction) }
-    CodeBytes: Int64;
+    { the instructions of this compile's functions but the current one (MaxCode, CompileFunction) }
+    OtherCode: Int64;
     { the native stack address the code generation does not go below (NativeStackWalkLimit; 0: unguarded), checked in
       Stmt, ExprTo, BindPattern and MatchTest: every level of the tree goes through one of them. The parser refuses
       source nested too deep for the stack it leaves, but a level can take more stack here than there }
@@ -1129,6 +1128,7 @@ type
     procedure EmitClassInit(Def: TGocciaClassDefinition; Static: Boolean);
     procedure CompilePrivateGet(E: TGocciaPrivateMemberExpression; Dest: Integer; ThisDest: Integer = -1);
     function InDerivedCtor: Boolean;
+    function MaxCode: Int64;
     procedure LoadThis(Dest: Integer);
     procedure BeginLoop(Loop: TGocciaASTNode; IsSwitch: Boolean = False);
     procedure EndLoop(ContTarget, BreakTarget: Integer);
@@ -1347,6 +1347,13 @@ end;
 const
   INSTRUCTION_BYTES = SizeOf(QWord) + 2 * SizeOf(Integer);   { an instruction's in Code, Lines and Cols }
 
+{ the number of instructions the current function can have under the engine's memory limit. A compile takes its memory
+  outside the heap, so its code is compared with the limit by itself; the arrays' unused ends do not count }
+function TCompiler.MaxCode: Int64;
+begin
+  if HeapCeiling > 0 then Result := HeapCeiling div INSTRUCTION_BYTES - OtherCode else Result := High(Integer);
+end;
+
 function TCompiler.Emit(I: QWord): Integer;
 var T: PFuncTemplate; Live: Integer; Room: Int64;
 begin
@@ -1376,12 +1383,9 @@ begin
   if FS.Discards > 0 then NoteTempWrite(I);
   if T^.CodeLen >= Length(T^.Code) then
   begin
-    { a compile takes its memory outside the heap: one whose code alone is over the engine's limit ends here. Near the
-      limit the arrays grow by what it leaves, not to twice their length }
-    Room := T^.CodeLen + 64;
-    if HeapCeiling > 0 then Room := Min(Room, (HeapCeiling - CodeBytes) div INSTRUCTION_BYTES);
+    { near the limit the arrays grow by what it leaves, not to twice their length }
+    Room := Min(T^.CodeLen + 64, MaxCode - T^.CodeLen);
     if Room <= 0 then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
-    Inc(CodeBytes, Room * INSTRUCTION_BYTES);
     SetLength(T^.Code, T^.CodeLen + Room);
     SetLength(T^.Lines, Length(T^.Code));
     SetLength(T^.Cols, Length(T^.Code));
@@ -1416,8 +1420,8 @@ begin
   FS.Relative[PC] := True;
 end;
 
-{ one step of a pass over a list that runs again each time its block compiles (a block in a finally clause compiles
-  once per way out of the try): Steps, the pass's own countdown, starts at COMPILE_LIMIT_STEPS, so a short list looks
+{ one step of a pass over a list that runs again each time its block compiles (a block in a finally clause can compile
+  several times): Steps, the pass's own countdown, starts at COMPILE_LIMIT_STEPS, so a short list looks
   at nothing and the Stmt and ExprTo looks that follow stay the compile's only regular ones }
 procedure ListStep(var Steps: Integer); inline;
 begin
@@ -3620,6 +3624,7 @@ begin
     if Params[I].IsPattern or Assigned(Params[I].DefaultValue) then F.PrivParamsOk := False;
   if Outer <> nil then begin F.CurLine := Outer.CurLine; F.CurCol := Outer.CurCol; end;
   FS := F;
+  if Outer <> nil then Inc(OtherCode, Outer.Tpl^.CodeLen);
   F.Prof := Prof;
   if Prof <> nil then
   begin
@@ -4195,7 +4200,9 @@ begin
     CompactNops(T, F.Relative, F.FarTarget);
     SetLength(T^.Consts, F.NConsts);
     SetLength(T^.ICs, F.NICs);
-    Dec(CodeBytes, Int64(Length(T^.Code) - T^.CodeLen) * INSTRUCTION_BYTES);
+    { the functions inside may have taken what the arrays had room for }
+    if T^.CodeLen > MaxCode then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+    Inc(OtherCode, T^.CodeLen);
     SetLength(T^.Code, T^.CodeLen);
     SetLength(T^.Lines, T^.CodeLen);
     SetLength(T^.Cols, T^.CodeLen);
@@ -4209,6 +4216,7 @@ begin
       Prof.EnterTemplate(ProfTplName(T), T^.CodeLen, '', ProfName, Integer(PPos shr 32),
         Integer(PPos and $FFFFFFFF));
     FS := Outer;
+    if Outer <> nil then Dec(OtherCode, Outer.Tpl^.CodeLen);
     { a compile error leaves the function's scopes and loops open (PopScope and EndLoop free each on the way out
       otherwise) }
     while F.ScopeCount > 0 do
@@ -6892,8 +6900,6 @@ function TCompiler.WayOut(Token: Integer): TFinallyExit;
 begin
   Result := Default(TFinallyExit);
   Result.Token := Token;
-  Result.Line := FS.CurLine;
-  Result.Col := FS.CurCol;
 end;
 
 { leaves the try statements from FS.TryCount down to ToTryDepth, on the way Way with the value in ValueReg (-1: none).
@@ -7896,24 +7902,7 @@ end;
   several that go through that one go to its shared copy together, with their tokens, so that the code after the
   blocks of a nest grows with the number of jumps and not with that number times the depth }
 procedure TCompiler.EmitFinallyExits(const Left: TFinallyInfo; TokReg: Integer);
-var Ways: TFinallyExits; N, Through, Next, I, SavedLine, SavedCol: Integer;
-
-  { whether A stands before B in the source }
-  function Before(const A, B: TFinallyExit): Boolean;
-  begin
-    Result := (A.Line < B.Line) or ((A.Line = B.Line) and (A.Col < B.Col));
-  end;
-
-  { the code from here on is at the place of the first in the source of the ways Lo .. Hi - 1 }
-  procedure Locate(Lo, Hi: Integer);
-  var I, First: Integer;
-  begin
-    First := Lo;
-    for I := Lo + 1 to Hi - 1 do
-      if Before(Ways[I], Ways[First]) then First := I;
-    FS.CurLine := Ways[First].Line;
-    FS.CurCol := Ways[First].Col;
-  end;
+var Ways: TFinallyExits; N, Through, Next, I: Integer;
 
   procedure Sort(Lo, Hi: Integer);
   var I, J, P: Integer; T: TFinallyExit;
@@ -7958,7 +7947,6 @@ var Ways: TFinallyExits; N, Through, Next, I, SavedLine, SavedCol: Integer;
     end
     else if Hi - Lo > 1 then
     begin
-      Locate(Lo, Hi);
       EmitFinallyUnwind(Next + 1, -1, Ways[Lo]);
       Emit(Ins(opEndTry, 0, 0, 0));
       EnterSharedFinally(Next, Left.ExcReg);
@@ -7968,29 +7956,23 @@ var Ways: TFinallyExits; N, Through, Next, I, SavedLine, SavedCol: Integer;
       for R := Lo to Hi - 1 do FS.Tries[Next].Exits[K + R - Lo] := Ways[R];
       AddJump(FS.Tries[Next].ExitJumps, EmitJ(opJmp, 0, 0));
     end
-    else
-    begin
-      Locate(Lo, Hi);
-      if Ways[Lo].Token > EXIT_RETURN then LeaveTo(Ways[Lo], -1) else LeaveTo(Ways[Lo], Left.ExcReg);
-    end;
+    else if Ways[Lo].Token > EXIT_RETURN then LeaveTo(Ways[Lo], -1)
+    else LeaveTo(Ways[Lo], Left.ExcReg);
   end;
 
 begin
   Ways := Copy(Left.Exits, 0, Length(Left.Exits));
   Sort(0, High(Ways));
-  { jumps that go the same way go on together, at the place of the first in the source }
+  { jumps that go the same way go on together }
   N := 1;
   for I := 1 to High(Ways) do
-    if Ways[I].Token <> Ways[N - 1].Token then begin Ways[N] := Ways[I]; Inc(N); end
-    else if Before(Ways[I], Ways[N - 1]) then Ways[N - 1] := Ways[I];
+    if Ways[I].Token <> Ways[N - 1].Token then begin Ways[N] := Ways[I]; Inc(N); end;
   { the ways that leave the most come first }
   Next := FS.TryCount - 1;
   while (Next >= 0) and not Assigned(FS.Tries[Next].Block) do Dec(Next);
   Through := 0;
   while (Through < N) and (DepthOf(Ways[Through]) <= Next) do Inc(Through);
-  SavedLine := FS.CurLine; SavedCol := FS.CurCol;
   Choose(0, N);
-  FS.CurLine := SavedLine; FS.CurCol := SavedCol;
 end;
 
 procedure TCompiler.CompileTry(S: TGocciaTryStatement);

@@ -1452,12 +1452,24 @@ export function verifyFinallyCodeBound(): void {
       if (!(small > 30) || large > small * 2.2)
         throw new Error(`${what}: twice the source must give at most 2.2 times the code, got ${small} -> ${large} instructions`);
     }
-    // 1,080,000 statements of 1 instruction each are 16.5 MiB of code. They fit under 20 MiB, which twice their
-    // length would not.
-    const fits = join(tmp, "fits.js");
-    writeFileSync(fits, `const f = (a) => { ${"a=a+1;".repeat(1_080_000)} return a; };\nf(1);\n`);
-    const fit = spawnSync([resolve(RUNNER), fits, "--max-memory=20MiB"], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
-    if (fit.exitCode !== 0) throw new Error(`16.5 MiB of code under --max-memory=20MiB: ${fit.stderr.toString().slice(0, 2000)}`);
+    // A statement here is 1 instruction of 16 bytes: 1,048,576 of them are 16 MiB.
+    const statements = (n: number): string => "a=a+1;".repeat(n);
+    const fitting: [string, string, string[]][] = [
+      ["a function of 1,000,000 instructions", `const f = (a) => { ${statements(1_000_000)} };`, []],
+      // The arrays of the function around them have room for more than is left.
+      ["2,000 functions inside one of 600,000 instructions",
+        `const f = (a) => { ${statements(600_000)} return [${"(x) => x, ".repeat(2_000)}]; };`, []],
+      // Nor does code that is only checked, and never runs, take from the limit.
+      ["a skipped statement of 1,200,000 instructions", `var f = (a) => { ${statements(1_200_000)} };`,
+        ["--warning-unsupported-features"]],
+    ];
+    for (const [what, source, options] of fitting) {
+      const fits = join(tmp, "fits.js");
+      writeFileSync(fits, `${source}\nconsole.log("ran");\n`);
+      const proc = spawnSync([resolve(RUNNER), fits, "--max-memory=16MiB", ...options], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      if (proc.exitCode !== 0 || !proc.stdout.toString().includes("ran"))
+        throw new Error(`${what} under --max-memory=16MiB: exit ${proc.exitCode}: ${proc.stderr.toString().slice(0, 2000)}`);
+    }
     // Each return closes the iterators of 150 loops.
     const file = join(tmp, "over.js");
     writeFileSync(file, `const f = (a) => { ${nest(150, "for (const x of a) { ", "}", returns(8_000))} };\nf([]);\n`);
