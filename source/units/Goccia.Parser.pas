@@ -111,6 +111,29 @@ type
     function GetReference(const AIndex: Integer): TGocciaPrivateNameReference;
   end;
 
+  { The names that the statements of one function, static block, namespace or
+    program read so far declare with `var`, each with the last place one was:
+    the offset of the statement that declares it. }
+  TGocciaVarPlaces = class
+  private
+    FPlaces: TOrderedStringMap<Integer>;
+    FOuter: TGocciaVarPlaces;
+    FScopeDepth: Integer;
+  public
+    constructor Create(const AOuter: TGocciaVarPlaces;
+      const AScopeDepth: Integer);
+    destructor Destroy; override;
+
+    procedure Add(const AName: string; const AOffset: Integer);
+    { Whether AName was declared at AOffset or after it. }
+    function DeclaredSince(const AName: string;
+      const AOffset: Integer): Boolean;
+
+    property Outer: TGocciaVarPlaces read FOuter;
+    { TGocciaParser.FFunctionScopeDepth of the scope it belongs to }
+    property ScopeDepth: Integer read FScopeDepth;
+  end;
+
   // What the type argument list that a '<' opens can belong to, by the token
   // after it. A list that is none, such as `< b + 1 >`, can belong to nothing.
   // tauInstantiation is a list on a value that no call follows, `f<string>;`
@@ -1209,6 +1232,11 @@ type
     FTopLevelAwaitExpression: Boolean;
     FTopLevelAwaitStatement: Boolean;
     FPrivateClassContexts: TObjectList<TGocciaPrivateClassContext>;
+    { How many function scopes are open (EnterDirectEvalScope), and the var
+      names of those that declare any, the innermost of them first. }
+    FFunctionScopeDepth: Integer;
+    FVarPlaces: TGocciaVarPlaces;
+    FOwnVarNames: TUnicodeStringList;
     FActiveLabels: TUnicodeStringList;
     FActiveIterationLabels: TUnicodeStringList;
     FDirectLabelStart: Integer;
@@ -1394,6 +1422,9 @@ type
     function LeaveDirectEvalScope(
       const AOuterUsage: TGocciaDirectEvalUsage): TGocciaDirectEvalUsage;
     procedure NoteDirectEvalCandidate(const ACall: TGocciaCallExpression);
+    procedure DropVarPlaces;
+    procedure NoteVarPlaces(const AStatement: TGocciaStatement);
+    function CurrentVarPlaces: TGocciaVarPlaces;
     function ParseClassFieldInitializer: TGocciaExpression;
     function ParseClassStaticBlockBody: TGocciaBlockStatement;
     procedure LeaveFunctionLabelScope(const ASavedActiveLabels,
@@ -2548,6 +2579,41 @@ const
     gttLogicalOrAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
     gttBitwiseXorAssign];
 
+{ TGocciaVarPlaces }
+
+constructor TGocciaVarPlaces.Create(const AOuter: TGocciaVarPlaces;
+  const AScopeDepth: Integer);
+begin
+  inherited Create;
+  FPlaces := TOrderedStringMap<Integer>.Create;
+  FOuter := AOuter;
+  FScopeDepth := AScopeDepth;
+end;
+
+destructor TGocciaVarPlaces.Destroy;
+begin
+  FPlaces.Free;
+  inherited;
+end;
+
+procedure TGocciaVarPlaces.Add(const AName: string; const AOffset: Integer);
+var
+  Known: Integer;
+begin
+  // A place further on is from a reading that was given up. Keeping it can
+  // only have a block walked that need not be.
+  if not (FPlaces.TryGetValue(AName, Known) and (Known >= AOffset)) then
+    FPlaces.AddOrSetValue(AName, AOffset);
+end;
+
+function TGocciaVarPlaces.DeclaredSince(const AName: string;
+  const AOffset: Integer): Boolean;
+var
+  Known: Integer;
+begin
+  Result := FPlaces.TryGetValue(AName, Known) and (Known >= AOffset);
+end;
+
 { TGocciaPrivateClassContext }
 
 constructor TGocciaPrivateClassContext.Create;
@@ -2823,6 +2889,9 @@ begin
   FLookKeyVerdicts.Free;
   FActiveIterationLabels.Free;
   FActiveLabels.Free;
+  while Assigned(FVarPlaces) do
+    DropVarPlaces;
+  FOwnVarNames.Free;
   FPrivateClassContexts.Free;
   inherited;
 end;
@@ -3102,9 +3171,11 @@ end;
 { ADR 0134 static detection. Each function-like construct collects its own
   TGocciaDirectEvalUsage: EnterDirectEvalScope starts an empty collection and
   returns the enclosing one, and LeaveDirectEvalScope returns what was
-  collected and puts the enclosing one back. }
+  collected and puts the enclosing one back. The names such a construct
+  declares with `var` are its own in the same way (CurrentVarPlaces). }
 function TGocciaParser.EnterDirectEvalScope: TGocciaDirectEvalUsage;
 begin
+  Inc(FFunctionScopeDepth);
   Result := FDirectEvalUsage;
   FDirectEvalUsage := [];
 end;
@@ -3112,8 +3183,46 @@ end;
 function TGocciaParser.LeaveDirectEvalScope(
   const AOuterUsage: TGocciaDirectEvalUsage): TGocciaDirectEvalUsage;
 begin
+  if Assigned(CurrentVarPlaces) then
+    DropVarPlaces;
+  Dec(FFunctionScopeDepth);
   Result := FDirectEvalUsage;
   FDirectEvalUsage := AOuterUsage;
+end;
+
+{ The var names of the function scope the parse is in, nil while it has none. }
+function TGocciaParser.CurrentVarPlaces: TGocciaVarPlaces;
+begin
+  Result := FVarPlaces;
+  if Assigned(Result) and (Result.ScopeDepth <> FFunctionScopeDepth) then
+    Result := nil;
+end;
+
+procedure TGocciaParser.DropVarPlaces;
+var
+  Outer: TGocciaVarPlaces;
+begin
+  Outer := FVarPlaces.Outer;
+  FVarPlaces.Free;
+  FVarPlaces := Outer;
+end;
+
+{ Notes the names that AStatement itself declares with `var`. The statements
+  inside it were noted as they were read: every one passes Statement. }
+procedure TGocciaParser.NoteVarPlaces(const AStatement: TGocciaStatement);
+var
+  I: Integer;
+begin
+  if not Assigned(FOwnVarNames) then
+    FOwnVarNames := TUnicodeStringList.Create;
+  FOwnVarNames.Clear;
+  CollectOwnVarBindingNames(AStatement, FOwnVarNames);
+  if FOwnVarNames.Count = 0 then
+    Exit;
+  if not Assigned(CurrentVarPlaces) then
+    FVarPlaces := TGocciaVarPlaces.Create(FVarPlaces, FFunctionScopeDepth);
+  for I := 0 to FOwnVarNames.Count - 1 do
+    FVarPlaces.Add(FOwnVarNames[I], AStatement.Span.StartOffset);
 end;
 
 { ES2026 §13.3.6.1: a call whose callee is the plain identifier `eval`, not an
@@ -3169,7 +3278,14 @@ end;
   a statement list. Functions are lexical in blocks and case blocks, but var
   scoped in function bodies and static blocks. Only ordinary block functions
   may repeat in non-strict compatibility code (B.3.2). Membership is hashed;
-  the lists retain duplicates within a binding pattern until checked here. }
+  the lists retain duplicates within a binding pattern until checked here.
+
+  Collecting the var names of each statement walks all the blocks inside it,
+  so a nest of blocks would be walked again from every level (#4164). A list
+  that starts at AStart is therefore walked only when a name that it declares
+  lexically is among AVarPlaces since then, which is an error that the walk
+  places. A list whose functions are vars, and the program's own, is walked at
+  once: VAR_NAMES_WALKED. }
 threadvar   { per thread: each one fills its own, so none reads a half-written entry }
   { thread-owned: what holds of a Pascal class, whichever engine asks }
   DeclMaskCache: TClassMaskCache;
@@ -3198,10 +3314,14 @@ const
   DECL_IMPORT = Cardinal(1) shl 9;
   DECL_BLOCK = Cardinal(1) shl 10;
 
+const
+  VAR_NAMES_WALKED = -1;
+
 procedure ValidateStatementListDeclarations(
   const ANodes: array of TGocciaASTNode;
   const AFunctionsAreVar, AAllowDuplicateFunctions: Boolean;
   const AParameterNames: TUnicodeStringList;
+  const AVarPlaces: TGocciaVarPlaces; const AStart: Integer;
   const AFileName: string; const ASourceLines: TGocciaSourceLinesFunc);
 var
   Profile: TGocciaCompileProfiler;
@@ -3213,6 +3333,19 @@ var
   IsLexicalFunction, AllowRepeatedFunction: Boolean;
   I, J, Steps: Integer;
   DeclMask: Cardinal;
+
+  function NeedsVarNames(const AName: string): Boolean;
+  begin
+    Result := (AStart <> VAR_NAMES_WALKED) and Assigned(AVarPlaces) and
+      AVarPlaces.DeclaredSince(AName, AStart);
+  end;
+
+  procedure WalkVarNames;
+  begin
+    ValidateStatementListDeclarations(ANodes, AFunctionsAreVar,
+      AAllowDuplicateFunctions, AParameterNames, AVarPlaces, VAR_NAMES_WALKED,
+      AFileName, ASourceLines);
+  end;
 
   { at the repeated name, from AOffset in Node's source (#2769), or at Node
     when no offset is recorded }
@@ -3278,6 +3411,11 @@ begin
         if Namespace.IsInstantiated and
            not BindingNameSeen(MergeableNames, Namespace.Name, Profile) then
         begin
+          if NeedsVarNames(Namespace.Name) then
+          begin
+            WalkVarNames;
+            Exit;
+          end;
           if BindingNameSeen(LexicalNames, Namespace.Name, Profile) or
              BindingNameSeen(VarNames, Namespace.Name, Profile) or
              (Assigned(AParameterNames) and
@@ -3314,6 +3452,11 @@ begin
         Dec(Steps);
         if Steps <= 0 then
           CheckCompileLimits(Steps);
+        if NeedsVarNames(StatementNames[J]) then
+        begin
+          WalkVarNames;
+          Exit;
+        end;
         if (BindingNameSeen(LexicalNames, StatementNames[J], Profile) and
             not (AllowRepeatedFunction and
                  BindingNameSeen(FunctionNames, StatementNames[J], Profile))) or
@@ -3351,7 +3494,7 @@ begin
         MergeableNames.Add(TGocciaExportEnumDeclaration(Node).Declaration.Name);
         EnumNames.Add(TGocciaExportEnumDeclaration(Node).Declaration.Name);
       end;
-      if IsLexicalFunction then
+      if IsLexicalFunction or (AStart <> VAR_NAMES_WALKED) then
         Continue;
       if StatementNames.Count > 0 then
         StatementNames.Clear;
@@ -3383,7 +3526,7 @@ end;
 // cannot repeat, or conflict with vars in their body. A simple catch parameter
 // permits the legacy var redeclaration (B.3.4), but never a lexical declaration.
 procedure ValidateScopedStatementBindingsOf(const ANode: TGocciaStatement;
-  const AFileName: string; const ASourceLines: TGocciaSourceLinesFunc);
+  const AVarPlaces: TGocciaVarPlaces; const AFileName: string; const ASourceLines: TGocciaSourceLinesFunc);
 var
   Profile: TGocciaCompileProfiler;
   Names, SeenNames, VarNames: TUnicodeStringList;
@@ -3444,8 +3587,14 @@ begin
       Names.Add(BindingName);
     if Names.Count = 0 then
       Exit;
-    if RejectVarNames then
-      CollectVarBindingNamesFromNode(Body, VarNames);
+    // as in ValidateStatementListDeclarations, a walk only for an error
+    if RejectVarNames and Assigned(AVarPlaces) then
+      for I := 0 to Names.Count - 1 do
+        if AVarPlaces.DeclaredSince(Names[I], Body.Span.StartOffset) then
+        begin
+          CollectVarBindingNamesFromNode(Body, VarNames);
+          Break;
+        end;
     for I := 0 to Names.Count - 1 do
     begin
       { at the repeated name (#2769): its second binding in the pattern, or
@@ -3480,7 +3629,8 @@ begin
       for I := 0 to High(DeclarationNodes) do
         DeclarationNodes[I] := TGocciaBlockStatement(Body).Nodes[I];
       ValidateStatementListDeclarations(DeclarationNodes, False, True,
-        SeenNames, AFileName, ASourceLines);
+        SeenNames, AVarPlaces, Body.Span.StartOffset, AFileName,
+        ASourceLines);
     end;
   finally
     VarNames.Free;
@@ -3503,14 +3653,15 @@ const
     TGocciaTryStatement);
 
 procedure ValidateScopedStatementBindings(const ANode: TGocciaStatement;
-  const AFileName: string; const ASourceLines: TGocciaSourceLinesFunc);
+  const AVarPlaces: TGocciaVarPlaces; const AFileName: string; const ASourceLines: TGocciaSourceLinesFunc);
 var
   ScopedMask: Cardinal;
 begin
 ScopedMask := ClassMaskOf(ScopedMaskCache, ScopedMaskClasses, ANode);
   if (((ScopedMask and Cardinal(1)) <> 0)) or (((ScopedMask and Cardinal(2)) <> 0)) or
      (((ScopedMask and Cardinal(4)) <> 0)) or (((ScopedMask and Cardinal(8)) <> 0)) then
-    ValidateScopedStatementBindingsOf(ANode, AFileName, ASourceLines);
+    ValidateScopedStatementBindingsOf(ANode, AVarPlaces, AFileName,
+      ASourceLines);
 end;
 
 function TGocciaParser.ParseClassStaticBlockBody: TGocciaBlockStatement;
@@ -9709,7 +9860,8 @@ begin
             else
               ParameterNames.Add(AParameters[I].Name);
           ValidateStatementListDeclarations(Statements.ToArray, True, False,
-            ParameterNames, FFileName, GetSourceLinesLazily);
+            ParameterNames, nil, VAR_NAMES_WALKED, FFileName,
+            GetSourceLinesLazily);
         finally
           ParameterNames.Free;
         end;
@@ -10167,7 +10319,11 @@ begin
   begin
     Result := UnguardedStatement;
     if not FEarlyErrorsChecked then
-      ValidateScopedStatementBindings(Result, FFileName, GetSourceLinesLazily);
+    begin
+      ValidateScopedStatementBindings(Result, CurrentVarPlaces, FFileName,
+        GetSourceLinesLazily);
+      NoteVarPlaces(Result);
+    end;
   end;
   LeaveNesting;
 end;
@@ -11050,7 +11206,7 @@ function TGocciaParser.BlockStatement(
   const AFunctionsAreVar: Boolean): TGocciaBlockStatement;
 var
   Nodes: TObjectList<TGocciaASTNode>;
-  StartOffset: Integer;
+  StartOffset, VarsSince: Integer;
 begin
   // the `{`: where the block's span starts
   StartOffset := Previous.StartOffset;
@@ -11072,8 +11228,14 @@ begin
     Consume(gttRightBrace, 'Expected "}" after block',
       SSuggestCloseBlock);
     if not FEarlyErrorsChecked then
+    begin
+      VarsSince := StartOffset;
+      if AFunctionsAreVar then
+        VarsSince := VAR_NAMES_WALKED;
       ValidateStatementListDeclarations(Nodes.ToArray, AFunctionsAreVar,
-        EffectiveNonStrictModeEnabled, nil, FFileName, GetSourceLinesLazily);
+        EffectiveNonStrictModeEnabled, nil, CurrentVarPlaces, VarsSince,
+        FFileName, GetSourceLinesLazily);
+    end;
   except
     Nodes.Free;
     raise;
@@ -12029,7 +12191,7 @@ begin
       // ES2026 §14.7.4.1, §14.7.5.1: a name the head binds is not declared
       // again by a `var` in the body (Statement checks the loop that runs).
       if not FEarlyErrorsChecked then
-        ValidateScopedStatementBindings(Result, FFileName,
+        ValidateScopedStatementBindings(Result, CurrentVarPlaces, FFileName,
           GetSourceLinesLazily);
       Result := TGocciaSkippedStatement.Create(Result,
         SourceSpanAtPosition(FSkippedLoop.Line, FSkippedLoop.Column));
@@ -18439,7 +18601,7 @@ begin
       SetLength(DeclarationNodes, DeclarationCount);
       if not FEarlyErrorsChecked then
         ValidateStatementListDeclarations(DeclarationNodes, not IsModuleGoal,
-          False, nil, FFileName, GetSourceLinesLazily);
+          False, nil, nil, VAR_NAMES_WALKED, FFileName, GetSourceLinesLazily);
       Result := TGocciaProgram.Create(Statements);
       Result.HasTopLevelAwait := FHasTopLevelAwait;
       Result.HoldsUnrunCode := FHoldsUnrunCode and not FEarlyErrorsChecked;
@@ -30711,8 +30873,8 @@ begin
           SSuggestCloseBlock);
         if not FEarlyErrorsChecked and (Written.Count > 0) then
           ValidateStatementListDeclarations(Written.ToArray, True,
-            EffectiveNonStrictModeEnabled, nil, FFileName,
-            GetSourceLinesLazily);
+            EffectiveNonStrictModeEnabled, nil, nil, VAR_NAMES_WALKED,
+            FFileName, GetSourceLinesLazily);
       finally
         LeaveFunctionLabelScope(SavedActiveLabels, SavedActiveIterationLabels,
           SavedDirectLabelStart);
@@ -31766,7 +31928,7 @@ var
   CaseClause: TGocciaCaseClause;
   TestExpression: TGocciaExpression;
   Statements: TObjectList<TGocciaStatement>;
-  Line, Column, CaseLine, CaseColumn: Integer;
+  Line, Column, CaseLine, CaseColumn, BodyStart: Integer;
   SavedBreakTargetLabels: TJumpTargetLabels;
 begin
   Line := Previous.StartLine;
@@ -31782,6 +31944,7 @@ begin
   // Parse switch body
   Consume(gttLeftBrace, 'Expected "{" before switch body',
     SSuggestOpenBraceSwitchBody);
+  BodyStart := Previous.StartOffset;
 
   Cases := TObjectList<TGocciaCaseClause>.Create(True);
 
@@ -31844,7 +32007,8 @@ begin
           DeclarationNodes.Add(Cases[I].Consequent[J]);
       if not FEarlyErrorsChecked then
         ValidateStatementListDeclarations(DeclarationNodes.ToArray, False,
-          EffectiveNonStrictModeEnabled, nil, FFileName, GetSourceLinesLazily);
+          EffectiveNonStrictModeEnabled, nil, CurrentVarPlaces, BodyStart,
+          FFileName, GetSourceLinesLazily);
     finally
       DeclarationNodes.Free;
     end;

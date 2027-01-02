@@ -8930,6 +8930,46 @@ console.log("Arrow in a ternary consequent under ASI...");
   );
 }
 
+// -- Nested blocks around var declarations ------------------------------------------
+
+console.log("Nested blocks around var declarations...");
+{
+  // A block refuses a `var` of a name it declares lexically, in whatever block
+  // inside it that stands. The names are noted once as they are read, so a
+  // nest of blocks does not collect them again at every level (#4164). On
+  // x86_64 Linux one read of 200 levels took 1.0 to 1.2 times as long as eight
+  // of 25; collecting them at every level, it took 6.0 to 7.1 times. Not
+  // measured on the macOS Intel runner.
+  const tmp = mkdtemp("goccia-var-names-");
+  // Each level declares a name of its own, which no var repeats.
+  const work = (open: string, close: string) => ({
+    source: `import { parse } from "goccia:ast";
+const names = (count) => Array.from({ length: count }, (_, i) => "v" + i).join(", ");
+const prepare = (levels) => ${JSON.stringify(open)}.repeat(levels) + "var " + names(levels * 40) + ";" +
+  ${JSON.stringify(close)}.repeat(levels);
+const work = (text) => parse(text, { fileName: "t.js", compat: ["var", "traditional-for-loop", "for-in-loop"] });`,
+    unit: "levels",
+    run: "read",
+    runs: "reads",
+    args: ["--experimental-ast"],
+  });
+  try {
+    for (const [label, open, close] of [
+      ["blocks", "{ let a = 1; ", " }"],
+      ["if statements", "if (1) { let a = 1; ", " }"],
+      ["switch statements", "switch (1) { case 1: let a = 1; ", " }"],
+      ["for-of loops", "for (const a of []) { ", " }"],
+      ["for-in loops", "for (const { a } in {}) { ", " }"],
+      ["for loops", "for (let a = 1; ; ) { ", " }"],
+      ["catch clauses", "try {} catch ({ a }) { ", " }"],
+    ])
+      expectGrowsLinearly(`nested ${label} around var declarations`, tmp, work(open, close), 25,
+        { bound: 2.6, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- The arrow probe's read of a return type is read once -------------------------
 
 console.log("The arrow probe's read of a return type in a conditional...");
@@ -17732,6 +17772,56 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       messageIncludes: "'super' keyword unexpected here",
       line: 4,
       column: 12,
+    },
+    // A block looks for its names among the vars of the blocks in it only when one was declared there since the block
+    // began (#4164); the error stands at the second declaration of the two.
+    {
+      desc: "var two blocks below a let of its name",
+      source: "{ let a; { { var b, a; } } }\n",
+      args: ["--compat-var"],
+      messageIncludes: "Identifier 'a' has already been declared",
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "let after a var of its name two blocks below",
+      source: "{ { { var a; } } let b, a; }\n",
+      args: ["--compat-var"],
+      messageIncludes: "Identifier 'a' has already been declared",
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "var of a for-of head in a block under a let of its name",
+      source: "{ let a; { for (var [b, a] of []) ; } }\n",
+      args: ["--compat-var"],
+      messageIncludes: "Identifier 'a' has already been declared",
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "var in a switch case's block under a let of another case",
+      source: "switch (1) { case 1: { var a; } default: let a; }\n",
+      args: ["--compat-var"],
+      messageIncludes: "Identifier 'a' has already been declared",
+      line: 1,
+      column: 46,
+    },
+    {
+      desc: "var in the body of a loop over a let of its name",
+      source: "for (let [a] of []) { { var a; } }\n",
+      args: ["--compat-var"],
+      messageIncludes: "Identifier 'a' has already been declared",
+      line: 1,
+      column: 29,
+    },
+    {
+      desc: "var under a catch pattern that binds its name",
+      source: "try {} catch ({ a }) { { var a; } }\n",
+      args: ["--compat-var"],
+      messageIncludes: "Identifier 'a' has already been declared",
+      line: 1,
+      column: 30,
     },
     {
       desc: "object rest with default initializer in destructuring assignment",

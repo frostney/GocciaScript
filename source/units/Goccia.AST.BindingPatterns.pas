@@ -77,6 +77,10 @@ function ParameterListContainsExpressionClass(
 procedure CollectVarBindingNamesFromNode(const ANode: TGocciaASTNode;
   const ANames: TUnicodeStringList;
   const AMode: TGocciaVarBindingNameCollectionMode = vbnStandard);
+{ Appends the names that ANode declares with `var` itself, in its declaration
+  or its loop head. What the statements inside it declare is left out. }
+procedure CollectOwnVarBindingNames(const ANode: TGocciaASTNode;
+  const ANames: TUnicodeStringList);
 procedure CollectVarBindingNamesFromStatements(
   const AStatements: TObjectList<TGocciaStatement>;
   const ANames: TUnicodeStringList;
@@ -831,6 +835,50 @@ const
     TGocciaTryStatement,
     TGocciaSwitchStatement);
 
+procedure CollectOwnVarBindingNames(const ANode: TGocciaASTNode;
+  const ANames: TUnicodeStringList);
+
+  procedure CollectLoopBinding(const APattern: TGocciaDestructuringPattern;
+    const AName: string);
+  begin
+    if Assigned(APattern) then
+      CollectPatternBindingNames(APattern, ANames, True)
+    else
+      AddBindingName(ANames, AName, True);
+  end;
+
+var
+  VarMask: Cardinal;
+begin
+  VarMask := ClassMaskOf(VarMaskCache, VarMaskClasses, ANode);
+  if (VarMask and Cardinal(4)) <> 0 then
+  begin
+    if TGocciaVariableDeclaration(ANode).IsVar then
+      CollectVariableDeclarationBindingNames(TGocciaVariableDeclaration(ANode),
+        ANames, True);
+  end
+  else if (VarMask and Cardinal(32)) <> 0 then
+  begin
+    if TGocciaDestructuringDeclaration(ANode).IsVar then
+      CollectPatternBindingNames(TGocciaDestructuringDeclaration(ANode).Pattern,
+        ANames, True);
+  end
+  else if (VarMask and Cardinal(256)) <> 0 then
+  begin
+    if TGocciaForOfStatement(ANode).IsVar then
+      CollectLoopBinding(TGocciaForOfStatement(ANode).BindingPattern,
+        TGocciaForOfStatement(ANode).BindingName);
+  end
+  else if (VarMask and Cardinal(512)) <> 0 then
+  begin
+    if TGocciaForInStatement(ANode).IsVar then
+      CollectLoopBinding(TGocciaForInStatement(ANode).BindingPattern,
+        TGocciaForInStatement(ANode).BindingName);
+  end
+  else if (VarMask and Cardinal(1024)) <> 0 then
+    CollectOwnVarBindingNames(TGocciaForStatement(ANode).Init, ANames);
+end;
+
 procedure CollectVarBindingNamesFromNodeInternal(const ANode: TGocciaASTNode;
   const ANames: TUnicodeStringList;
   const AMode: TGocciaVarBindingNameCollectionMode;
@@ -838,16 +886,12 @@ procedure CollectVarBindingNamesFromNodeInternal(const ANode: TGocciaASTNode;
 var
   Block: TGocciaBlockStatement;
   IfStmt: TGocciaIfStatement;
-  ForOf: TGocciaForOfStatement;
-  ForIn: TGocciaForInStatement;
   ForStmt: TGocciaForStatement;
   WhileStmt: TGocciaWhileStatement;
   DoWhileStmt: TGocciaDoWhileStatement;
   WithStmt: TGocciaWithStatement;
   TryStmt: TGocciaTryStatement;
   SwitchStmt: TGocciaSwitchStatement;
-  VarDecl: TGocciaVariableDeclaration;
-  DestructDecl: TGocciaDestructuringDeclaration;
   ExportDestructDecl: TGocciaExportDestructuringDeclaration;
   ExportVarDecl: TGocciaExportVariableDeclaration;
   I, J: Integer;
@@ -870,11 +914,7 @@ begin
       ANames, AMode, AAtVarScopedLevel);
   end
   else if ((VarMask and Cardinal(4)) <> 0) then
-  begin
-    VarDecl := TGocciaVariableDeclaration(ANode);
-    if VarDecl.IsVar then
-      CollectVariableDeclarationBindingNames(VarDecl, ANames, True);
-  end
+    CollectOwnVarBindingNames(ANode, ANames)
   else if (((VarMask and Cardinal(8)) <> 0)) and
           (AAtVarScopedLevel or
           ((AMode = vbnNonStrictScriptCompatibility) and
@@ -889,11 +929,7 @@ begin
     AddBindingName(ANames,
       TGocciaExportFunctionDeclaration(ANode).Declaration.Name, True)
   else if ((VarMask and Cardinal(32)) <> 0) then
-  begin
-    DestructDecl := TGocciaDestructuringDeclaration(ANode);
-    if DestructDecl.IsVar then
-      CollectPatternBindingNames(DestructDecl.Pattern, ANames, True);
-  end
+    CollectOwnVarBindingNames(ANode, ANames)
   else if ((VarMask and Cardinal(64)) <> 0) then
   begin
     Block := TGocciaBlockStatement(ANode);
@@ -911,29 +947,15 @@ begin
   end
   else if ((VarMask and Cardinal(256)) <> 0) then
   begin
-    ForOf := TGocciaForOfStatement(ANode);
-    if ForOf.IsVar then
-    begin
-      if Assigned(ForOf.BindingPattern) then
-        CollectPatternBindingNames(ForOf.BindingPattern, ANames, True)
-      else
-        AddBindingName(ANames, ForOf.BindingName, True);
-    end;
-    CollectVarBindingNamesFromNodeInternal(ForOf.Body, ANames,
-      AMode, False);
+    CollectOwnVarBindingNames(ANode, ANames);
+    CollectVarBindingNamesFromNodeInternal(TGocciaForOfStatement(ANode).Body,
+      ANames, AMode, False);
   end
   else if ((VarMask and Cardinal(512)) <> 0) then
   begin
-    ForIn := TGocciaForInStatement(ANode);
-    if ForIn.IsVar then
-    begin
-      if Assigned(ForIn.BindingPattern) then
-        CollectPatternBindingNames(ForIn.BindingPattern, ANames, True)
-      else
-        AddBindingName(ANames, ForIn.BindingName, True);
-    end;
-    CollectVarBindingNamesFromNodeInternal(ForIn.Body, ANames,
-      AMode, False);
+    CollectOwnVarBindingNames(ANode, ANames);
+    CollectVarBindingNamesFromNodeInternal(TGocciaForInStatement(ANode).Body,
+      ANames, AMode, False);
   end
   else if ((VarMask and Cardinal(1024)) <> 0) then
   begin
