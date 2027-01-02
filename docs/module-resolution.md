@@ -250,10 +250,9 @@ checks enforce it, and a failure of any is an ordinary `Module not found:
   the BSDs, and `GetFinalPathNameByHandleW` on Windows, which follows both
   symbolic links and directory junctions. Where a host cannot canonicalize a
   path — the Lakon/WASI lane, whose in-memory filesystem has no links at all,
-  or a Windows file the process cannot open even for metadata, or whose final
-  path Windows does not report — the normalized spelling comparison stands on
-  its own and the boundary is lexical for that resolution. On Linux, macOS and
-  the BSDs a path that exists but whose real path the host cannot give as text
+  or a Windows file the process cannot open even for metadata — the normalized
+  spelling comparison stands on its own and the boundary is lexical for that
+  resolution. A path that exists but whose real path the host cannot give as text
   (on Linux, a link to a target whose name is not UTF-8) or cannot resolve (a
   link loop, a directory the process may not search, a name or a path longer
   than the host's limit) is refused instead: where it leads is unknown, so it

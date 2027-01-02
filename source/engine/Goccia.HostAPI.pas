@@ -4482,6 +4482,8 @@ begin
   Abs := ExpandHostFileName(Path);
   {$IFDEF MSWINDOWS}
   Abs := StringReplace(Abs, '\', '/', [rfReplaceAll]);
+  { \\?\Volume<GUID>\x, where `?` can be no host: file:////%3F/Volume<GUID>/x }
+  if Copy(Abs, 1, 4) = '//?/' then Exit(FILE_URL_SCHEME + '//' + PercentEncodePath(Abs));
   if (Length(Abs) >= 2) and (Abs[1] = '/') and (Abs[2] = '/') then Exit(FILE_URL_SCHEME + PercentEncodePath(Abs));
   {$ENDIF}
   { a path that starts with a drive: file:///C:/x }
