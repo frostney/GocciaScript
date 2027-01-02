@@ -49,7 +49,7 @@ can change the upper half of one of `xmm6` to `xmm15`, which its C caller needs 
 setting the machine's time on Linux changes how long a wait or a time limit takes (0347 in 3.3.1+24); up to 3.3.1+24,
 refused memory while a script is parsed can end the process with an access violation (0408 in 3.3.1+25); up to 3.3.1+25,
 on ARM Linux what a C library prints to a file or a pipe is lost, as the process does not end through the C library
-(0409 in 3.3.1+26):
+(0409 in 3.3.1+26), and refused memory can end the process with exit status 217 and no message (0435 in 3.3.1+26):
 
 ```sh
 lwpt build --mode release engine             # build/engine/goccia

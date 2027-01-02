@@ -177,12 +177,14 @@
     const timeout = host ? (ms > MAX_CLOCK ? MAX_CLOCK : ms) : delayOf(ms);
     if (typeof handler !== 'function') throw new TypeError('The "callback" argument must be of type function');
     if (paced) pace();
-    const id = nextId++;
+    const id = nextId++, ctx = n.asyncGet(), owner = ownerOf(ctx);
+    // (code that a failed hook left behind: its timers are given up, whenever it starts them, and on whichever clock)
+    if (owner !== undefined && owner.gone) return id;
     let delay = host ? timeout : clamped(timeout, taskNesting);
     const at = host && fake ? realNow : now;
     if (delay === 0 && ticking > 0 && !(host && fake)) delay = 1;
     const t = { id, callAt: at + delay, createdAt: at, order: nextOrder++, fn: handler, args, interval: repeat ? timeout : -1,
-      ctx: n.asyncGet(), host, nesting: host ? 0 : taskNesting + 1, armed: true,
+      ctx, host, nesting: host ? 0 : taskNesting + 1, armed: true,
       root: active.length > 0 ? active[active.length - 1].root : id };
     MapPrototypeSet(queue, id, t);
     if (!fake && heaped) place(t);
@@ -642,7 +644,8 @@
     hostTasks.length = 0;
   }
   // the test runner's hooks and tests: what is called between enter and leave has owner in the async context, which what
-  // it starts keeps, whenever it starts it (Goccia.Promise). A context it entered (enterWith) stays, without the owner
+  // it starts keeps, whenever it starts it (Goccia.Promise). A context it entered (enterWith) stays, with the owner from
+  // before
   const OWNER = {};
   function ownerOf(ctx) { return ctx === undefined ? undefined : MapPrototypeGet(ctx, OWNER); }
   // ctx with owner as its owner, without one when owner is undefined
@@ -658,13 +661,15 @@
     return { __proto__: null, saved, own };
   }
   function leave(entered) {
-    const left = n.asyncGet();
-    n.asyncSet(left === entered.own ? entered.saved : left === undefined ? left : ownedBy(left, undefined));
+    const left = n.asyncGet(), owner = ownerOf(entered.saved);
+    n.asyncSet(left === entered.own ? entered.saved : left === undefined && owner === undefined ? left : ownedBy(left, owner));
   }
   function callOwned(owner, fn, args) {
     const entered = enter(owner);
     try { return ReflectApply(fn, undefined, args); } finally { leave(entered); }
   }
+  // a test run, which is its own whoever starts it, a hook of an earlier run say: what its describe bodies start is theirs
+  function unowned(fn) { return ownerOf(n.asyncGet()) === undefined ? fn() : callOwned(undefined, fn, []); }
   // node:async_hooks, where a script runs a function in a context it captured (AsyncResource, AsyncLocalStorage.bind and
   // snapshot): that context with the owner of the code that runs now. What the function starts is that code's, a hook's
   // say, whoever captured the context: neither another hook's, which may have failed, nor nobody's
@@ -672,8 +677,10 @@
     const owner = ownerOf(n.asyncGet());
     return ownerOf(ctx) === owner ? ctx : ownedBy(ctx, owner);
   }
-  // the test runner, after hooks that failed: the real timers that an owner marked failed started do not run
-  function abandonFailed() {
+  // the test runner, after hooks that failed, once nothing follows them: the real timers that an owner marked failed
+  // started do not run, and neither do those that code it left behind starts later (add)
+  function abandonFailed(owners) {
+    for (let i = 0; i < owners.length; i++) if (owners[i].failed) owners[i].gone = true;
     MapPrototypeForEach(queue, (t) => {
       const owner = ownerOf(t.ctx);
       if (owner !== undefined && owner.failed && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id);
@@ -704,7 +711,7 @@
   }
   // the host, after a limit or a stop request ended an entry, whose timers it dropped
   function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }
-  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, passed, drainTest, begin, takeError, strays, refill, add, clear, discard, abandonTest, abandonOwn, enter, leave, callOwned, restored, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, passed, drainTest, begin, takeError, strays, refill, add, clear, discard, abandonTest, abandonOwn, enter, leave, callOwned, unowned, restored, abandonFailed, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })
