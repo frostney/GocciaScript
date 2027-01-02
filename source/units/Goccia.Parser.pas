@@ -1127,8 +1127,9 @@ type
     FHeadSearchNestingDepth: Integer;
     // The index of the closing bracket where the last span the search stepped
     // over ends (SkipToSearchedSpanEnd), or -1; and whether a question about a
-    // type needed tokens the search stepped over, which it has not lexed
-    // (AskedPastSearchedSpan, AskedInSearchedGroup): the search then keeps
+    // type needed tokens the search stepped over, which it has not lexed, or one
+    // about a guess came after them (AskedPastSearchedSpan,
+    // AskedInSearchedGroup, AskedAfterSearchedSpan): the search then keeps
     // nothing more and runs once more, stepping over nothing an earlier one
     // kept (FHeadSearchAgain, FHeadSearchStepsOff).
     FHeadSearchSpanEnd: Integer;
@@ -2016,6 +2017,7 @@ type
       const AState: TScanLexicalState);
     procedure RememberSpanAtStop(const ACloseType: TGocciaTokenType;
       const AState: TScanLexicalState);
+    function AskedAfterSearchedSpan: Boolean;
     function AskedPastSearchedSpan(const AIndex: Integer): Boolean;
     function AskedInSearchedGroup(const AIndex: Integer): Boolean;
     function StepToSearchedEnd(const AGroup: TGocciaHeadSearchGroup;
@@ -13027,6 +13029,17 @@ begin
     FHeadSearchUnsure := True;
 end;
 
+// A question about a guess (TScanSplit) goes by the places of its ':' and of the
+// brackets around it. Whether a head search stepped over a span before it: a
+// guess or a bracket taken over from there has its place in the search that
+// kept the span (#4208), so the search is then unsure of the answer.
+function TGocciaParser.AskedAfterSearchedSpan: Boolean;
+begin
+  Result := FHeadSearchSpanEnd >= 0;
+  if Result then
+    FHeadSearchUnsure := True;
+end;
+
 // A question about a type looks at the tokens of a group from the one at
 // AIndex to the cursor. Whether a head search stepped over some of them, a
 // group's or a span's: the search is then unsure of the answer.
@@ -13561,16 +13574,13 @@ begin
   FScanBracketStack[Level].ForHeadPhase := Span.ForHeadPhase;
   // The brackets still open above it have no token of their own here, so none
   // is recorded in the token list (PopScanBracket) or kept
-  // (RememberSearchedGroup), and none is asked what it is in: SplitBracket, a
-  // place on that search's stack, is this search's own for each.
+  // (RememberSearchedGroup).
   for Entry in Span.Entries do
   begin
     PushScanBracket(AState, Entry.Kind, -1);
     FScanBracketStack[FScanBracketTop - 1] := Entry;
     FScanBracketStack[FScanBracketTop - 1].OpenIndex := -1;
     FScanBracketStack[FScanBracketTop - 1].StartIndex := -1;
-    FScanBracketStack[FScanBracketTop - 1].SavedSplitBracket :=
-      AState.SplitBracket;
     Inc(FScanBracketStack[FScanBracketTop - 1].SavedFunctionDepth,
       FunctionDelta);
   end;
@@ -13599,7 +13609,6 @@ begin
   AState.EnclosingBase := Outer.EnclosingBase;
   AState.BeganInBracket := Outer.BeganInBracket;
   AState.RecordsGroups := Outer.RecordsGroups;
-  AState.SplitBracket := Outer.SplitBracket;
   AState.AssertedEnd := -1;
   if AState.BodyArrowIndex >= 0 then
     AState.BodyArrowIndex := FCurrent - 1;
@@ -19435,7 +19444,9 @@ var
   Pending: array of TPending;
   PendingCount: Integer;
   // FSettledWords when the waiting scans were last looked at (SettlePending).
-  WordsSettled, StartTop: Integer;
+  WordsSettled: Integer;
+  // How many brackets were on the scan's stack when this one began.
+  StartTop: Integer;
   ScanState: TScanLexicalState;
   Token: TGocciaToken;
   CurrentType: TGocciaTokenType;
@@ -33611,7 +33622,7 @@ begin
     Place := ScanPlaceAt(AState);
     if (Place.Reader > 0) and
        (AIsOperator or not FScanReaders[Place.Reader - 1].HasOnlyNames) and
-       ScanSlashFollowsWord then
+       ScanSlashFollowsWord and not AskedAfterSearchedSpan then
       ReadAt(Place, FScanBracketTop, FTokens[FCurrent].StartOffset);
     Exit;
   end;
@@ -33622,7 +33633,7 @@ begin
   if not AIsOperator and
      ((Place.Reader = 0) or FScanReaders[Place.Reader - 1].HasOnlyNames) then
     Exit;
-  if not ScanSlashFollowsWord then
+  if not ScanSlashFollowsWord or AskedAfterSearchedSpan then
     Exit;
   Bracket := AState.SplitBracket;
   while (Bracket > AState.OuterPlace.Brackets) and

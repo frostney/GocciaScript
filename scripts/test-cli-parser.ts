@@ -19476,6 +19476,14 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       writeFileSync(path, `${source}\n`);
       assertSyntaxError("", `an object literal after an operand, ${desc}`, [path], { message: 'Expected "}" after template expression', line, column, timeout: 60_000 });
     }
+    // The search for the outer `for` head's own ';' takes over what the one for
+    // the head in it read. The places in that were another list's, and the
+    // second `await` was refused with "Token index 18 out of bounds" and no line.
+    // With a 1 for the first `await` it had its place before.
+    for (const word of ["await / ) ( await / 2", "1 ) ( await / 2"]) {
+      writeFileSync(path, `for (q = async k => { for (x y [ c ? (x) : y => { k: ${word}\n`);
+      assertSyntaxError("", `a 'for' head that nothing closes in another, around ${word}`, [path], { message: 'Expected "of" or "in" after the left-hand side of a for loop', line: 1, column: 8, timeout: 60_000 });
+    }
     // An index signature is read in a list wherever TypeScript's parser reads
     // one, also where its checker refuses it (TS1096, TS1018, TS1019, TS1017).
     // As a computed key each of these but the first would be refused.
