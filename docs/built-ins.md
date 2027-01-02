@@ -761,7 +761,7 @@ See [Binary Data Built-ins](built-ins-binary-data.md) for the complete ArrayBuff
 
 ### Sandbox Modules
 
-Only available where scripts run over files in memory: in `GocciaRunner`'s [sandbox mode](permissions.md#sandbox-mode), under an embedder's [sandbox host](sandbox-host.md), and in [the shared library](build-system.md#shared-library) after `goccia_config_set_memory_files`. Host mode has neither module. Sandbox mode installs capabilities as import-only modules; it does not create global `fs`, `$`, or `runScript` bindings.
+Only available where scripts run over files in memory: in `GocciaRunner`'s [sandbox mode](permissions.md#sandbox-mode), under an embedder's [sandbox host](sandbox-host.md), and in [the shared library](libgoccia.md#files-in-memory) after `goccia_config_set_memory_files`. Host mode has neither module. Sandbox mode installs capabilities as import-only modules; it does not create global `fs`, `$`, or `runScript` bindings.
 
 ```javascript
 import fs from "fs";

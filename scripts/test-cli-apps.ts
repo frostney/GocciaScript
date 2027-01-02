@@ -7668,8 +7668,8 @@ await section("Runner: under --virtual-timers a failed hook's timers move no clo
       'console.log(log.join(" "), passed, suiteErrors, Date.now());',
     ];
 
-    // With no teardown the failed hook's timers go at once: none fires, none moves the clock, and the timers of the
-    // hook before it and of the next suite fire in the order they are due.
+    // With no teardown the failed hook's timers go at once: none fires, and none moves the clock. The timer of the hook
+    // before it runs as its suite ends (ADR 0433), and the next suite's then fire in the order they are due.
     expectOutput("a failed hook without a teardown", "drop.mjs", [
       ...start,
       'describe("fails", () => {',
@@ -7693,7 +7693,7 @@ await section("Runner: under --virtual-timers a failed hook's timers move no clo
       "  });",
       "});",
       ...end,
-    ], "first@15 kept@30 second@30 third@30 next@110 1 1 1110");
+    ], "kept@30 first@35 second@50 third@50 next@130 1 1 1130");
 
     // A teardown that waits for an earlier hook's timer finds the time that timer took.
     expectOutput("a teardown that waits after a failed hook", "teardown.mjs", [
@@ -12277,15 +12277,17 @@ test("log", async () => { await later("log")(); expect(seen).toEqual(["afterAll"
         ],
       });
 
-    // the deadline drops the timer the cleanup awaits
-    check("a cleanup that awaits what --test-timeout dropped", run("dropped.test.js", `
+    // the deadline drops the timers of the test's function, and leaves the one
+    // that the cleanup awaits (ADR 0433)
+    check("a cleanup that awaits a hook's timer after --test-timeout", run("deadline.test.js", `
 const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };
+const seen = [];
 let ready;
 describe("s", () => {
-  beforeEach(() => { ready = new Promise((r) => setTimeout(r, 5000)); return async () => { await ready; }; });
-  test("never ends", () => { for (const _ of endless); });
+  beforeEach(() => { ready = new Promise((r) => setTimeout(r, 5000)); return async () => { await ready; seen.push("released"); }; });
+  test("never ends", () => { setTimeout(() => { seen.push("no"); }, 1); for (const _ of endless); });
 });
-test("next", () => {});
+test("next", () => { expect(seen).toEqual(["released"]); });
 `, ["--test-timeout=300"]), {
       error: "",
       passed: 1,
@@ -12294,6 +12296,64 @@ test("next", () => {});
       suiteErrors: 0,
       failures: ['Test "never ends" in suite "s": TIMEOUT after 300ms'],
     });
+
+    // a test or a hook whose timers spend the limit leaves the timers of the
+    // hooks before it to its teardown, with a deadline of its own or without
+    // one, and an exception of a timer beside a hook's error is told apart
+    // (ADR 0433)
+    for (const args of [[], ["--test-timeout=20000"]]) {
+      const spent = run("spent.test.js", `
+const seen = [];
+const ticking = () => {
+  let waiting = [];
+  setInterval(() => { for (const resolve of waiting.splice(0)) resolve(); }, 5);
+  return () => new Promise((resolve) => waiting.push(resolve));
+};
+const chain = () => { const next = () => { setTimeout(next, 1); }; next(); return new Promise(() => {}); };
+describe("test", () => {
+  let tick;
+  beforeEach(() => { tick = ticking(); });
+  afterEach(async () => { await tick(); seen.push("test"); });
+  test("a", () => chain());
+  test("b", () => { chain(); });
+});
+describe("beforeEach", () => {
+  let tick;
+  beforeEach(() => { tick = ticking(); });
+  beforeEach(chain);
+  afterEach(async () => { await tick(); seen.push("beforeEach"); });
+  test("c", () => { seen.push("no"); });
+});
+describe("beforeAll", () => {
+  let tick;
+  beforeAll(() => { tick = ticking(); });
+  beforeAll(chain);
+  afterAll(async () => { await tick(); seen.push("beforeAll"); });
+  test("d", () => { seen.push("no"); });
+});
+describe("afterAll", () => {
+  afterAll(() => { throw new Error("teardown"); });
+  afterAll(() => { setTimeout(() => { throw new Error("its timer"); }, 1); });
+  test("e", () => {});
+});
+test("log", () => { expect(seen).toEqual(["test", "test", "beforeEach", "beforeAll"]); });
+`, args);
+      check(`timers that spend the limit before a teardown, ${args[0] ?? "no deadline"}`,
+        { ...spent, failures: spent.failures.map((line: string) => line.replace(/(Timer limit reached): .*/s, "$1")) }, {
+          error: "",
+          passed: 3,
+          failed: 2,
+          skipped: 1,
+          suiteErrors: 3,
+          failures: [
+            'Test "a" in suite "test": Error: Timer limit reached',
+            'Test "c" in suite "beforeEach": Error: Timer limit reached',
+            'Hook "beforeAll" in suite "beforeAll" failed: Callback threw an exception: Error: Timer limit reached',
+            'Hook "afterAll" in suite "afterAll" failed: Callback threw an exception: Error: teardown',
+            "Uncaught exception outside a test: Error: its timer",
+          ],
+        });
+    }
 
     // what a failed hook left runs no longer than its teardown, whether that
     // waits, passes or throws, and an exception of it is told apart
@@ -26263,6 +26323,80 @@ await section("Memory budget: a substring of a built string is reserved before i
           `${made === 1 ? "copy" : "copies"}, got exit ${run.exitCode}: ${JSON.stringify(json.error ?? json.stdout)}`);
       if (typeof gc?.peakLiveBytes !== "number" || gc.peakLiveBytes > gc.limitBytes)
         failures.push(`${label}: the live heap should stay within the limit, peak ${gc?.peakLiveBytes} of ${gc?.limitBytes}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A promise job that calls a built-in, or settles a promise with another one,
+// runs no script, so nothing looked at the memory limit between such jobs: a
+// queue of them ran on past a refusal, and what they made took the heap to
+// three times the limit (#3747, ADR 0449). Each program queues more of them
+// than the limit has room for. Once the jobs are queued, the run must end with
+// the limit's error, and the live heap may pass the limit by what one job makes
+// and what the nursery's floor lets through, less than 1 %.
+await section("Memory budget: a queue of jobs that run no script stays within the limit (#3747)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const pending = "const pending = new Promise(() => {});";
+    const settled = "const settled = Promise.resolve(1);";
+    const cases: Record<string, [jobsPerMiB: number, setup: string, queue: string, fill?: boolean]> = {
+      "promises resolved with a promise": [7000, pending, "kept.push(new Promise((resolve) => resolve(pending)))"],
+      "async functions that return a promise": [4300, `${pending} const f = async () => pending;`, "kept.push(f())"],
+      "a bound built-in as the handler": [4000, `${settled} const f = Promise.resolve.bind(Promise);`, "kept.push(settled.then(f))"],
+      "a proxy of a built-in as the handler": [4000, `${settled} const f = new Proxy(Promise.resolve.bind(Promise), {});`,
+        "kept.push(settled.then(f))"],
+      "a built-in as a thenable's then": [4000, `${pending} const t = { then: pending.then.bind(pending, 1) };`,
+        "kept.push(new Promise((resolve) => resolve(t)))"],
+      // the queue itself takes more than these jobs make, so the heap is filled up once they are queued. What the
+      // jobs that have run leave free is room enough for the rest, so none has to be refused
+      "a built-in in queueMicrotask": [2500, `${pending} const f = pending.then.bind(pending, 1);`, "queueMicrotask(f)", true],
+    };
+    const failures: string[] = [];
+    for (const [label, [jobsPerMiB, setup, queue, fill]] of Object.entries(cases)) {
+      for (const limit of [16, 28, 40]) {
+        const file = join(tmp, "jobs.js");
+        writeFileSync(
+          file,
+          [
+            "const kept = [];",
+            setup,
+            `for (const _ of Array.from({ length: ${jobsPerMiB * limit} }).keys()) ${queue};`,
+            ...(fill
+              ? [
+                  "try {",
+                  "  for (const _ of Array.from({ length: 10000 }).keys()) kept.push(new Array(600).fill(0));",
+                  "} catch (e) {",
+                  "  kept.length -= 40;",
+                  "}",
+                ]
+              : []),
+            'console.log("queued");',
+            "",
+          ].join("\n"),
+        );
+        const run = spawnSync([RUNNER, `--max-memory=${limit}MiB`, "--output=json", file], {
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 60_000,
+        });
+        let json;
+        try {
+          json = JSON.parse(run.stdout.toString());
+        } catch {
+          failures.push(`${label} under ${limit} MiB: expected a JSON report, got exit ${run.exitCode}:\n${run.stdout}${run.stderr}`);
+          continue;
+        }
+        const gc = json.memory?.gc;
+        if ((json.stdout ?? "").trim() !== "queued" || !(fill ? /^(RangeError|MemoryLimitError)?$/ : /^(RangeError|MemoryLimitError)$/).test(json.error?.type ?? ""))
+          failures.push(`${label} under ${limit} MiB: the jobs should be queued${fill ? "" : " and one of them refused"}, got ` +
+            `${JSON.stringify(json.stdout)}, ${JSON.stringify(json.error)}`);
+        if (typeof gc?.peakLiveBytes !== "number" || gc.peakLiveBytes > gc.limitBytes * 1.01)
+          failures.push(`${label} under ${limit} MiB: the live heap should stay within the limit, ` +
+            `peak ${gc?.peakLiveBytes} of ${gc?.limitBytes}`);
+      }
     }
     if (failures.length > 0) throw new Error(failures.join("\n"));
   } finally {
