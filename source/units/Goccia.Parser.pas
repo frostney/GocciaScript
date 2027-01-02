@@ -9600,8 +9600,9 @@ begin
     try
       Body := ParseFunctionBodyBlock(Parameters);
       FunctionIsStrict := FStrictModeActive or HasUseStrictDirective(Body);
+      // await and yield were refused above, before the body
       ValidateParameterEarlyErrors(Parameters, ALine, AColumn,
-        FunctionIsStrict, AIsAsync, AIsGenerator, FunctionIsStrict);
+        FunctionIsStrict, False, False, FunctionIsStrict);
       Result := TGocciaFunctionExpression.Create(Parameters, Body, SourceSpanAtPosition(ALine, AColumn));
       Result.AddTypeRanges(ThisParameter);
       Result.AddTypeRanges(ReturnType);
@@ -9814,9 +9815,9 @@ begin
       else
         Body := AssignmentInheritingConsequentDepth;
       if HasUseStrictDirective(Body) then
+        // await and yield were refused above, before the body
         ValidateParameterEarlyErrors(Parameters, Line, Column, True,
-          ParametersParsedInAwaitContext, ParametersParsedInYieldContext,
-          True);
+          False, False, True);
     finally
       LeaveFunctionLabelScope(SavedActiveLabels, SavedActiveIterationLabels,
         SavedDirectLabelStart);
