@@ -201,6 +201,7 @@ ThreadStateAdd(FunctionShape, SizeOf(FunctionShape), 'Goccia.VM.FunctionShape');
 ThreadStateAdd(IntrinsicList, SizeOf(IntrinsicList), 'Goccia.VM.IntrinsicList');
 ThreadStateAdd(IntrinsicListIdx, SizeOf(IntrinsicListIdx), 'Goccia.VM.IntrinsicListIdx');
 ThreadStateAdd(Realms, SizeOf(Realms), 'Goccia.VM.Realms');
+ThreadStateAdd(RealmTotal, SizeOf(RealmTotal), 'Goccia.VM.RealmTotal');
 ThreadStateAdd(RealmValSlots, SizeOf(RealmValSlots), 'Goccia.VM.RealmValSlots');
 ThreadStateAdd(RealmPtrSlots, SizeOf(RealmPtrSlots), 'Goccia.VM.RealmPtrSlots');
 ThreadStateAdd(RealmIntSlots, SizeOf(RealmIntSlots), 'Goccia.VM.RealmIntSlots');

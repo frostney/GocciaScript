@@ -636,6 +636,40 @@ scripts/engine/unit-fpc.sh engine \
 timeout 300 "$fixture/engine/lazy-setup-test" --first-uses
 STEP
 
+# against the runner's units: their snapshot holds the host's preludes, so making a realm compiles none of them; two
+# cases run again without it. The last run reads a zone from a file that says something else than the engine's own data
+step "A first use or a new realm that the system refuses memory for, at any allocation, ends the run and works in the next" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/setup-no-memory-test scripts/engine/setup-no-memory-test.pas
+# with the JIT, where a refused run may also finish, and without it, where only one refused inside a collection may.
+# Checking the heap changes which allocations there are, so another run goes without it. It also takes most of the
+# time, so those runs go in two parts
+runs=()
+start() {
+  local log="build/setup-no-memory-${#runs[@]}.log"
+  env "$1" "$2" timeout 600 build/setup-no-memory-test "${@:3}" > "$log" 2>&1 &
+  runs+=("$!")
+}
+for jit in 1 0; do
+  for part in 1/2 2/2; do start GOCCIA_GC_VERIFY=1 "GOCCIA_JIT=$jit" "$part"; done
+done
+start GOCCIA_GC_VERIFY= GOCCIA_JIT=1
+# all have ended, and every result is in the log, before the step fails
+failed=0
+for run in "${runs[@]}"; do wait "$run" || failed=1; done
+cat build/setup-no-memory-*.log
+[ "$failed" = 0 ]
+export GOCCIA_JIT=0
+for case in 'a new realm' Temporal; do
+  GOCCIA_NO_SNAPSHOT=1 timeout 300 build/setup-no-memory-test "$case"
+done
+zones=$(mktemp -d)
+mkdir "$zones/Europe"
+cp /usr/share/zoneinfo/Asia/Tokyo "$zones/Europe/Berlin"
+GOCCIA_TZDIR=$zones timeout 300 build/setup-no-memory-test 'a time zone from a file'
+rm -r "$zones"
+STEP
+
 step "An embedder holds a deferred global before any script runs without building it, and gets the realm's own value" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/lazy-hold-test scripts/engine/lazy-hold-test.pas
