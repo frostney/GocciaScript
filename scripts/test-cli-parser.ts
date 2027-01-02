@@ -14261,8 +14261,8 @@ console.log("Nesting limit...");
       throw new Error(`450 async arrow functions in templates in the key of a return type should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
   }
 
-  // A scan at the bottom of these reads on from a ':' at the top. It counted the
-  // levels from where it was, and so went past the limit in nests below it.
+  // A scan at the bottom of these reads on from a ':' at the top, with the levels
+  // it is in itself. So it goes past the limit in nests that the parse accepts.
   for (const [desc, open, close] of [
     ["100 async arrow functions around 700 templates", "c ? async (a) : x => ".repeat(100) + "`${".repeat(700), "}`".repeat(700)],
     ["240 async arrow functions, each around two templates", "c ? async (a) : x => `${`${".repeat(240), "}`}`".repeat(240)],
@@ -14272,6 +14272,20 @@ console.log("Nesting limit...");
       [], { timeout: 60_000 });
     if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "function\n")
       throw new Error(`${desc} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+  }
+
+  // The same in a row of conditionals, where the parse has left the levels that a
+  // scan counts for each ':'. The first statement uses up what the scans may read
+  // past the limit.
+  {
+    const substitutions = (depth: number, inner: string) => `${"`${".repeat(depth)}${inner}${"}`".repeat(depth)}`;
+    const branches = `${"c ? ".repeat(600)}(1)${" : x => (a)".repeat(599)} : x => `;
+    const many = Array(1500).fill(substitutions(2, "1")).join(", ");
+    const res = runLoaderJson(
+      `const c = false, a = 1;\n${branches}${substitutions(420, `[${many}]`)};\n${branches}${substitutions(422, "1")};\nconsole.log("read");\n`,
+      [], { timeout: 60_000 });
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "read\n")
+      throw new Error(`Two rows of 600 conditionals around templates should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
   }
 
   // A regular expression literal compiles its pattern when it is evaluated.
