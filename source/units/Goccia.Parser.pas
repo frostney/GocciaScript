@@ -22367,8 +22367,8 @@ end;
 // pattern, and what its brackets hold is a whole expression. As in TypeScript,
 // any other key in a pattern's place, `({ [K in keyof T]: V })`, is a mapped
 // type's. SkipPatternKeyExpression remembers the answer, so each pass over the
-// same tokens gets the same one. Raises only inside a key being scanned, for a
-// broken key (EndsOutermostList).
+// same tokens gets the same one. Raises for a key past the nesting limit, and
+// inside a key being scanned for a broken one (EndsOutermostList).
 //
 // The brackets of a key that turns out to be a mapped type's are read again as
 // types, and so are the keys in them. Past MAX_ENCLOSING_KEYS such brackets
@@ -22404,7 +22404,12 @@ begin
   FCurrent := ABracketIndex;
   try
     try
-      Result := SkipPatternKeyExpression(AStack.Count);
+      EnterTypeExpression;
+      try
+        Result := SkipPatternKeyExpression(AStack.Count);
+      finally
+        Dec(FTypeExpressionDepth);
+      end;
     except
       // A lexer error, or a template literal past the nesting limit, which
       // leaves the levels it entered open. The key is a mapped type's then,
@@ -24783,12 +24788,13 @@ end;
 // key's or a default's, as a level of nesting; the caller leaves it by taking
 // one from FTypeExpressionDepth. Its groups can hold an assertion or type
 // parameters with a type of their own, whose read comes back here from inside
-// this one. Nothing else counts such a nest, which the parse never enters: it
-// erases the type. So past the limit, or with the native stack nearly spent,
-// the source is refused here, also where a guess reads it (EndsOutermostList).
-// The levels are counted apart from FNestingDepth, which counts some of these
-// constructs itself: a nest of fewer of them than the limit would else be
-// refused.
+// this one. The parse never enters such a nest, since it erases the type, and
+// FNestingDepth counts only some of its constructs. So past the limit, or with
+// the native stack nearly spent, the source is refused here, also where a guess
+// reads it (EndsOutermostList). The levels are counted apart from FNestingDepth:
+// added to it, a construct that both count would use up the limit twice as fast.
+// The keys of a type argument list are not counted here. It may be a comparison
+// (`c < { [d]: 1 }`), and FNestingDepth bounds it (SkipTypeArgumentList).
 procedure TGocciaParser.EnterTypeExpression;
 begin
   if NestingDepthExceeded(FTypeExpressionDepth + 1) then
@@ -25297,7 +25303,8 @@ begin
     on E: TGocciaSyntaxError do
     begin
       // The nesting limit cuts a type short, and the grammar could then blame a
-      // token that is right in the whole type.
+      // token that is right in the whole type. So that error is reported even
+      // where a fault stands before the nest.
       if E.Suggestion <> SSuggestNestingLimitExceeded then
         RaiseEarlierTypeGrammarFault(StartIndex, FCurrent, tgcAnnotation,
           E.Line, E.Column);
@@ -26500,6 +26507,7 @@ begin
   except
     on E: TGocciaSyntaxError do
     begin
+      // As in CollectTypeAnnotation.
       if E.Suggestion <> SSuggestNestingLimitExceeded then
         RaiseEarlierTypeGrammarFault(StartIndex, FCurrent, tgcType, E.Line,
           E.Column);
@@ -26850,7 +26858,6 @@ begin
 
   Start := FCurrent + 1;
   CloseIndex := ScannedBracketClose(FCurrent);
-  EnterTypeExpression;
   SavedDepth := FNestingDepth;
   Inc(FNestingDepth, ADepth + 1);
   Inc(FKeysScanned);
@@ -26872,7 +26879,6 @@ begin
         RaiseBroken;
     end;
   finally
-    Dec(FTypeExpressionDepth);
     FNestingDepth := SavedDepth;
     Dec(FKeysScanned);
     if FKeysScanned = 0 then
@@ -26907,7 +26913,8 @@ end;
 function TGocciaParser.KeyExpressionHolds(const AOffset, AStart,
   AClose: Integer): Boolean;
 var
-  TooDeep: Boolean;
+  TooDeep, StackIsLow: Boolean;
+  Message: string;
 begin
   if not Assigned(FKeyVerdicts) then
     FKeyVerdicts := TGocciaKeyVerdicts.Create;
@@ -26917,11 +26924,17 @@ begin
     Exit(True);
   FKeyExpressionScratch.Verdicts := FKeyVerdicts;
   Result := TypeKeyExpressionAccepts(FTokens, AStart, AClose,
-    FKeyExpressionScratch, TooDeep);
+    FKeyExpressionScratch, TooDeep, StackIsLow);
   if TooDeep then
-    raise TGocciaDeepKeyError.Create(Format(SErrorNestingLimitExceeded,
-      [MAX_NESTING_DEPTH]), FTokens[AStart].StartLine, FTokens[AStart].Column,
-      FFileName, FSourceLines, SSuggestNestingLimitExceeded);
+  begin
+    if StackIsLow then
+      Message := SErrorNestingStackExhausted
+    else
+      Message := Format(SErrorNestingLimitExceeded, [MAX_NESTING_DEPTH]);
+    raise TGocciaDeepKeyError.Create(Message, FTokens[AStart].StartLine,
+      FTokens[AStart].Column, FFileName, FSourceLines,
+      SSuggestNestingLimitExceeded);
+  end;
   FKeyVerdicts.AddOrSetValue(AOffset, Result);
 end;
 

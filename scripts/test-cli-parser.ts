@@ -14212,8 +14212,8 @@ console.log("Nesting limit...");
 
   // An expression in a type, such as a computed key, that holds an expression
   // with a type of its own (#3839). The parser erases the types, so only the
-  // scan that steps over them enters such a nest: it ended the process from
-  // about 25,000 levels. 1,000 levels stay accepted.
+  // scan that steps over them enters such a nest: most of these ended the
+  // process, from about 25,000 levels. 1,000 levels stay accepted.
   const typeShapes: Array<[string, string, string, number]> = [
     ["groups in the keys of asserted types", "(b as { [", "]: 1 })", 9234],
     ["groups in the keys of satisfied types", "(b satisfies { [", "]: 1 })", 16409],
@@ -14238,6 +14238,11 @@ console.log("Nesting limit...");
     if (below.exitCode !== 0 || normalizeLineEndings(below.json.output) !== "read\n")
       throw new Error(`${desc} nested 1,000 deep should be accepted, got exit ${below.exitCode} ${JSON.stringify(below.json.error)}`);
   }
+  // An object after a "<" is no type until the list closes, so its keys do not
+  // count as expressions in types.
+  const compared = runLoaderJson(`const b = 1, c = 2;\nconst t = () => ${"(b as { [c < { [".repeat(900)}1${"]: 1 }]: 1 })".repeat(900)};\nconsole.log("read");\n`, [], { timeout: 60_000 });
+  if (compared.exitCode !== 0 || normalizeLineEndings(compared.json.output) !== "read\n")
+    throw new Error(`comparisons in the keys of asserted types nested 900 deep should be accepted, got exit ${compared.exitCode} ${JSON.stringify(compared.json.error)}`);
   // The same nest in a type that a guess or a collector of its own reads first:
   // each passes the error on, and none takes it for a fault of the type.
   const typeHosts: Array<[string, string, string, string, string, number]> = [
@@ -14328,6 +14333,7 @@ console.log("Nesting limit...");
     ["ShadowRealm.prototype.evaluate", `new ShadowRealm().evaluate("[".repeat(1000) + "]".repeat(1000) + ".length")`, ["--unsafe-shadowrealm"]],
     // Only a scan enters this nest: the expressions are in types (#3839).
     ["a nest in asserted types", `new ShadowRealm().evaluate("let b = 1; " + "(b as { [".repeat(1000) + "1" + "]: 1 })".repeat(1000))`, ["--unsafe-shadowrealm"]],
+    ["a nest in the type arguments of extends clauses", `new ShadowRealm().evaluate("class C {} " + "(class extends C<{ [".repeat(100) + "1" + "]: 1 }> { })".repeat(100) + "; 1")`, ["--unsafe-shadowrealm"]],
     // A chain costs the parser no stack but the passes after it recurse once
     // per link, some without a stack check of their own (the compiler's
     // closure scan of a loop body, freeing the tree).
@@ -14341,12 +14347,12 @@ console.log("Nesting limit...");
       throw new Error(`${desc} on a nearly exhausted native stack should throw a SyntaxError, got exit ${res.exitCode} ${JSON.stringify(printed)} ${JSON.stringify(res.json.error)}`);
   }
 
-  // The same chains evaluated a few native re-entries above the bottom of
-  // that recursion. Where the recursion ends inside a re-entry's frame
-  // depends on the frames below the run, so the room left above the reserve
-  // differs by build and platform; with a few re-entries of room the checked
-  // passes can accept a chain that an unchecked one then runs off the end of
-  // the stack. Whatever the room, the chain either evaluates or is the
+  // The same nests in types and chains evaluated a few native re-entries above
+  // the bottom of that recursion. Where the recursion ends inside a re-entry's
+  // frame depends on the frames below the run, so the room left above the
+  // reserve differs by build and platform; with a few re-entries of room the
+  // checked passes can accept a chain that an unchecked one then runs off the
+  // end of the stack. Whatever the room, the source either evaluates or is the
   // native-stack SyntaxError, never a crash. One function measures the depth
   // and then descends: compiled code's native frame differs from one function
   // to another (ADR 0276 keeps the JIT on under --max-stack), so a depth
