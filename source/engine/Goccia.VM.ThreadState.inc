@@ -201,6 +201,7 @@ ThreadStateAdd(FunctionShape, SizeOf(FunctionShape), 'Goccia.VM.FunctionShape');
 ThreadStateAdd(IntrinsicList, SizeOf(IntrinsicList), 'Goccia.VM.IntrinsicList');
 ThreadStateAdd(IntrinsicListIdx, SizeOf(IntrinsicListIdx), 'Goccia.VM.IntrinsicListIdx');
 ThreadStateAdd(Realms, SizeOf(Realms), 'Goccia.VM.Realms');
+ThreadStateAdd(RealmTotal, SizeOf(RealmTotal), 'Goccia.VM.RealmTotal');
 ThreadStateAdd(RealmValSlots, SizeOf(RealmValSlots), 'Goccia.VM.RealmValSlots');
 ThreadStateAdd(RealmPtrSlots, SizeOf(RealmPtrSlots), 'Goccia.VM.RealmPtrSlots');
 ThreadStateAdd(RealmIntSlots, SizeOf(RealmIntSlots), 'Goccia.VM.RealmIntSlots');
@@ -347,6 +348,7 @@ ThreadStateAdd(GenNextNative, SizeOf(GenNextNative), 'Goccia.VM.GenNextNative');
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitInfo, SizeOf(JitInfo), 'Goccia.VM.JitInfo');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitStarFail, SizeOf(JitStarFail), 'Goccia.VM.JitStarFail');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitStarFailCount, SizeOf(JitStarFailCount), 'Goccia.VM.JitStarFailCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(JitRefusals, SizeOf(JitRefusals), 'Goccia.VM.JitRefusals');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ON, SizeOf(ON), 'Goccia.VM.ON');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ONCount, SizeOf(ONCount), 'Goccia.VM.ONCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OB, SizeOf(OB), 'Goccia.VM.OB');{$ENDIF}
@@ -519,6 +521,7 @@ ThreadStateAdd(GenNextNative, SizeOf(GenNextNative), 'Goccia.VM.GenNextNative');
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(ODblShapes, SizeOf(ODblShapes), 'Goccia.VM.ODblShapes');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(ODblShapeCount, SizeOf(ODblShapeCount), 'Goccia.VM.ODblShapeCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddScratch(OQuickFailed, SizeOf(OQuickFailed), 'Goccia.VM.OQuickFailed');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAddScratch(ORefused, SizeOf(ORefused), 'Goccia.VM.ORefused');{$ENDIF}
 ThreadStateAdd(CovSerial, SizeOf(CovSerial), 'Goccia.VM.CovSerial');
 ThreadStateAdd(CovSource, SizeOf(CovSource), 'Goccia.VM.CovSource');
 ThreadStateAdd(CovFile, SizeOf(CovFile), 'Goccia.VM.CovFile');

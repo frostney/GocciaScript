@@ -390,6 +390,15 @@ scripts/engine/unit-fpc.sh runner \
 timeout 30 bash scripts/engine/jit-setup-test.sh
 STEP
 
+step "A compile that the system refuses memory leaves the function interpreted and the next one works" <<'STEP'
+export GOCCIA_JIT=1
+export GOCCIA_JIT_HOT=2
+scripts/engine/unit-fpc.sh runner \
+  -obuild/jit-no-memory-test scripts/engine/jit-no-memory-test.pas
+# a case each, side by side
+build/jit-no-memory-test cases | xargs -P "$(nproc)" -I '{}' timeout 600 build/jit-no-memory-test '{}'
+STEP
+
 step "Several threads compile and run compiled code at the same time" <<'STEP'
 export GOCCIA_JIT=1
 scripts/engine/unit-fpc.sh engine \
@@ -636,6 +645,49 @@ scripts/engine/unit-fpc.sh engine \
 timeout 300 "$fixture/engine/lazy-setup-test" --first-uses
 STEP
 
+# against the runner's units: their snapshot holds the host's preludes, so making a realm compiles none of them; two
+# cases run again without it. The last run reads a zone from a file that says something else than the engine's own data
+step "A first use or a new realm that the system refuses memory for, at any allocation, ends the run and works in the next" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/setup-no-memory-test scripts/engine/setup-no-memory-test.pas
+# with the JIT, where a refused run may also finish, and without it, where only one refused inside a collection may.
+# Checking the heap changes which allocations there are, so another run goes without it. It also takes most of the
+# time, so those runs go in two parts
+runs=()
+start() {
+  local log="build/setup-no-memory-${#runs[@]}.log"
+  env "$1" "$2" timeout 600 build/setup-no-memory-test "${@:3}" > "$log" 2>&1 &
+  runs+=("$!")
+}
+for jit in 1 0; do
+  for part in 1/2 2/2; do start GOCCIA_GC_VERIFY=1 "GOCCIA_JIT=$jit" "$part"; done
+done
+start GOCCIA_GC_VERIFY= GOCCIA_JIT=1
+# all have ended, and every result is in the log, before the step fails
+failed=0
+for run in "${runs[@]}"; do wait "$run" || failed=1; done
+cat build/setup-no-memory-*.log
+[ "$failed" = 0 ]
+export GOCCIA_JIT=0
+for case in 'a new realm' Temporal; do
+  GOCCIA_NO_SNAPSHOT=1 timeout 300 build/setup-no-memory-test "$case"
+done
+zones=$(mktemp -d)
+mkdir "$zones/Europe"
+cp /usr/share/zoneinfo/Asia/Tokyo "$zones/Europe/Berlin"
+GOCCIA_TZDIR=$zones timeout 300 build/setup-no-memory-test 'a time zone from a file'
+rm -r "$zones"
+STEP
+
+step "A run that the system refuses memory, at any allocation, leaves the engine whole for the next run" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/run-no-memory-test scripts/engine/run-no-memory-test.pas
+# a case each, side by side: in the interpreter with the heap checked, then compiled at once
+for settings in "GOCCIA_JIT=0 GOCCIA_GC_VERIFY=1" "GOCCIA_JIT=1 GOCCIA_JIT_HOT=2"; do
+  build/run-no-memory-test cases | env $settings xargs -P "$(nproc)" -I '{}' timeout 600 build/run-no-memory-test '{}'
+done
+STEP
+
 step "An embedder holds a deferred global before any script runs without building it, and gets the realm's own value" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/lazy-hold-test scripts/engine/lazy-hold-test.pas
@@ -694,7 +746,7 @@ scripts/engine/unit-fpc.sh engine \
   -obuild/collection-no-memory-test scripts/engine/collection-no-memory-test.pas
 export GOCCIA_NURSERY_KB=64 GOCCIA_GC_VERIFY=1
 # a case each, side by side
-seq 0 9 | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
+build/collection-no-memory-test cases | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
 # what the JIT keeps outside the heap
 timeout 120 build/collection-no-memory-test 6
 STEP

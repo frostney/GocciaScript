@@ -71,7 +71,8 @@ type
 procedure SetConsoleSink(Sink: TConsoleSink);
 type
   { told of a promise rejected with Reason that nothing had handled once the ready promise callbacks and the rejection
-    events had run. False, with an exception pending, ends the run }
+    events had run, and calls TakeFoundRejection (Goccia.Promise) once it has all it needs to tell the host. False, with
+    an exception pending, ends the run }
   TRejectionSink = function(Reason: TValue): Boolean of object;
 { this thread's sink of unhandled rejections (nil: none); each rejection it is given is the host's from then on. AHolds:
   the promises that the host holds, which it is not told of (Goccia.Promise THostHolds) }
@@ -2728,7 +2729,7 @@ end;
 function TakePendingString: UnicodeString;
 var S: TValue;
 begin
-  if FirstInEngine(HostErrorRootedGen) then AddRoot(@HostErrorV);
+  RootInEngine(HostErrorRootedGen, [@HostErrorV]);
   HostErrorV := Pending;
   HostErrorHeld := True;
   Pending := VUndefined;
@@ -2741,7 +2742,7 @@ function TakePendingText: UnicodeString;
 var S: TValue;
 begin
   { the error itself stays for the host to describe (TakeHostError) }
-  if FirstInEngine(HostErrorRootedGen) then AddRoot(@HostErrorV);
+  RootInEngine(HostErrorRootedGen, [@HostErrorV]);
   HostErrorV := Pending;
   HostErrorHeld := True;
   PushRoot(Pending);
@@ -4094,7 +4095,7 @@ begin
       Result := DenyResolution(E.Capability, E.Scope, E.Suggestion);
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       { a provider download the run's deadline or its abort cut short fails as the timeout or the abort, not as an
         error import() can catch }
       if ResolveCutShort then Exit(ResolveTimedOut);
@@ -4468,7 +4469,7 @@ begin
     { any other parser failure is still the text's: never let a Pascal exception into the VM }
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
     end;
   end;
@@ -4968,7 +4969,7 @@ begin
     if External then Exit(StrFromUnicodeChecked(UnicodeString(Path), Res));
   except
     on E: Exception do
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
   end;
   { the file an import of a mapped or a bare specifier finds there, by the read policy's judgment of a literal import }
   if Mapped or not (Relative or Absolute or (Spec = '')) then
@@ -4983,7 +4984,7 @@ begin
     except
       on E: Exception do
       begin
-        if IsEngineFault(E) then raise;
+        if IsEngineFault(E) or (E is EOutOfMemory) then raise;
         { a name an import would ask the host for: its module's address, whether or not the host has it }
         if (E is EModuleNameUnknown) and FallbackMaySupply(UnicodeString(Spec)) then
           Exit(StrFromUnicodeChecked(UnicodeString(Spec), Res));
@@ -5263,16 +5264,9 @@ begin
   HostShadowRealm := ShadowRealm;
   HostIsWhole := False;
   HostRealmBytes := 0;
-  if FirstInEngine(EventLoopRootedGen) then
-  begin
-    AddRoot(@FireNextV); AddRoot(@SharedV); AddRoot(@LoadHostModuleV); AddRoot(@FindHostModuleV);
-    AddRoot(@TestingInstallV);
-    AddRoot(@DiscardTimersV);
-    AddRoot(@TimerQueue); AddRoot(@TimerOneShots); AddRoot(@TimerIntervals);
-    AddRoot(@TimerHostTasks);
-    AddRoot(@TimerRearmed); AddRoot(@SettleTimersV);
-    AddRoot(@RejectionTaskV);
-  end;
+  RootInEngine(EventLoopRootedGen, [@FireNextV, @SharedV, @LoadHostModuleV, @FindHostModuleV, @TestingInstallV,
+    @DiscardTimersV, @TimerQueue, @TimerOneShots, @TimerIntervals, @TimerHostTasks, @TimerRearmed, @SettleTimersV,
+    @RejectionTaskV]);
   FireNextV := VUndefined;
   RejectionTaskV := VUndefined;
   SetRejectionEvents(False);
@@ -5403,7 +5397,7 @@ end;
 
 { CreateHostRealm's part that runs as a set-up: the realm and the preludes its globals come from; Res its index }
 function Host_NewRealm(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Goccia, V: TValue; Base, First, Mark, Caller, R: Integer; Err: UnicodeString;
+var Goccia, V: TValue; Base, First, Mark, Caller, R: Integer; Whole: Boolean; Err: UnicodeString;
 begin
   First := LazyMark;
   if not CreateRealmOrForget(R) then Exit(False);
@@ -5411,7 +5405,7 @@ begin
   Err := '';
   Caller := CurRealm;
   Base := TempTop;
-  Result := False;
+  Whole := False;
   SwitchRealm(R);
   try
     PushPreludeArgs(HostShadowRealm, False, HostAnnexB, '{}');
@@ -5428,12 +5422,13 @@ begin
       HostPermissionDenied(RootAt(Base + 2));
       { old before a script runs, as a new realm's intrinsics are }
       CollectMinor;
+      Whole := True;
     end;
   finally
     PopRoots(TempTop - Base);
     SwitchRealm(Caller);
     { (an exception goes on to RunSetup's caller, without the realm) }
-    if not Result then DropRealm(R, First);
+    if not Whole then DropRealm(R, First);
   end;
   if not Result then
   begin
@@ -5779,8 +5774,8 @@ var Ran, Told: Boolean; Reason: TValue;
   var Sink: TRejectionSink; V: TValue;
   begin
     Sink := RejectionSink;
-    Ran := Assigned(Sink) and (TakeNextRejection(RejectionHolds, V) or
-      (Told and TakeNextRejection(RejectionHolds, V)));
+    Ran := Assigned(Sink) and (FindNextRejection(RejectionHolds, V) or
+      (Told and FindNextRejection(RejectionHolds, V)));
     Told := Ran;
     Result := not Ran or Sink(V);
   end;
@@ -5895,7 +5890,7 @@ end;
   waits (TimerBudgetStalls); undefined takes it back }
 function Work_Stalled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  if FirstInEngine(StallRootedGen) then AddRoot(@StallV);
+  RootInEngine(StallRootedGen, [@StallV]);
   if (Argc >= 1) and IsCallable(Args[1]) then StallV := Args[1] else StallV := VUndefined;
   Res := VUndefined;
   Result := True;
@@ -6014,7 +6009,7 @@ begin
     Err := 'Module is already registered: goccia:test';
     Exit(False);
   end;
-  if FirstInEngine(TestApiRootedGen) then AddRoot(@TestApiV);
+  RootInEngine(TestApiRootedGen, [@TestApiV]);
   Base := TempTop;
   { shared.snapshot: the snapshot natives the matchers call }
   PushRoot(MkPtr(NewPlainObject(ObjectProto, 8)));
@@ -6998,7 +6993,7 @@ begin
     Err := 'Module is already registered: goccia:microbench';
     Exit(False);
   end;
-  if FirstInEngine(BenchApiRootedGen) then AddRoot(@BenchApiV);
+  RootInEngine(BenchApiRootedGen, [@BenchApiV]);
   BenchClockBase := GetNanoseconds;
   BenchEntries := nil;
   BenchEntryCount := 0;

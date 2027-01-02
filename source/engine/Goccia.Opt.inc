@@ -7453,10 +7453,10 @@ begin
       end
       else Inc(L);
   if ND = 0 then Exit;
-  Rec := AllocMem(L * SizeOf(Int64));
   { owned by the template being compiled, as OInlDesc's descriptors are }
   K := Length(OInfo^.Descs);
   SetLength(OInfo^.Descs, K + 1);
+  Rec := AllocMem(L * SizeOf(Int64));
   OInfo^.Descs[K] := Rec;
   Rec[0] := ND;
   P := 1; NV := 0; NFAt := -1;
@@ -9141,7 +9141,7 @@ end;
 
 { a cell holding closure V (one already made for it, else a new one); nil past OPT_CELLS_MAX }
 function OptCellFor(V: TValue): PValue;
-var C: Integer;
+var C: Integer; Chunk: POptCellChunk;
 begin
   for C := 0 to OptCellCount - 1 do
     if OptCellChunks[C div OPT_CELL_CHUNK]^[C mod OPT_CELL_CHUNK] = V then
@@ -9150,8 +9150,14 @@ begin
   if OptCellCount = 0 then AddGCFinalizeHook(@OptCellsHook);
   if OptCellCount div OPT_CELL_CHUNK >= Length(OptCellChunks) then
   begin
-    SetLength(OptCellChunks, Length(OptCellChunks) + 1);
-    New(OptCellChunks[High(OptCellChunks)]);
+    New(Chunk);
+    try
+      SetLength(OptCellChunks, Length(OptCellChunks) + 1);
+    except
+      Dispose(Chunk);
+      raise;
+    end;
+    OptCellChunks[High(OptCellChunks)] := Chunk;
   end;
   Result := @OptCellChunks[OptCellCount div OPT_CELL_CHUNK]^[OptCellCount mod OPT_CELL_CHUNK];
   Result^ := V;
@@ -9566,10 +9572,10 @@ begin
     Inc(N);
     P := OSites[P].Parent;
   end;
-  Result := AllocMem(SizeOf(TOInlDesc));
   { owned by the template being compiled, whether or not the region is installed }
   L := Length(OInfo^.Descs);
   SetLength(OInfo^.Descs, L + 1);
+  Result := AllocMem(SizeOf(TOInlDesc));
   OInfo^.Descs[L] := Result;
   Result^.N := N;
   Result^.NextPC := OSites[S].K + 1;
@@ -9701,12 +9707,15 @@ begin
 end;
 
 { the region entered at PC of frame Fr's template, compiled and installed in its JitTable; False when it cannot be }
+type
+  TODblShapes = array of record Sh: PShape; Slot: Integer; end;
+
 threadvar
   { open addressing on the shape pointer and slot (retired shapes leave: JitForgetRetiredShapes): a shape whose
     number properties have all held doubles (Slot -1), or one property of it (its IC entry's slot; a prototype
     holder's slot shares the key, which only reads that property as a double too). The engine's, as its
     code mappings are: it goes with them (JitEngineDone) }
-  ODblShapes: array of record Sh: PShape; Slot: Integer; end;
+  ODblShapes: TODblShapes;
   ODblShapeCount: Integer;
 
 function ODblShapeSlot(Sh: PShape; Slot, Mask: Integer): Integer; inline;
@@ -9728,15 +9737,14 @@ begin
 end;
 
 procedure ODblKeyAdd(Sh: PShape; Slot: Integer);
-var Old: array of record Sh: PShape; Slot: Integer; end; J, K: Integer;
+var Old, New: TODblShapes; J, K: Integer;
 begin
   if (Sh = nil) or ODblKeyHas(Sh, Slot) then Exit;
   if (ODblShapeCount + 1) * 2 > Length(ODblShapes) then
   begin
-    SetLength(Old, Length(ODblShapes));
-    for K := 0 to High(Old) do begin Old[K].Sh := ODblShapes[K].Sh; Old[K].Slot := ODblShapes[K].Slot; end;
-    ODblShapes := nil;
-    SetLength(ODblShapes, Max(64, Length(Old) * 2));
+    SetLength(New, Max(64, Length(ODblShapes) * 2));
+    Old := ODblShapes;
+    ODblShapes := New;
     for K := 0 to High(Old) do
       if Old[K].Sh <> nil then
       begin
@@ -9854,6 +9862,7 @@ end;
 
 threadvar { thread-scratch: the compiler's, for the template it compiles }
   OQuickFailed: Boolean;   { OptCompile's False came from the first estimate (OQuickProfitable) }
+  ORefused: Boolean;       { OptCompile's False came from refused memory }
 
 { instruction K's property guard failed before (ofbProp): whether it is taken again. A get whose cache has seen
   more shapes since, two or three (tried in turn); a full cache (four shapes) is a site with more shapes than it
@@ -10522,8 +10531,9 @@ begin
   for N := 0 to High(Dropped) do if Dropped[N] then ON[N].Blk := -1;
 end;
 
-function OptCompile(Fr: PFrame; PC: Integer): Boolean;
-var Kinds: array of Byte; R, R1, R2, Iter, Attempt: Integer; Grew: Boolean; V: TValue; Code: Pointer; Tbl: PPtrUInt; K: Integer; IC: PPropIC;
+{ (Tbl: nil in; the table OptCompile frees when the template did not take it) }
+function OptCompileRegion(Fr: PFrame; PC: Integer; var Tbl: PPtrUInt): Boolean; noinline;
+var Kinds: array of Byte; R, R1, R2, Iter, Attempt: Integer; Grew: Boolean; V: TValue; Code: Pointer; K: Integer; IC: PPropIC;
   Again: Boolean;
 
 begin
@@ -10966,20 +10976,52 @@ begin
   OModTruthy;
   OTAGroups;
   OAllocate;
+  { (before the code: published, that stays until the engine ends) }
+  if OInfo^.Table = nil then Tbl := GetMem(OT^.CodeLen * SizeOf(PtrUInt));
   Code := OEmit;
   if Code = nil then Exit;
   { installed: the template's table with this entry }
   if OInfo^.Table = nil then
   begin
-    Tbl := GetMem(OT^.CodeLen * SizeOf(PtrUInt));
     Move(OInfo^.BaseTable^, Tbl^, OT^.CodeLen * SizeOf(PtrUInt));
     OInfo^.Table := Tbl;
+    Tbl := nil;
   end;
   OInfo^.Table[PC] := PtrUInt(Code);
   OT^.JitTable := OInfo^.Table;
   { this engine's counted or frame-bounded runs stay in the interpreter (JitBlockedNow) }
   OptInstalled := True;
   Result := True;
+end;
+
+function OptCompile(Fr: PFrame; PC: Integer): Boolean;
+var Tbl: PPtrUInt; Info: POptInfo; Descs, Defs, Privs, K: Integer;
+begin
+  Result := False;
+  ORefused := False;
+  Info := POptInfo(Fr^.Tpl^.Opt);
+  Descs := Length(Info^.Descs);
+  Defs := JitDefListCount;
+  Privs := JitPrivListCount;
+  Tbl := nil;
+  try
+    Result := OptCompileRegion(Fr, PC, Tbl);
+  except
+    on EOutOfMemory do
+    begin
+      { as JitCompile: the baseline's code runs on. (The descriptors' array keeps its length: making it shorter can
+        take memory) }
+      JitTablesFree;
+      for K := Descs to High(Info^.Descs) do
+      begin
+        FreeMem(Info^.Descs[K]);
+        Info^.Descs[K] := nil;
+      end;
+      ORefused := True;
+    end;
+  end;
+  if Tbl <> nil then FreeMem(Tbl);
+  if not Result then JitDropCaches(Defs, Privs);
 end;
 
 procedure OptReadNoEmbed;
@@ -11172,13 +11214,21 @@ begin
     { a first estimate that failed for the callees this frame's calls have, a callee read from an upvalue among
       them: asked again a few times, each after a longer count, since the template's other closures may call ones
       the tier inlines }
-    if OQuickFailed and OHasUpvCall(T) and (Info^.Tried[PC] < 20 + OPT_QUICK_RETRIES) then
+    if OQuickFailed and not ORefused and OHasUpvCall(T) and (Info^.Tried[PC] < 20 + OPT_QUICK_RETRIES) then
     begin
       if Info^.Tried[PC] < 20 then Info^.Tried[PC] := 20 else Inc(Info^.Tried[PC]);
     end
-    else Info^.Tried[PC] := 2;
+    { (refused memory says nothing about the region) }
+    else if not ORefused then Info^.Tried[PC] := 2;
     Inc(Info^.Fails);
     Info^.Count := OPT_HOT shl Min(Info^.Fails, 20);
+  end;
+  if OptLog and ORefused then
+  begin
+    { (the tables that the line below reads are gone) }
+    WriteLn(ErrOutput, 'opt ', OptName(T), ' pc ', PC, ' refused memory');
+    Flush(ErrOutput);
+    Exit;
   end;
   if OptLog then
     WriteLn(ErrOutput, 'opt ', OptName(T), ' pc ', PC, ' len ', T^.CodeLen, ' ok ', Info^.Tried[PC] = 1,

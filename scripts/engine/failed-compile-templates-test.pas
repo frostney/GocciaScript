@@ -8,9 +8,10 @@ program FailedCompileTemplatesTest;
   3. A Script or a Module whose compile fails, eager or lazy, leaves TemplateMark and LazySourceMark as they were.
   4. A bytecode file that fails after its templates were read leaves TemplateMark as it was.
   5. A compile stopped by something other than its source is not remembered, and a later call compiles: the run's
-     deadline, its instruction limit and the host's cancel, each spent before the compile looks at it; a memory
-     refusal and the native stack running short (simulated through the compiler's regular expression check); and
-     an engine fault, which keeps propagating as the Pascal exception it is.
+     deadline, its instruction limit and the host's cancel, each spent before the compile looks at it; the
+     memory limit, no memory from the system, which ends the run, and the native stack running short (simulated
+     through the compiler's regular expression check); and an engine fault, which keeps propagating as the Pascal
+     exception it is.
 
   Prints "Failed compile templates: passed". }
 
@@ -357,7 +358,7 @@ begin
   raise EOutOfMemory.Create('Out of memory');
 end;
 
-{ the compiler's check of a regular expression literal, failing as RegExpFault says once: 1 a memory refusal,
+{ the compiler's check of a regular expression literal, failing as RegExpFault says once: 1 the memory limit,
   2 an out-of-memory error, 3 the native stack running short for the parser's or the compiler's nesting, 4 an
   engine fault, 5 a stack overflow (an engine fault too), 6 and 7 what 2 and 3 are, met inside a pattern's compile }
 function FaultingRegExpValidate(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
@@ -444,6 +445,28 @@ begin
     What + ': compiled ' + IntToStr(LazyCompileCount - BeforeLazy) + ' times instead of twice');
 end;
 
+{ a compile that the system has no memory for: the run ends with that exception, which no script catches, and a later
+  call compiles }
+procedure CheckNoMemory(const What, Fn: UnicodeString; Fault: Integer);
+var BeforeLazy: Integer; Ended: Boolean; R: TGocciaRunResult;
+begin
+  BeforeLazy := LazyCompileCount;
+  RegExpFault := Fault;
+  Ended := False;
+  try
+    R := Host.Run('/' + string(What) + '.js', 'try { globalThis.' + Fn + '(); } catch {}');
+    Check(False, What + ': the run ended with ok ' + BoolToStr(R.Ok, True) + ', ' + R.ErrorMessage);
+  except
+    on EOutOfMemory do Ended := True;
+  end;
+  Check(Ended, What + ': the run did not end as out of memory');
+  Check(RegExpFault = 0, What + ': the compile did not reach the regular expression');
+  Check(NotRemembered(TemplateOf(GetGlobalVal(Fn))), What + ': the failure was remembered');
+  RunOk(What + '-after', 'if (globalThis.' + Fn + '() !== 5000) throw new Error("wrong result");');
+  Check(LazyCompileCount = BeforeLazy + 1, What + ': the call after it compiled ' +
+    IntToStr(LazyCompileCount - BeforeLazy) + ' times');
+end;
+
 { an engine fault in a compile: raised on to the host as it was, and not remembered }
 procedure CheckFaultPropagates(const What, Fn: UnicodeString; Fault: Integer);
 var T: PFuncTemplate; Raised: Boolean;
@@ -504,11 +527,12 @@ begin
     PrevRegExpValidate := RegExpValidateHook;
     RegExpValidateHook := FaultingRegExpValidate;
     try
-      CheckTransientFailure('a memory refusal', 'valid4', 1, 'RangeError');
+      CheckTransientFailure('the memory limit', 'valid4', 1, 'RangeError');
       CheckTransientFailure('the native stack', 'valid5', 3, 'Error');
-      CheckTransientFailure('out of memory', 'valid6', 2, 'Error');
-      { the same two met inside the pattern's compile, which reports them as text (Goccia.RegExpV TryCompile) }
-      CheckTransientFailure('out of memory in a pattern', 'valid9', 6, 'SyntaxError');
+      CheckNoMemory('out of memory', 'valid6', 2);
+      { the same two met inside the pattern's compile, which reports the native stack as text (Goccia.RegExpV
+        TryCompile) }
+      CheckNoMemory('out of memory in a pattern', 'valid9', 6);
       CheckTransientFailure('the native stack in a pattern', 'valid10', 7, 'SyntaxError');
       Check(PrevRegExpValidate('(', '', True, Transient) <> '', 'an invalid pattern passed');
       Check(not Transient, 'an invalid pattern''s error is called transient');

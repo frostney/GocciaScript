@@ -84,8 +84,11 @@ function JobErrorIs(E: TValue; var AFrom: Integer): Boolean;
 function TakeFirstRejection(const AHolds: THostHolds; out Reason: TValue): Boolean;
 { TakeFirstRejection for a caller that takes them all: each call goes on where the one before it stopped, or starts at
   the first again after StartRejectionWalk or when something else moved the rejections meanwhile, such as a walk of an
-  event loop inside this one. False at the end, and the next call starts at the first }
-function TakeNextRejection(const AHolds: THostHolds; out Reason: TValue): Boolean;
+  event loop inside this one. False at the end, and the next call starts at the first. The one it finds stays tracked
+  until TakeFoundRejection, which comes before anything else touches the rejections: a caller that has no memory to tell
+  of it leaves it for the next walk }
+function FindNextRejection(const AHolds: THostHolds; out Reason: TValue): Boolean;
+procedure TakeFoundRejection;
 procedure StartRejectionWalk;
 { whether TakeFirstRejection would find one; those that no longer count are forgotten, so that a host whose scripts handle
   their rejections late keeps no list of them }
@@ -117,6 +120,12 @@ function IsPromiseValue(V: TValue): Boolean;
 procedure RejectPendingPromise(P, Reason: TValue);
 { whether P stays pending because an exception of the host's ended what would have rejected it }
 function PromiseCutShort(P: TValue): Boolean;
+{ P is one of those from now on }
+procedure CutPromiseShort(P: TValue);
+var
+  { called when an exception (the system had no memory) leaves a reaction's job, which does not run again: with the async
+    generator whose await the job was to resume, or the handler it ran. It allocates nothing }
+  ReactionStopped: procedure(Target: TValue) = nil;
 { 0 pending, 1 fulfilled, 2 rejected; the result (value or reason) once settled }
 function PromiseStatus(P: TValue; var Result_: TValue): Integer;
 { a job that calls F with no arguments, after the current job (Goccia.Modules: import()'s loading) }
@@ -329,7 +338,7 @@ end;
 { 27.2.1.4 FulfillPromise / 27.2.1.7 RejectPromise, then 27.2.1.8 TriggerPromiseReactions }
 threadvar
   { the promises rejected while they had no handler, in order (a chain, Goccia.ValueChain); RejectedMark the last
-    position RejectionMark gave out that the chain still holds; RejectedWalked how many places TakeNextRejection has
+    position RejectionMark gave out that the chain still holds; RejectedWalked how many places FindNextRejection has
     passed and RejectedKept how many it kept of those, both 0 once anything else moves a place }
   Rejected: TValue;
   RejectedMark, RejectedWalked, RejectedKept: Integer;
@@ -350,11 +359,7 @@ procedure SetRejectionEvents(On: Boolean);
 begin
   RejectionEventsSet := False;
   if not On then Exit;
-  if FirstInEngine(RejectionRootsGen) then
-  begin
-    AddRoot(@AboutToNotify);
-    AddRoot(@RejectionTasks);
-  end;
+  RootInEngine(RejectionRootsGen, [@AboutToNotify, @RejectionTasks]);
   AboutToNotify := VUndefined;
   RejectionTasks := VUndefined;
   RejectionEventsGen := RejectionRootsGen;
@@ -389,10 +394,8 @@ end;
 
 procedure TrackRejection(P: TValue); noinline;
 begin
-  if FirstInEngine(RejectedRootedGen) then
+  if RootInEngine(RejectedRootedGen, [@Rejected]) then
   begin
-    AddRoot(@Rejected);
-    Rejected := VUndefined;
     RejectedMark := 0;
     StartRejectionWalk;
   end;
@@ -510,7 +513,7 @@ end;
 
 { 27.2.1.9 HostPromiseRejectionTracker(P, "handle"): a tracked promise that has a handler now is forgotten, so the
   list no longer keeps it and its reason alive. The places up to the mark the host took (RejectionMark) and up to where a
-  walk has come (TakeNextRejection) stay, so that both keep naming the same promises. }
+  walk has come (FindNextRejection) stay, so that both keep naming the same promises. }
 function UntrackRejection(P: TValue): Boolean; noinline;
 begin
   Result := SameEngine(RejectedRootedGen) and ChainForget(Rejected, P, Max(RejectedMark, RejectedWalked));
@@ -598,7 +601,7 @@ end;
   walk that stops half-way leaves each tracked once, and one that starts again takes none twice. Between two calls script
   and the host run, which add rejections at the end and take some out: RejectedWalked keeps the places that the walk has
   passed. }
-function TakeNextRejection(const AHolds: THostHolds; out Reason: TValue): Boolean;
+function FindNextRejection(const AHolds: THostHolds; out Reason: TValue): Boolean;
 var At, Free: TChainPos; Found: Boolean; P: TValue;
 begin
   Reason := VUndefined;
@@ -612,12 +615,12 @@ begin
     Inc(RejectedWalked);
     if StillUnhandled(P) then
     begin
-      ChainPut(At, VUndefined);
       if not HeldByHost(AHolds, P) then
       begin
         Reason := ObjOf(P)^.Aux1;
         Exit(True);
       end;
+      ChainPut(At, VUndefined);
       ChainPut(Free, P);
       ChainNext(Free);
       Inc(RejectedKept);
@@ -625,6 +628,12 @@ begin
     Found := ChainNext(At);
   end;
   KeepRejections(RejectedKept);
+end;
+
+procedure TakeFoundRejection;
+var At: TChainPos;
+begin
+  if (RejectedWalked > 0) and ChainSeek(Rejected, RejectedWalked - 1, At) then ChainPut(At, VUndefined);
 end;
 
 function TakeFirstRejection(const AHolds: THostHolds; out Reason: TValue): Boolean;
@@ -635,7 +644,8 @@ begin
   if SameEngine(RejectedRootedGen) then
     while ChainFirst(Rejected, At) and not StillUnhandled(ChainAt(At)) do ChainTake(Rejected, P, Rejected);
   StartRejectionWalk;
-  Result := TakeNextRejection(AHolds, Reason);
+  Result := FindNextRejection(AHolds, Reason);
+  if Result then TakeFoundRejection;
   StartRejectionWalk;
 end;
 
@@ -730,11 +740,7 @@ threadvar
 
 procedure RecordJobError(E: TValue);
 begin
-  if FirstInEngine(JobErrorsRootedGen) then
-  begin
-    AddRoot(@JobErrors);
-    JobErrors := VUndefined;
-  end;
+  RootInEngine(JobErrorsRootedGen, [@JobErrors]);
   ChainAdd(JobErrors, E);
 end;
 
@@ -1266,6 +1272,8 @@ end;
 procedure AsyncGenResume(G, V: TValue; Mode: Integer);
 var Res, Aw, Req: TValue; Done, Ok, AtAwait: Boolean;
 begin
+  { a body given up while it awaited (Goccia.Modules SupersedeStoppedModules): the rest of it does not run }
+  if KindFlags(ObjOf(G)) = agDone then Exit;
   PushRoot(G);
   { agExec here: the body awaits (its await's job resumes it), rather than waiting at a yield for the next request }
   AtAwait := KindFlags(ObjOf(G)) = agExec;
@@ -1667,7 +1675,8 @@ begin
   PopRoots(4);
 end;
 
-function RunMicrotasks: Boolean;
+{ RunMicrotasks, with the reaction whose job runs in the temp root Running, undefined for a job of another kind }
+function RunJobs(Running: Integer): Boolean;
 var Q: PValueArray; J, Kind: Integer; A, B, C, R: TValue; Last: Boolean;
 begin
   Result := True;
@@ -1713,6 +1722,7 @@ begin
     if JobCount = 0 then begin JobHead := 0; JobTailN := 0; end;
     { a spent execution limit ends the run: the job that met it may have caught the abort (a reaction rejects) }
     if Aborting then Exit(False);
+    if Kind = jkReaction then TempRoots[Running] := A else TempRoots[Running] := VUndefined;
     case Kind of
       jkReaction: RunReactionJob(A, B, IntOf(C));
       jkThenable: RunThenableJob(A, B, C);
@@ -1752,6 +1762,21 @@ begin
     end;
     if Aborting then Exit(False);
   end;
+end;
+
+function RunMicrotasks: Boolean;
+var Running: Integer;
+begin
+  Running := TempTop;
+  PushRoot(VUndefined);
+  try
+    Result := RunJobs(Running);
+  except
+    if Assigned(ReactionStopped) and (TempRoots[Running] <> VUndefined) then
+      ReactionStopped(VA(TempRoots[Running])^.Data[1]);
+    raise;
+  end;
+  PopRoots(TempTop - Running);
 end;
 
 { ---------------- constructor and statics ---------------- }
@@ -2197,12 +2222,7 @@ var Q: PValueArray; F: TValue;
 begin
   AddRoot(@PromiseProto); AddRoot(@PromiseCtor); AddRoot(@ThenFn); AddRoot(@AsyncGenNextFn); AddRoot(@Jobs); AddRoot(@JobTail); AddRoot(@JobSpare);
   AddRoot(@Scratch);
-  if FirstInEngine(AsyncCtxRootedGen) then
-  begin
-    AddRoot(@AsyncCtx); AddRoot(@EntryAsyncCtx);
-    AsyncCtx := VUndefined;
-    EntryAsyncCtx := VUndefined;
-  end;
+  RootInEngine(AsyncCtxRootedGen, [@AsyncCtx, @EntryAsyncCtx]);
   AtomThen := AtomOf('then');
   AtomResolve := AtomOf('resolve');
   RealmVals([@PromiseProto, @PromiseCtor, @ThenFn, @AsyncGenNextFn, @Scratch]);
@@ -2274,6 +2294,11 @@ end;
 function PromiseCutShort(P: TValue): Boolean;
 begin
   Result := (ObjOf(P)^.OFlags and pfCutShort) <> 0;
+end;
+
+procedure CutPromiseShort(P: TValue);
+begin
+  ObjOf(P)^.OFlags := ObjOf(P)^.OFlags or pfCutShort;
 end;
 
 function PromiseStatus(P: TValue; var Result_: TValue): Integer;

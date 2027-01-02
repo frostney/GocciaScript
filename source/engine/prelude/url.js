@@ -445,12 +445,12 @@
         'searchParams', 'hash'], parts = [];
       for (let i = 0; i < names.length; i++)
         append(parts, [names[i], names[i] === 'searchParams' ? null : getOwnPropertyDescriptor(URL.prototype, names[i]).get]);
-      shared.consoleView(shared.isURL, (u) => {
+      shared.consoleView('URL', shared.isURL, (u) => {
         const list = [];
         for (let i = 0; i < parts.length; i++) append(list, [parts[i][0], parts[i][1] === null ? urlParamsView(u) : ReflectApply(parts[i][1], u, [])]);
         return [0, list];
       });
-      shared.consoleView(isParams, (p) => [1, listOf(p)]);
+      shared.consoleView('URLSearchParams', isParams, (p) => [1, listOf(p)]);
     }
     return {
       __proto__: null, URL, isURLSearchParams: isParams,
