@@ -7,6 +7,7 @@ throws or rejects gives up the timers it left, as before. An `onTestFinished` ca
 job the test's hooks have left by then", and
 [ADR 0393](0393-a-test-that-waits-while-timers-spend-the-limit-fails-alone.md)'s "The limit ends the wait, not the run",
 which it extends to every hook. Their other decisions stand.
+**Extended by:** [ADR 0451](0451-code-that-a-failed-test-hook-left-behind-starts-no-timer-once-its.md), for timers that a failed hook's code starts later
 **Related:** [#3842](https://github.com/frostney/GocciaScript/issues/3842),
 [#3843](https://github.com/frostney/GocciaScript/issues/3843),
 [Testing API: Lifecycle hooks](../testing-api.md#lifecycle-hooks)

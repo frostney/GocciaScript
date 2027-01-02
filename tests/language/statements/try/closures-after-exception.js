@@ -277,6 +277,73 @@ describe("closures over a block left by an exception", () => {
     }
   });
 
+  test("a block inside a block with a using declaration", () => {
+    const callbacks = [];
+    const seen = [];
+    const run = () => {
+      using resource = { [Symbol.dispose]() { seen.push(callbacks[0]()); callbacks[1](); } };
+      {
+        let captured = id(1);
+        callbacks.push(() => captured, () => { captured = captured + 100; });
+        throw new Error("leave the blocks");
+      }
+    };
+    expect(run).toThrow("leave the blocks");
+    expect(seen).toEqual([1]);
+    expect(callbacks[0]()).toBe(101);
+  });
+
+  test("a block inside a block with an await using declaration", async () => {
+    const callbacks = [];
+    const seen = [];
+    const run = async () => {
+      await using resource = { async [Symbol.asyncDispose]() { seen.push(callbacks[0]()); callbacks[1](); } };
+      {
+        let captured = id(1);
+        callbacks.push(() => captured, () => { captured = captured + 100; });
+        throw new Error("leave the blocks");
+      }
+    };
+    await expect(run()).rejects.toThrow("leave the blocks");
+    expect(seen).toEqual([1]);
+    expect(callbacks[0]()).toBe(101);
+  });
+
+  test("a loop with a using declaration in its head", () => {
+    const callbacks = [];
+    const log = [];
+    const run = () => {
+      for (using resource of [{ [Symbol.dispose]() { log.push("disposed"); } }]) {
+        const captured = id(1);
+        callbacks.push(() => captured);
+        throw new Error("leave the loop");
+      }
+    };
+    expect(run).toThrow("leave the loop");
+    expect(log).toEqual(["disposed"]);
+    expect(callbacks[0]()).toBe(1);
+  });
+
+  test("a generator that return() ends inside a block with a using declaration", () => {
+    const callbacks = [];
+    const log = [];
+    const generators = {
+      *run() {
+        using resource = { [Symbol.dispose]() { log.push("disposed"); } };
+        {
+          const captured = id(1);
+          callbacks.push(() => captured);
+          yield "paused";
+        }
+      },
+    };
+    const iterator = generators.run();
+    expect(iterator.next().value).toBe("paused");
+    expect(iterator.return("stopped")).toEqual({ value: "stopped", done: true });
+    expect(log).toEqual(["disposed"]);
+    expect(callbacks[0]()).toBe(1);
+  });
+
   test("a generator resumed with throw()", () => {
     const generators = {
       *run(callbacks, seen) {

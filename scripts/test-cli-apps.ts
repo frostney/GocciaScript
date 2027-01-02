@@ -7640,7 +7640,7 @@ await section("Runner sandbox mode: under --virtual-timers a nested run shares i
   }
 });
 
-await section("Runner: under --virtual-timers a failed hook's timers move no clock, and captured contexts keep their timers...", async () => {
+await section("Runner: under --virtual-timers a failed hook's timers move no clock, early or late, and captured contexts keep their timers...", async () => {
   const tmp = makeTmp();
   try {
     const run = (name: string, lines: string[]): { exitCode: number | null; output: string; stderr: string } => {
@@ -7708,6 +7708,86 @@ await section("Runner: under --virtual-timers a failed hook's timers move no clo
       'test("next", async () => { await sleep(4000); at("next"); });',
       ...end,
     ], "tick@2000 tick@4000 ready@5000 teardown@5000 next@9000 1 1 10000");
+
+    // Code that a failed hook or cleanup left behind goes on once a later test lets it, and a timer it starts then is
+    // given up as those before (#4121). The code of a hook that passed starts its timer.
+    const late = (fails: boolean): string =>
+      `{ gate.then(() => { at("on"); setTimeout(() => at("late"), 5); });${fails ? ' throw new Error("broken");' : ""} }`;
+    const leftBehind: Record<string, [suite: string[], expected: string]> = {
+      "beforeAll": [[`  beforeAll(() => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 1 1 1100"],
+      "beforeAll, with a teardown": [[`  beforeAll(() => ${late(true)});`, "  afterAll(() => {});", '  test("a", () => {});'],
+        "on@0 later@100 1 1 1100"],
+      "beforeAll's cleanup": [[`  beforeAll(() => () => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 2 1 1100"],
+      "afterAll": [[`  afterAll(() => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 2 1 1100"],
+      "beforeEach": [[`  beforeEach(() => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 1 0 1100"],
+      "beforeEach, with a teardown": [[`  beforeEach(() => ${late(true)});`, "  afterEach(() => {});", '  test("a", () => {});'],
+        "on@0 later@100 1 0 1100"],
+      "afterEach": [[`  afterEach(() => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 1 0 1100"],
+      "onTestFinished": [[`  test("a", () => { onTestFinished(() => ${late(true)}); });`], "on@0 later@100 1 0 1100"],
+      "a beforeAll that passed": [[`  beforeAll(() => ${late(false)});`, '  test("a", () => {});'],
+        "on@0 late@5 later@100 2 0 1100"],
+      // what the hooks left behind failed them, and it may be any one's
+      "a beforeAll that passed beside one that left a rejection": [[`  beforeAll(() => ${late(false)});`,
+        '  beforeAll(() => { Promise.reject(new Error("left")); });', '  test("a", () => {});'], "on@0 later@100 1 1 1100"],
+    };
+    for (const [label, [suite, expected]] of Object.entries(leftBehind)) {
+      expectOutput(`a timer that ${label} left behind for later`, "late.mjs", [
+        'import { afterAll, afterEach, beforeAll, beforeEach, describe, onTestFinished, runTests, test } from "goccia:test";',
+        ...start.slice(1),
+        "let open;",
+        "const gate = new Promise((resolve) => { open = resolve; });",
+        'describe("suite", () => {',
+        ...suite,
+        "});",
+        'test("later", async () => { open(); await sleep(100); at("later"); });',
+        ...end,
+      ], expected);
+    }
+    // The fake clock of a later test is no way around that.
+    expectOutput("a timer that a failed hook left behind for a later test's fake clock", "late-fake.mjs", [
+      ...start,
+      'import { useFakeTimers, useRealTimers, getTimerCount, runAllTimers } from "goccia:timers";',
+      "let open;",
+      "const gate = new Promise((resolve) => { open = resolve; });",
+      `describe("fails", () => { beforeAll(() => ${late(true)}); test("a", () => {}); });`,
+      'test("later", async () => {',
+      "  useFakeTimers(0);",
+      '  setTimeout(() => at("own"), 1);',
+      "  open();",
+      "  await null; await null;",
+      "  at(getTimerCount());",
+      "  runAllTimers();",
+      "  useRealTimers();",
+      "});",
+      ...end,
+    ], "on@0 1@0 own@1 1 1 1000");
+    // A run that such code starts is a run of its own: its describe bodies' timers fire. The code is no other's after it,
+    // also when a describe body entered an AsyncLocalStorage's store.
+    expectOutput("a run that a failed hook left behind for later", "late-run.mjs", [
+      ...start,
+      "let open, done;",
+      "const gate = new Promise((resolve) => { open = resolve; });",
+      "const ended = new Promise((resolve) => { done = resolve; });",
+      'import { AsyncLocalStorage } from "node:async_hooks";',
+      "const store = new AsyncLocalStorage();",
+      'describe("fails", () => {',
+      "  beforeAll(() => {",
+      "    gate.then(() => {",
+      '      describe("again", () => { store.enterWith(1); setTimeout(() => at("body"), 5); test("b", () => at("b")); });',
+      "      at(runTests({ showTestResults: false }).passed);",
+      '      ended.then(() => { at("on"); setTimeout(() => at("late"), 5); });',
+      "      done();",
+      "    });",
+      '    throw new Error("broken");',
+      "  });",
+      '  test("a", () => {});',
+      "});",
+      "const { passed, suiteErrors } = runTests({ showTestResults: false });",
+      "open();",
+      "await ended;",
+      "await sleep(100);",
+      'console.log(log.join(" "), passed, suiteErrors);',
+    ], "body@5 b@5 1@5 on@5 0 1");
 
     // A program without tests: a timer started in a captured context keeps that context and its place in the order,
     // and goccia:timers mocks the clock on top of the one the timers moved.
@@ -12354,6 +12434,21 @@ ${spin}
 test("both", () => { Promise.reject(new Error("left")); spin(); });
 test("next", () => {});
 `, ["--test-timeout=200"]), 1, [1, 1, 0, 0], ['Test "both": TIMEOUT after 200ms']);
+    // (nor does a beforeEach hook that the deadline ended start a timer in a later test, #4121; the one before it does)
+    check("a hook that did not end and goes on later", run("late-hook.test.js", `
+${spin}
+const seen = [];
+let open;
+const gate = new Promise((resolve) => { open = resolve; });
+const late = (by) => { setTimeout(() => { seen.push(by); }, 5); };
+describe("overdue", () => {
+  beforeEach(() => { gate.then(() => late("passed")); });
+  beforeEach(async () => { gate.then(() => late("reaction")); setTimeout(spin, 1); await gate; late("hook"); });
+  test("a", () => {});
+});
+describe("spins", () => { beforeEach(() => { gate.then(() => late("spun")); spin(); }); afterEach(() => {}); test("b", () => {}); });
+test("later", async () => { open(); await new Promise((resolve) => setTimeout(resolve, 100)); expect(seen).toEqual(["passed"]); });
+`, ["--test-timeout=200"]), 1, [1, 2, 0, 0], ["a", "b"].map((name) => `Test "${name}" in suite "${name === "a" ? "overdue" : "spins"}": TIMEOUT after 200ms`));
 
     // onTestFailed runs for a test that only what it left failed
     check("a failure after the test", run("after.test.js", `
