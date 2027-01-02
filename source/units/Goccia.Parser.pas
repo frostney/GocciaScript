@@ -128,6 +128,8 @@ type
     { Whether AName was declared at AOffset or after it. }
     function DeclaredSince(const AName: string;
       const AOffset: Integer): Boolean;
+    function AnyDeclaredSince(const ANames: TUnicodeStringList;
+      const AOffset: Integer): Boolean;
 
     property Outer: TGocciaVarPlaces read FOuter;
     { TGocciaParser.FFunctionScopeDepth of the scope it belongs to }
@@ -1240,6 +1242,10 @@ type
     { The statement that ends here had a label: LabeledStatement returns the
       one after the label itself (Statement). }
     FLabelJustRead: Boolean;
+    { Whether the catch block of the try statement read last declares a name of
+      the catch pattern with `var`, noted before its finally block is read,
+      which may declare the name too. }
+    FCatchRepeatsName: Boolean;
     FActiveLabels: TUnicodeStringList;
     FActiveIterationLabels: TUnicodeStringList;
     FDirectLabelStart: Integer;
@@ -1428,6 +1434,8 @@ type
     procedure DropVarPlaces;
     procedure NoteVarPlaces(const AStatement: TGocciaStatement);
     function CurrentVarPlaces: TGocciaVarPlaces;
+    function DeclaresNameSince(const APattern: TGocciaDestructuringPattern;
+      const AOffset: Integer): Boolean;
     function ParseClassFieldInitializer: TGocciaExpression;
     function ParseClassStaticBlockBody: TGocciaBlockStatement;
     procedure LeaveFunctionLabelScope(const ASavedActiveLabels,
@@ -2617,6 +2625,17 @@ begin
   Result := FPlaces.TryGetValue(AName, Known) and (Known >= AOffset);
 end;
 
+function TGocciaVarPlaces.AnyDeclaredSince(const ANames: TUnicodeStringList;
+  const AOffset: Integer): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to ANames.Count - 1 do
+    if DeclaredSince(ANames[I], AOffset) then
+      Exit(True);
+end;
+
 { TGocciaPrivateClassContext }
 
 constructor TGocciaPrivateClassContext.Create;
@@ -3528,16 +3547,18 @@ end;
 // ES2026 §14.7.4.1, §14.7.5.1 and §14.15.1: loop/catch bindings
 // cannot repeat, or conflict with vars in their body. A simple catch parameter
 // permits the legacy var redeclaration (B.3.4), but never a lexical declaration.
+// The vars of a loop's body are those of AVarPlaces since it began; for a catch
+// block, ACatchRepeatsName says whether one repeats a name.
 procedure ValidateScopedStatementBindingsOf(const ANode: TGocciaStatement;
-  const AVarPlaces: TGocciaVarPlaces; const AFileName: string;
-  const ASourceLines: TGocciaSourceLinesFunc);
+  const AVarPlaces: TGocciaVarPlaces; const ACatchRepeatsName: Boolean;
+  const AFileName: string; const ASourceLines: TGocciaSourceLinesFunc);
 var
   Profile: TGocciaCompileProfiler;
   Names, SeenNames, VarNames: TUnicodeStringList;
   Body: TGocciaStatement;
   Pattern: TGocciaDestructuringPattern;
   BindingName: string;
-  RejectVarNames, IsCatch: Boolean;
+  RepeatsVarName, IsCatch: Boolean;
   DeclarationNodes: array of TGocciaASTNode;
   I, Offset, ErrorLine, ErrorColumn: Integer;
 begin
@@ -3555,7 +3576,6 @@ begin
     BindingName := '';
     Body := nil;
     IsCatch := False;
-    RejectVarNames := True;
     if ANode is TGocciaForStatement then
     begin
       CollectLexicallyDeclaredNames(TGocciaForStatement(ANode).Init, Names);
@@ -3583,7 +3603,6 @@ begin
       Pattern := TGocciaTryStatement(ANode).CatchBindingPattern;
       BindingName := TGocciaTryStatement(ANode).CatchParam;
       Body := TGocciaTryStatement(ANode).CatchBlock;
-      RejectVarNames := Assigned(Pattern);
     end;
     if Assigned(Pattern) then
       CollectPatternBindingNames(Pattern, Names)
@@ -3592,13 +3611,13 @@ begin
     if Names.Count = 0 then
       Exit;
     // as in ValidateStatementListDeclarations, a walk only for an error
-    if RejectVarNames and Assigned(AVarPlaces) then
-      for I := 0 to Names.Count - 1 do
-        if AVarPlaces.DeclaredSince(Names[I], Body.Span.StartOffset) then
-        begin
-          CollectVarBindingNamesFromNode(Body, VarNames);
-          Break;
-        end;
+    if IsCatch then
+      RepeatsVarName := Assigned(Pattern) and ACatchRepeatsName
+    else
+      RepeatsVarName := Assigned(AVarPlaces) and
+        AVarPlaces.AnyDeclaredSince(Names, Body.Span.StartOffset);
+    if RepeatsVarName then
+      CollectVarBindingNamesFromNode(Body, VarNames);
     for I := 0 to Names.Count - 1 do
     begin
       { at the repeated name (#2769): its second binding in the pattern, or
@@ -3632,9 +3651,9 @@ begin
       SetLength(DeclarationNodes, TGocciaBlockStatement(Body).NodeCount);
       for I := 0 to High(DeclarationNodes) do
         DeclarationNodes[I] := TGocciaBlockStatement(Body).Nodes[I];
+      // BlockStatement has checked these declarations against the vars.
       ValidateStatementListDeclarations(DeclarationNodes, False, True,
-        SeenNames, AVarPlaces, Body.Span.StartOffset, AFileName,
-        ASourceLines);
+        SeenNames, nil, Body.Span.StartOffset, AFileName, ASourceLines);
     end;
   finally
     VarNames.Free;
@@ -3657,16 +3676,16 @@ const
     TGocciaTryStatement);
 
 procedure ValidateScopedStatementBindings(const ANode: TGocciaStatement;
-  const AVarPlaces: TGocciaVarPlaces; const AFileName: string;
-  const ASourceLines: TGocciaSourceLinesFunc);
+  const AVarPlaces: TGocciaVarPlaces; const ACatchRepeatsName: Boolean;
+  const AFileName: string; const ASourceLines: TGocciaSourceLinesFunc);
 var
   ScopedMask: Cardinal;
 begin
 ScopedMask := ClassMaskOf(ScopedMaskCache, ScopedMaskClasses, ANode);
   if (((ScopedMask and Cardinal(1)) <> 0)) or (((ScopedMask and Cardinal(2)) <> 0)) or
      (((ScopedMask and Cardinal(4)) <> 0)) or (((ScopedMask and Cardinal(8)) <> 0)) then
-    ValidateScopedStatementBindingsOf(ANode, AVarPlaces, AFileName,
-      ASourceLines);
+    ValidateScopedStatementBindingsOf(ANode, AVarPlaces, ACatchRepeatsName,
+      AFileName, ASourceLines);
 end;
 
 function TGocciaParser.ParseClassStaticBlockBody: TGocciaBlockStatement;
@@ -10328,8 +10347,8 @@ begin
       FLabelJustRead := False
     else if not FEarlyErrorsChecked then
     begin
-      ValidateScopedStatementBindings(Result, CurrentVarPlaces, FFileName,
-        GetSourceLinesLazily);
+      ValidateScopedStatementBindings(Result, CurrentVarPlaces,
+        FCatchRepeatsName, FFileName, GetSourceLinesLazily);
       NoteVarPlaces(Result);
     end;
   end;
@@ -12200,8 +12219,8 @@ begin
       // ES2026 §14.7.4.1, §14.7.5.1: a name the head binds is not declared
       // again by a `var` in the body (Statement checks the loop that runs).
       if not FEarlyErrorsChecked then
-        ValidateScopedStatementBindings(Result, CurrentVarPlaces, FFileName,
-          GetSourceLinesLazily);
+        ValidateScopedStatementBindings(Result, CurrentVarPlaces, False,
+          FFileName, GetSourceLinesLazily);
       Result := TGocciaSkippedStatement.Create(Result,
         SourceSpanAtPosition(FSkippedLoop.Line, FSkippedLoop.Column));
     end;
@@ -15267,6 +15286,24 @@ begin
   Result := TGocciaThrowStatement.Create(Value, SourceSpanAtPosition(Line, Column));
 end;
 
+{ Whether a statement read since AOffset declares a name that APattern binds
+  with `var`. }
+function TGocciaParser.DeclaresNameSince(
+  const APattern: TGocciaDestructuringPattern; const AOffset: Integer): Boolean;
+var
+  Names: TUnicodeStringList;
+begin
+  if not Assigned(CurrentVarPlaces) then
+    Exit(False);
+  Names := TUnicodeStringList.Create;
+  try
+    CollectPatternBindingNames(APattern, Names);
+    Result := CurrentVarPlaces.AnyDeclaredSince(Names, AOffset);
+  finally
+    Names.Free;
+  end;
+end;
+
 function TGocciaParser.TryStatement: TGocciaStatement;
 var
   Block, CatchBlock, FinallyBlock: TGocciaBlockStatement;
@@ -15278,6 +15315,7 @@ var
   CatchTypeRanges: TGocciaTypeRangeArray;
   CatchPattern: TGocciaMatchPattern;
   CatchBindingPattern: TGocciaDestructuringPattern;
+  CatchRepeatsName: Boolean;
 begin
   Line := Previous.StartLine;
   Column := Previous.Column;
@@ -15293,6 +15331,7 @@ begin
   CatchType := '';
   CatchPattern := nil;
   CatchBindingPattern := nil;
+  CatchRepeatsName := False;
 
   if Match(gttCatch) then
   begin
@@ -15330,6 +15369,9 @@ begin
     Consume(gttLeftBrace, 'Expected "{" after catch clause',
       SSuggestOpenBraceCatchBlock);
     CatchBlock := BlockStatement;
+    if Assigned(CatchBindingPattern) then
+      CatchRepeatsName := DeclaresNameSince(CatchBindingPattern,
+        CatchBlock.Span.StartOffset);
   end;
 
   if Match(gttFinally) then
@@ -15350,6 +15392,7 @@ begin
   TryStmt.CatchParamTypeRanges := CatchTypeRanges;
   TryStmt.CatchParamLine := CatchLine;
   TryStmt.CatchParamColumn := CatchColumn;
+  FCatchRepeatsName := CatchRepeatsName;
   Result := TryStmt;
 end;
 

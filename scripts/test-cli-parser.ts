@@ -8942,12 +8942,13 @@ console.log("Nested blocks around var declarations...");
   // measured on the macOS Intel runner.
   const tmp = mkdtemp("goccia-var-names-");
   // Each level declares a name of its own, which no var repeats. A "#" stands
-  // for the number of the level.
+  // for the number of the level, counted from the outside.
   const work = (open: string, close: string) => ({
     source: `import { parse } from "goccia:ast";
 const names = (count) => Array.from({ length: count }, (_, i) => "v" + i).join(", ");
-const opened = (levels) => Array.from({ length: levels }, (_, i) => ${JSON.stringify(open)}.replace("#", i)).join("");
-const prepare = (levels) => opened(levels) + "var " + names(levels * 40) + ";" + ${JSON.stringify(close)}.repeat(levels);
+const parts = (levels, part) => Array.from({ length: levels }, (_, i) => part.replace("#", i));
+const prepare = (levels) => parts(levels, ${JSON.stringify(open)}).join("") + "var " + names(levels * 40) + ";" +
+  parts(levels, ${JSON.stringify(close)}).reverse().join("");
 const work = (text) => parse(text, { fileName: "t.js", compat: ["var", "traditional-for-loop", "for-in-loop", "label"] });`,
     unit: "levels",
     run: "read",
@@ -8963,6 +8964,7 @@ const work = (text) => parse(text, { fileName: "t.js", compat: ["var", "traditio
       ["for-in loops", "for (const { a } in {}) { ", " }"],
       ["for loops", "for (let a = 1; ; ) { ", " }"],
       ["catch clauses", "try {} catch ({ a }) { ", " }"],
+      ["catch clauses whose finally blocks repeat the name", "try {} catch ({ a# }) { ", " } finally { var a#; }"],
       ["labels", "label#: ", ""],
     ])
       expectGrowsLinearly(`nested ${label} around var declarations`, tmp, work(open, close), 25,
@@ -17784,6 +17786,22 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       messageIncludes: "Identifier 'a' has already been declared",
       line: 1,
       column: 21,
+    },
+    {
+      desc: "var of a catch pattern's name in the catch and the finally block",
+      source: "try {} catch ({ a }) { { var b, a; } } finally { var a; }\n",
+      args: ["--compat-var"],
+      messageIncludes: "Identifier 'a' has already been declared",
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "var of a catch pattern's name below a try in the catch block",
+      source: "try {} catch ({ a }) { var a; try {} catch ({ b }) {} finally { var b; } }\n",
+      args: ["--compat-var"],
+      messageIncludes: "Identifier 'a' has already been declared",
+      line: 1,
+      column: 28,
     },
     {
       desc: "let after a var of its name two blocks below",
