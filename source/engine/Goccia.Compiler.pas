@@ -3653,9 +3653,10 @@ begin
         if Params[I].IsPattern then T^.RestReg := DeclareLocalInternal('%rest', False)
         else T^.RestReg := DeclareLocal(Params[I].Name, False, Params[I].Line, Params[I].Column);
       end;
-    { an async function keeps its promise in a register: it is saved and restored with the others at each await }
-    { an async function's promise, an async generator's request queue: saved with the other registers }
-    if IsAsync then T^.AsyncReg := DeclareInScopeInternal(FS.Scopes[0], '%promise', False);
+    { an async function's promise, an async generator's request queue: saved with the other registers at each await.
+      It has no name, so that a closure's direct eval cannot capture it: AsyncStep takes the promise from the saved
+      registers, where a captured one is empty }
+    if IsAsync then T^.AsyncReg := AllocReg;
     HomeNop := Emit(Ins(opNop, 0, 0, 0));
     NTNop := Emit(Ins(opNop, 0, 0, 0));
     F.CtorReg := -1;
@@ -4122,7 +4123,8 @@ begin
     if F.CtorUsed then T^.Code[CtorNop] := Ins(opLoadCallee, F.CtorReg, 0, 0);
     if F.NewTargetUsed then
     begin
-      { an async function's frame holds its suspended state there, and only eval code can ask for its new.target }
+      { in an async function the frame's NewTarget is the object with its suspended state; only eval code reads this
+        register (a plain new.target compiles to undefined) }
       if T^.IsAsync then T^.Code[NTNop] := Ins(opLoadUndef, F.NewTargetReg, 0, 0)
       else T^.Code[NTNop] := Ins(opLoadNewTarget, F.NewTargetReg, 0, 0);
       T^.NewTargetReg := F.NewTargetReg;
@@ -4663,9 +4665,6 @@ begin
   Result := '';
   Seen := NewNameList;
   try
-    { an async function's promise: eval code cannot name it, and the function does not resume once its register is
-      captured (AsyncStep takes the promise from the saved registers, where a captured one is empty) }
-    Seen.Add('%promise');
     { the nearest non-arrow function fills the registers eval code may read: home object, new.target, constructor }
     F := FS;
     while (F <> nil) and F.IsArrow do F := F.Parent;

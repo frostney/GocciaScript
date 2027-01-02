@@ -201,7 +201,7 @@ Version 213 writes the index of a captured binding in `opGetUpv` and `opSetUpv` 
 
 `opGetGlobal`'s B is 1 where a non-arrow function reads an `arguments` that is off by default, so that the `ReferenceError` can name the switch; it is 0 everywhere else, and the verifier refuses any other value. The read itself is the same. A file of version 213 written before that has 0 there and runs as before, with the plain error.
 
-In a file of version 213 written before [#4189](https://github.com/frostney/GocciaScript/issues/4189), an async function with a closure that calls `eval` directly still stops at its first `await`. Compile the source again to have it go on.
+In a file of version 213 written before [#4189](https://github.com/frostney/GocciaScript/issues/4189), an async function with a closure that calls `eval` directly still stops at its first `await`, and `eval("new.target")` in an async function still gives an internal object. Compile the source again to have both right.
 
 Version 212 writes a function in two parts: what a closure is made from (its name, flags, registers, captures and source text, and which function of its parent initializes a class's fields), then the length of the rest and the rest itself, its code, tables and nested functions. A host's load can therefore step over a body and read it on the function's first call (`aloLazyBodies`, [Bytecode loading § Embedding](bytecode-loading.md#embedding)). Every load checks that a body it reads is as long as the file says. Earlier versions wrote which function initializes the fields last, after the nested functions, and no length.
 

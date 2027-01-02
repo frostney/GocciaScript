@@ -3,6 +3,8 @@ description: An async function resumes after an await when a closure in it calls
 features: [async-await]
 ---*/
 
+// The closures are never called: that a closure with a direct eval is made is
+// enough, because it captures every variable the evaluated code could name.
 describe("await in a function whose closure calls eval directly", () => {
   test("an arrow function resumes and resolves", async () => {
     const steps = [];
