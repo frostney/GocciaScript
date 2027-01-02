@@ -5284,7 +5284,7 @@ begin
   begin
     { Nothing can refuse a property its shape, and an edge is only how the next object with it finds the shape again.
       While the larger list or hash does not fit under the memory limit, the object gets a dictionary, which goes when
-      the object does: a shape without an edge would stay as long as its prototype, one for each object (#4161) }
+      the object does: a shape without an edge would stay as long as its prototype, one for each object (ADR 0454) }
     if (S^.EdgeCount >= EDGES_ASK) and not EdgeFits(S) then MakeDict := True;
     N := NewShape(S, S^.Proto);
     N^.Count := S^.Count;
