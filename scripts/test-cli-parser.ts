@@ -19537,6 +19537,8 @@ console.log((c ? async(y) : (y) => [await / 2]) + "/ [)] 2:", c ? async(c) : y =
       ["const g = (): { [`${c ? (b) : unique\n{ k: c }}`]: 1 } => 1;", "Expected expression", 1, 12],
       ["const h = (p = (): `${a extends b ? (a) : keyof\n{}}` => 7) => p;", 'Expected ";" after variable declaration', 2, 12],
       ["type Z = { [((q: number): unique\n{ [((q: number): unique\nf<a> => 1)]: f<>=readonly\n's'> } => 1)]: 1 };", '">=" is not valid type syntax', 3, 16],
+      // Here it is a type: the '>' of its list touches the '=>'.
+      ["let v: { [((q): keyof\nf<1>=> { let v = 1; } + )]: 1 } = 1;", 'Unexpected "+" in expression', 2, 23],
       // Each level would else read all the levels in it at least twice.
       [`const g = ${"(q): keyof\n { [(".repeat(40)}1${")]: 1 } + 1".repeat(40)};`, 'Expected ";" after variable declaration', 1, 14],
     ] as const) {

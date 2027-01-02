@@ -19572,7 +19572,7 @@ var
   // the type may hold such an arrow function again, and each level would else
   // read, or lex, all the levels inside it anew (#4191). Where no '=>' follows,
   // what was read is no type, and its tokens go: kept, they let some broken code
-  // through. So each level of a nest of such words lexes the levels inside it.
+  // through and refused some valid code. So each level of a nest of such words lexes the levels inside it.
   function ReturnTypeGoesOn: Boolean;
   var
     Word: TGocciaToken;

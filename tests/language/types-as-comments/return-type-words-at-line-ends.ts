@@ -38,8 +38,22 @@ symbol => r)]: 1 } => q;
   });
 
   test("in a conditional in a function's body", () => {
-    const name = () => pick ? (other) : keyof;
+    const name = () => pick ? (other) : keyof
+;
 
     expect(name()).toBe(2);
+  });
+
+  // The '>=' is the list's '>' and the '=' of the '=>' after it.
+  test("before a list whose '>' touches the '=>'", () => {
+    const called = (value) => ["called", value];
+    const inGroup = called<{ [((q): keyof
+called<1>=> { let inner = 1; })]: 1 }>(2);
+    const inTemplate = called<{ [`${((q): q is
+called<1>=> { let inner = 1; })}`]: readonly
+{ k: pick } }>(3);
+
+    expect(inGroup).toEqual(["called", 2]);
+    expect(inTemplate).toEqual(["called", 3]);
   });
 });
