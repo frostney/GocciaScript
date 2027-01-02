@@ -162,11 +162,11 @@ var
   { the first refusal is the memory limit's, one more than LimitRefusals, or it is another limit that ends the run }
   LimitFirst: Boolean;
   LimitRefusals: Int64;
-  { an exception of the host's came before the first refusal (Breaks) }
-  Broke: Boolean;
   { the thread whose allocations count: an engine's timer thread allocates too }
   TestThread: TThreadID;
   Remaining, RefuseAt: Integer;
+  { the next allocation is the record of an exception of the host's, and does not count }
+  HostRaises: Boolean;
   OldManager, NewManager: TMemoryManager;
   Failures: Integer = 0;
   { a refused run may finish (MayFinish), and how many of a case's did }
@@ -187,7 +187,8 @@ begin
   RefusedScanning := False;
   SecondRefused := False;
   Followed := 0;
-  Broke := False;
+  { which Breaks turns off }
+  RaiseMaxFrameCount := 16;
 end;
 
 procedure Fail(const AMessage: UnicodeString);
@@ -283,11 +284,13 @@ begin
 end;
 
 { AStep with the allocation at RefuseAt refused, and then also one of those after it until the run ends: each of them
-  in turn, or the first AEach, the last AEach and some between }
+  in turn, or the first AEach, the last AEach and some between. Two more at either end, as the raise of a refusal by
+  this test asks for up to two before those }
 procedure RefuseASecond(AEach: Integer; AStep: TStep);
 var
   Count: Integer;
 begin
+  Inc(AEach, 2);
   SecondAt := High(Integer);
   OnNewThread(AStep);
   Count := Followed;
@@ -353,20 +356,24 @@ begin
   WriteLn;
 end;
 
-{ an allocation of any kind: refused when its turn has come. Once one was, or the host raised an exception, those that
-  the run-time library makes to raise an exception (ARaises) do not count: refused one of them, it ends the process
-  (#4103) }
-procedure MeetAllocation(ARaises: Boolean);
+{ an allocation of any kind: refused when its turn has come. One that the run-time library makes to raise an exception
+  counts too (#4103), but for the record of an exception of the host's (HostRaises): refused it, EOutOfMemory arrives
+  instead }
+procedure MeetAllocation;
 var
   E: EOutOfMemory;
 begin
   if not Armed or (GetCurrentThreadId <> TestThread) then Exit;
+  if HostRaises then
+  begin
+    HostRaises := False;
+    Exit;
+  end;
   if LimitFirst and not Refused and ((MemoryRefusalCount > LimitRefusals) or (LimitAbortKind <> 0)) then
   begin
     Refused := True;
     Followed := 0;
   end;
-  if ARaises and (Refused or Broke) then Exit;
   if Refused then
   begin
     Inc(Followed);
@@ -389,23 +396,19 @@ end;
 
 function CountedGetMem(ASize: PtrUInt): Pointer;
 begin
-  MeetAllocation(False);
+  MeetAllocation;
   Result := OldManager.GetMem(ASize);
 end;
 
 function CountedAllocMem(ASize: PtrUInt): Pointer;
 begin
-  { the record of a raised exception }
-  MeetAllocation(ASize = SizeOf(TExceptObject));
+  MeetAllocation;
   Result := OldManager.AllocMem(ASize);
 end;
 
 function CountedReallocMem(var AMemory: Pointer; ASize: PtrUInt): Pointer;
 begin
-  { its stack frames, which the newest record gets last }
-  if ASize > 0 then
-    MeetAllocation((AMemory = nil) and (RaiseList <> nil) and (RaiseList^.Frames = nil) and
-      (ASize = 16 * SizeOf(CodePointer)));
+  if ASize > 0 then MeetAllocation;
   Result := OldManager.ReallocMem(AMemory, ASize);
 end;
 
@@ -413,6 +416,7 @@ function ArmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   Remaining := RefuseAt;
   LimitRefusals := MemoryRefusalCount;
+  HostRaises := False;
   Armed := True;
   Res := VUndefined;
   Result := True;
@@ -429,6 +433,7 @@ end;
 procedure ArmNow;
 begin
   Remaining := RefuseAt;
+  HostRaises := False;
   Armed := True;
 end;
 
@@ -832,9 +837,23 @@ var
   E: EAbort;
 begin
   E := EAbort.Create(THE_HOSTS_OWN);
-  Broke := True;
+  { the allocation after this is the record of E, which asks for no list of stack frames. Refused, it would put the
+    EOutOfMemory of this test in E's place, where System's heap raises none and the run-time library has a record set
+    aside }
+  RaiseMaxFrameCount := 0;
   ArmNow;
+  HostRaises := True;
   raise E;
+end;
+
+var
+  ModulesLeave: procedure;
+
+{ (HostExceptionLeaves) the engine, which kept the host's exception, raises it again once this returns }
+procedure RaisesAgain;
+begin
+  ModulesLeave;
+  HostRaises := True;
 end;
 
 { catches(f): calls f, and handles that exception }
@@ -1391,6 +1410,8 @@ end;
 
 begin
   JitOn := GetEnvironmentVariable('GOCCIA_JIT') <> '0';
+  ModulesLeave := HostExceptionLeaves;
+  HostExceptionLeaves := @RaisesAgain;
   GetMemoryManager(OldManager);
   NewManager := OldManager;
   NewManager.GetMem := @CountedGetMem;

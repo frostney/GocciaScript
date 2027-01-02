@@ -249,7 +249,7 @@ begin
   Result := True;
 end;
 
-{ setContext(value): the async context, as AsyncLocalStorage's run sets it }
+{ setContext(value): the async context, a Map or undefined, as AsyncLocalStorage's run sets it }
 function SetContextNative(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
 begin
   if AArgc >= 1 then SetAsyncContext(AArgs[1]) else SetAsyncContext(VUndefined);
@@ -820,7 +820,7 @@ begin
 
     { a timer's callback that a limit ends leaves neither its async context nor its nesting level behind, after which a
       zero delay is four milliseconds }
-    CheckOk(Host.Engine.Start('/nested.js', '{ let level = 0; setContext(5);' +
+    CheckOk(Host.Engine.Start('/nested.js', '{ let level = 0; setContext(new Map());' +
       'const next = () => { if (++level === 9) while (true) {} setTimeout(next, 0); }; setTimeout(next, 0);' +
       'setContext(undefined); }'), 'nested timers');
     Host.Engine.TimeoutMs := 50;
@@ -1661,7 +1661,7 @@ const
     'globalThis.looped = () => { for (const item of list.items()) console.log("item"); };' +
     'globalThis.spread = () => [...list.items()];' +
     'globalThis.awaited = async () => { await null; console.log("raise"); console.log("went on"); };' +
-    'globalThis.timer = () => { setContext(5); setTimeout(() => nested(), 0); setContext(undefined); };' +
+    'globalThis.timer = () => { setContext(new Map()); setTimeout(() => nested(), 0); setContext(undefined); };' +
     'let kept = list.items(); globalThis.resume = () => { kept.next(); kept.next(); };' +
     'globalThis.ended = () => console.log(kept.next().done);';
 var Host: THost; Value: TValue; Top: Integer; Seen: string;

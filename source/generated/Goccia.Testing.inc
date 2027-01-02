@@ -4785,7 +4785,7 @@ const
     '    // argsOf(i) gives the arguments of the hook at i'#10 +
     '    async function runHooks(list, argsOf, returned, followed, owners, over) {'#10 +
     '      for (let i = 0; i < list.length; i++) {'#10 +
-    '        const owner = { __proto__: null, failed: false, over: false, late: false };'#10 +
+    '        const owner = { __proto__: null, passed: false, failed: false, gone: false, over: false, late: false };'#10 +
     '        append(owners, owner);'#10 +
     '        const point = work ? work.point() : undefined;'#10 +
     '        let threw = true;'#10 +
@@ -4798,9 +4798,10 @@ const
     '          if (stuckTest) {'#10 +
     '            if (over === undefined) throw stuckHook();'#10 +
     '            owner.failed = true;'#10 +
-    '            if (!followed()) abandonFailed();'#10 +
+    '            if (!followed()) abandonFailed(owners);'#10 +
     '            return;'#10 +
     '          }'#10 +
+    '          owner.passed = true;'#10 +
     '          append(returned, waitedValue(r, waited, v));'#10 +
     '        } catch (e) {'#10 +
     '          // (one that skips its test has not failed, and what it started goes on)'#10 +
@@ -4809,14 +4810,14 @@ const
     '            if (!followed()) {'#10 +
     '              // once a hook has waited, its jobs have run, and what is queued may be another''s'#10 +
     '              if (threw && point !== undefined) work.discard(point[0], point[1], point[2]);'#10 +
-    '              abandonFailed();'#10 +
+    '              abandonFailed(owners);'#10 +
     '            }'#10 +
     '          }'#10 +
     '          throw e;'#10 +
     '        }'#10 +
     '      }'#10 +
     '    }'#10 +
-    '    function abandonFailed() { if (shared && shared.timers) shared.timers.abandonFailed(); }'#10 +
+    '    function abandonFailed(owners) { if (shared && shared.timers) shared.timers.abandonFailed(owners); }'#10 +
     '    // the failure of a hook that waited on what nothing can settle, or whose wait spent the timer limit: the wait ended,'#10 +
     '    // and what follows the hook has a whole limit again. Its timers go as those of a hook that threw do (runHooks), and'#10 +
     '    // those of the hooks that passed stay, though one of them may have spent the limit: each later wait ends at a limit'#10 +
@@ -4985,7 +4986,7 @@ const
     '    let running = null;'#10 +
     '    async function runTests() {'#10 +
     '      while (running !== null) { try { await running; } catch { /* that run''s caller is told */ } }'#10 +
-    '      const run = runOnce();'#10 +
+    '      const run = shared && shared.timers ? shared.timers.unowned(runOnce) : runOnce();'#10 +
     '      running = run;'#10 +
     '      try { return await run; } finally { if (running === run) running = null; }'#10 +
     '    }'#10 +
@@ -5082,7 +5083,8 @@ const
     '        // that threw ends the beforeAll hooks, and what the earlier ones returned is not called (Vitest 4.1.10 loses it'#10 +
     '        // with the list)'#10 +
     '        const owners = [];'#10 +
-    '        // a unit that failed by what it left behind: the timers of all its hooks, the owners since from, are given up'#10 +
+    '        // a unit that failed by what it left behind, which may be any hook''s: the timers of all its hooks, the owners'#10 +
+    '        // since from, are given up'#10 +
     '        const giveUp = (u, from) => { if (u.error === NONE) for (let i = from; i < owners.length; i++) owners[i].failed = true; };'#10 +
     '        let returned = [], teardown = [];'#10 +
     '        // Vitest''s arguments: a suite''s hooks get what its fixtures made, none here, and the suite; a cleanup gets none'#10 +
@@ -5096,7 +5098,7 @@ const
     '            hookFailure(''beforeAll'', suite, u);'#10 +
     '            skipAll = true;'#10 +
     '            giveUp(u, 0);'#10 +
-    '            if (teardown.length === 0) abandonFailed();'#10 +
+    '            if (teardown.length === 0) abandonFailed(owners);'#10 +
     '          }'#10 +
     '        }'#10 +
     '        for (let ii = 0; ii < items.length; ii++) {'#10 +
@@ -5128,7 +5130,7 @@ const
     '          const testMark = work ? work.mark() : 0;'#10 +
     '          // a test has a whole budget of virtual timers, its beforeEach hooks included (ADR 0347)'#10 +
     '          // owner: the test''s function''s, under which its timers are known'#10 +
-    '          const owner = { __proto__: null, failed: false, over: false, late: false };'#10 +
+    '          const owner = { __proto__: null, failed: false, gone: false, over: false, late: false };'#10 +
     '          if (shared && shared.timers) { shared.timers.begin(owner); shared.timers.refill(); }'#10 +
     '          const label = suiteName !== '''' ? `Test "${item.name}" in suite "${suiteName}"` : `Test "${item.name}"`;'#10 +
     '          // the test''s failures for failedTests: each soft one, and the first other one (hard), as Vitest lists a'#10 +
@@ -5270,6 +5272,9 @@ const
     '                // the timeout is the test''s first failure: the body the deadline ended reports its own later'#10 +
     '                if (r[0] === ''timeout'') {'#10 +
     '                  timedOut = true;'#10 +
+    '                  // a beforeEach hook that had not ended has failed'#10 +
+    '                  const last = owners[owners.length - 1];'#10 +
+    '                  if (last !== owner && !last.passed) last.failed = true;'#10 +
     '                  // what its body still waits on is no longer this test''s to fail'#10 +
     '                  waiter = null;'#10 +
     '                  // its timers end with it, as the drain after a body that returned leaves none. An exception one threw'#10 +
@@ -5360,6 +5365,8 @@ const
     '            await drainTimers(owners);'#10 +
     '            await takeLeft();'#10 +
     '          }'#10 +
+    '          // what a hook of it that failed left behind starts no timer in a later test'#10 +
+    '          abandonFailed(owners);'#10 +
     '          softFailure = null;'#10 +
     '          inTest = false;'#10 +
     '          runningTest = null;'#10 +
@@ -5397,7 +5404,7 @@ const
     '            // (a hook''s error is the suite''s; an exception a timer of its hooks threw as well is told apart)'#10 +
     '            if (suite !== root && u.error !== NONE && u.timerError !== NONE) outsideATest(u.timerError);'#10 +
     '          }'#10 +
-    '          abandonFailed();'#10 +
+    '          abandonFailed(owners);'#10 +
     '        }'#10 +
     '        return runnable;'#10 +
     '      }'#10 +
