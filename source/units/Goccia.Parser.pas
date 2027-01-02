@@ -157,6 +157,17 @@ type
   );
   TGocciaReadRuns = set of TGocciaReadRun;
   TGocciaFunctionTypeGroups = THashMap<Int64, Boolean>;
+  // Whether a group of tokens reads as a function type's parameters
+  // (TGocciaParser.IsFunctionTypeParameterList): where the group ends, and the
+  // token list's truncation stamp when it was read, since the answer is that of
+  // the tokens then (TGocciaTokenList.KeptSince).
+  TGocciaReadParameterList = record
+    EndIndex: Integer;
+    Stamp: Integer;
+    IsParameters: Boolean;
+  end;
+  // The same by the index of the group's first token.
+  TGocciaReadParameterLists = THashMap<Integer, TGocciaReadParameterList>;
   // For the computed keys that a type argument list has read, a destructuring
   // pattern's or an object type's, or a type annotation, a pattern's that starts
   // with `[name in` (SkipPatternKeyExpression): the source offset of the ']' by
@@ -1015,6 +1026,9 @@ type
     // whether a group a scan passed before a `=>` reads as a function type's
     // parameters, for the scans that pass it again (ScanGroupIsTypeParameters).
     FFunctionTypeGroups: TGocciaFunctionTypeGroups;
+    // What IsFunctionTypeParameterList found out about each group it read, for
+    // as long as the group's tokens stay.
+    FReadParameterLists: TGocciaReadParameterLists;
     // The same for a '<' with tokens after it, while no token has been removed
     // from the token list since it was started, at truncation
     // FLexedArgumentStartsStamp (TryReadTypeArgumentList).
@@ -1875,6 +1889,8 @@ type
       const AGrammarRead, ARaiseOnBracketError: Boolean;
       out AOutcome: TTypeScannerStepResult): Boolean;
     function IsFunctionTypeParameterList(const AStartIndex,
+      AEndIndex: Integer): Boolean;
+    function ReadsAsFunctionTypeParameters(const AStartIndex,
       AEndIndex: Integer): Boolean;
     function ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer;
       const AContext: TGocciaTypeGrammarContext;
@@ -2804,6 +2820,7 @@ destructor TGocciaParser.Destroy;
 begin
   FTypeArgumentStarts.Free;
   FFunctionTypeGroups.Free;
+  FReadParameterLists.Free;
   FLexedArgumentStarts.Free;
   FReadArgumentLists.Free;
   FReadTemplates.Free;
@@ -25429,7 +25446,31 @@ end;
 // `((x: number) => number)`, `(number | string)` or `({ a: number; b: string })`.
 // Never raises because CollectTypeAnnotationTokens runs inside speculative
 // probes.
+//
+// A group is read once while its tokens stay. A default in it may be an arrow
+// function whose return type holds such a group again, and reading the outer
+// one asks about each inside it, as does every reader of those (#4174).
 function TGocciaParser.IsFunctionTypeParameterList(const AStartIndex,
+  AEndIndex: Integer): Boolean;
+var
+  List: TGocciaReadParameterList;
+begin
+  if Assigned(FReadParameterLists) and
+     FReadParameterLists.TryGetValue(AStartIndex, List) and
+     (List.EndIndex = AEndIndex) and
+     (FTokens.KeptSince(List.Stamp) > AEndIndex) then
+    Exit(List.IsParameters);
+  List.EndIndex := AEndIndex;
+  List.Stamp := FTokens.TruncationStamp;
+  Result := ReadsAsFunctionTypeParameters(AStartIndex, AEndIndex);
+  List.IsParameters := Result;
+  if not Assigned(FReadParameterLists) then
+    FReadParameterLists := TGocciaReadParameterLists.Create;
+  FReadParameterLists.AddOrSetValue(AStartIndex, List);
+end;
+
+// IsFunctionTypeParameterList for a group not read before.
+function TGocciaParser.ReadsAsFunctionTypeParameters(const AStartIndex,
   AEndIndex: Integer): Boolean;
 type
   TBindingPatternKind = (bpkArray, bpkObject);
