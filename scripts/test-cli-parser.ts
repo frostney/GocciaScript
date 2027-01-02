@@ -19500,6 +19500,34 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
       assertSyntaxError("", desc, [path], { message, line: 2, column });
     }
+    // In an arrow function's default, a scan of a template's substitution steps
+    // over a '{' that cannot follow there and reads on. It took the '(' after it
+    // to be in itself, and never ended (#4208). The error is at the '{'.
+    for (const [desc, source, line, column] of [
+      ["in a template in a default", "const h = (p = `${c ? (b) : 1\n{ k: (a<b>/c) }}`) => 1;", 2, 1],
+      ["in a call's async arrow function", "f(async (p = `${c ? (b) : 1\n{ k: (a<b>/c) }}`) => 1);", 2, 1],
+      ["in the second substitution of a template in another", "const h = ({ k = `${`${a}${c ? (b) : 1\n{ k: (a<b>/c) }}`}` }) => 1;", 2, 1],
+      // One step away: these ended before.
+      ["with no line break", "const h = (p = `${c ? (b) : 1 { k: (a<b>/c) }}`) => 1;", 1, 31],
+      ["with no conditional", "const h = (p = `${1\n{ k: (a<b>/c) }}`) => 1;", 2, 1],
+      ["with no arrow function", "const h = `${c ? (b) : 1\n{ k: (a<b>/c) }}`;", 2, 1],
+      ["with no parentheses", "const h = (p = `${c ? (b) : 1\n{ k: a<b>/c }}`) => 1;", 2, 1],
+    ] as const) {
+      writeFileSync(path, `${source}\n`);
+      assertSyntaxError("", `an object literal after an operand, ${desc}`, [path], { message: 'Expected "}" after template expression', line, column, timeout: 60_000 });
+    }
+    // The search for the outer `for` head's own ';' takes over what the one for
+    // the head in it read. The places in that were another list's, and the
+    // second `await` was refused with "Token index 18 out of bounds" and no line.
+    // With a 1 for the first `await` it had its place before.
+    for (const word of ["await / ) ( await / 2", "1 ) ( await / 2"]) {
+      writeFileSync(path, `for (q = async k => { for (x y [ c ? (x) : y => { k: ${word}\n`);
+      assertSyntaxError("", `a 'for' head that nothing closes in another, around ${word}`, [path], { message: 'Expected "of" or "in" after the left-hand side of a for loop', line: 1, column: 8, timeout: 60_000 });
+    }
+    // Here such a place named a token of the outer list, the wrong one. The outer
+    // head's ';' was not found, and its target was refused at 1:8 for no `of`.
+    writeFileSync(path, "for (q = () => { for (x y [ c ? async (x) : y => { k: { k: )  await / 2 ; } } ] } ; ) {}\n");
+    assertSyntaxError("", "a 'for' head with a ';' of its own around a broken one", [path], { message: "Traditional 'for(;;)' loops are not supported by default in GocciaScript", line: 1, column: 1, timeout: 60_000 });
     // An index signature is read in a list wherever TypeScript's parser reads
     // one, also where its checker refuses it (TS1096, TS1018, TS1019, TS1017).
     // As a computed key each of these but the first would be refused.
