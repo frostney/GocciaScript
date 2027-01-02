@@ -1233,7 +1233,13 @@ begin
     nil, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
   if AHandle = INVALID_HANDLE_VALUE then
     Exit(False);
-  AFinalPath := FinalPathOfHandle(AHandle);
+  try
+    AFinalPath := FinalPathOfHandle(AHandle);
+  except
+    CloseHandle(AHandle);
+    AHandle := INVALID_HANDLE_VALUE;
+    raise;
+  end;
   if AFinalPath = '' then
   begin
     CloseHandle(AHandle);

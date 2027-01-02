@@ -5529,7 +5529,7 @@ begin
     on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(SnapshotFailed(E));
     end;
   end;
@@ -5557,7 +5557,7 @@ begin
     on E: EHeapExternalMemoryLimit do Exit(ThrowHostRefusal(E));
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Exit(SnapshotFailed(E));
     end;
   end;
@@ -5599,7 +5599,7 @@ begin
       except
         on E: Exception do
         begin
-          if IsEngineFault(E) then raise;
+          if IsEngineFault(E) or (E is EOutOfMemory) then raise;
           Errors.Add('Snapshot finalization failed: ' + E.Message);
         end;
       end;
@@ -6788,9 +6788,10 @@ begin
       if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
     end;
     if AbortKind <> 0 then RestoreAsyncContext;
-    DiscardFetches;
     DiscardAsyncWaits;
     DiscardWeakCleanup(WeakMark);
+    { last: an embedder's transport may raise when it is told }
+    DiscardFetches;
   end;
 end;
 

@@ -3,3 +3,5 @@
 ThreadStateAdd(Handler, SizeOf(Handler), 'Goccia.FetchHandler.Handler');
 ThreadStateAdd(Questions, SizeOf(Questions), 'Goccia.FetchHandler.Questions');
 ThreadStateAdd(Unwanted, SizeOf(Unwanted), 'Goccia.FetchHandler.Unwanted');
+ThreadStateAdd(QuestionCount, SizeOf(QuestionCount), 'Goccia.FetchHandler.QuestionCount');
+ThreadStateAdd(UnwantedCount, SizeOf(UnwantedCount), 'Goccia.FetchHandler.UnwantedCount');

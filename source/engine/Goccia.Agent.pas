@@ -48,8 +48,10 @@ type
 
 var
   AgentLock: TRTLCriticalSection;
-  Agents: TList;              { of TAgentThread, guarded by AgentLock }
+  Agents: TFPList;            { of TAgentThread, guarded by AgentLock }
   Reports: TUnicodeStringList; { guarded by AgentLock; UTF-16, so a report comes back code unit for code unit }
+  { guarded by AgentLock: an agent ended because it was refused memory, which getReport has not said yet }
+  AgentRefused: Boolean;
   StartTicks: QWord;
 
 threadvar
@@ -80,6 +82,32 @@ end;
 
 { ---------------- main agent ---------------- }
 
+{ the agents that have ended are freed, each with its thread, its event and its script. Takes no memory: lowering a
+  TFPList's Count does not }
+procedure FreeEndedAgents;
+var I: Integer; Ended: TAgentThread;
+begin
+  repeat
+    Ended := nil;
+    EnterCriticalSection(AgentLock);
+    for I := Agents.Count - 1 downto 0 do
+      if TAgentThread(Agents[I]).Done then
+      begin
+        Ended := TAgentThread(Agents[I]);
+        Agents[I] := Agents[Agents.Count - 1];
+        Agents.Count := Agents.Count - 1;
+        Break;
+      end;
+    LeaveCriticalSection(AgentLock);
+    if Ended <> nil then
+    begin
+      { it gives back its thread's state still }
+      Ended.WaitFor;
+      Ended.Free;
+    end;
+  until Ended = nil;
+end;
+
 function Agent_Start(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S: TValue; A: TAgentThread;
 begin
@@ -88,10 +116,21 @@ begin
   { an agent is a thread of its own, running beside this one: a host without threads (HostPlatform.inc) has none }
   Exit(ThrowTypeError('$262.agent.start needs threads, which this host does not have'));
   {$ENDIF}
+  FreeEndedAgents;
+  { its place first: a thread that no list names could be neither started nor freed }
+  EnterCriticalSection(AgentLock);
+  try
+    if Agents.Count = Agents.Capacity then Agents.Expand;
+  finally
+    LeaveCriticalSection(AgentLock);
+  end;
   A := TAgentThread.Create(StrToUnicode(StrOf(S)));
   EnterCriticalSection(AgentLock);
-  Agents.Add(A);
-  LeaveCriticalSection(AgentLock);
+  try
+    Agents.Add(A);
+  finally
+    LeaveCriticalSection(AgentLock);
+  end;
   A.Start;
   Res := VUndefined;
   Result := True;
@@ -134,9 +173,18 @@ function Agent_GetReport(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S: UnicodeString; Have: Boolean;
 begin
   EnterCriticalSection(AgentLock);
-  Have := Reports.Count > 0;
-  if Have then begin S := Reports[0]; Reports.Delete(0); end;
-  LeaveCriticalSection(AgentLock);
+  try
+    Have := Reports.Count > 0;
+    if Have then begin S := Reports[0]; Reports.Delete(0); end
+    else if AgentRefused then
+    begin
+      { the run that waits for a report ends as if it had been refused the memory itself }
+      AgentRefused := False;
+      OutOfMemoryError;
+    end;
+  finally
+    LeaveCriticalSection(AgentLock);
+  end;
   if Have then Res := StrFromUnicode(S) else Res := VNull;
   Result := True;
 end;
@@ -156,8 +204,11 @@ var S: TValue;
 begin
   if not ToStringV(Arg(Args, Argc, 1), S) then Exit(False);
   EnterCriticalSection(AgentLock);
-  Reports.Add(StrToUnicode(StrOf(S)));
-  LeaveCriticalSection(AgentLock);
+  try
+    Reports.Add(StrToUnicode(StrOf(S)));
+  finally
+    LeaveCriticalSection(AgentLock);
+  end;
   Res := VUndefined;
   Result := True;
 end;
@@ -181,7 +232,8 @@ end;
 
 destructor TAgentThread.Destroy;
 begin
-  RTLEventDestroy(MsgEvent);
+  { nil when the system had no memory for it }
+  if MsgEvent <> nil then RTLEventDestroy(MsgEvent);
   inherited;
 end;
 
@@ -198,10 +250,11 @@ begin
       CurrentAgent := Self;
       HeapCeiling := Ceiling;
       try
-        EngineInit;
-        TimeZoneOverride := Zone;
-        LocaleOverride := Locale;
         try
+          { inside: refused memory, an engine that is half made gives back what it has }
+          EngineInit;
+          TimeZoneOverride := Zone;
+          LocaleOverride := Locale;
           AddRoot(@BroadcastCallback); AddRoot(@AgentObj);
           BroadcastCallback := VUndefined;
           AgentObj := MkPtr(NewPlainObject(ObjectProto, 8));
@@ -229,8 +282,11 @@ begin
               LeaveCriticalSection(AgentLock);
               RTLEventWaitFor(MsgEvent, 100);
             until False;
-            Sab[0] := WrapSharedBlock(B);
-            ReleaseBlock(B);   { the agent's own object holds its reference now }
+            try
+              Sab[0] := WrapSharedBlock(B);
+            finally
+              ReleaseBlock(B);   { the agent's own object holds its reference now }
+            end;
             PushRoot(Sab[0]);
             CbArgs[0] := RootAt(TempTop - 1);
             CbArgs[1] := MkNumber(Id);
@@ -246,6 +302,12 @@ begin
         on E: Exception do
         begin
           if IsEngineFault(E) then AbortOnEngineFault('<$262.agent>', E);
+          if E is EOutOfMemory then
+          begin
+            EnterCriticalSection(AgentLock);
+            AgentRefused := True;
+            LeaveCriticalSection(AgentLock);
+          end;
         end;
       end;
       EnterCriticalSection(AgentLock);
@@ -304,7 +366,7 @@ end;
 initialization
   {$I Goccia.Agent.ThreadState.inc}
   InitCriticalSection(AgentLock);
-  Agents := TList.Create;
+  Agents := TFPList.Create;
   Reports := TUnicodeStringList.Create;
   StartTicks := GetTickMilliseconds;
 

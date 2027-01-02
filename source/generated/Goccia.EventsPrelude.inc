@@ -331,7 +331,6 @@ const
     '      #dependents = [];'#10 +
     '      constructor(o) { super(o); }'#10 +
     '      #timeOut() {'#10 +
-    '        this.#deadline = -1;'#10 +
     '        this.#signalAbort(makeDOMException(''The operation timed out.'', ''TimeoutError''));'#10 +
     '      }'#10 +
     '      // DOM '#$00A7' 3.2 "signal abort": the signal and every dependent not yet aborted take the reason first; then the'#10 +
@@ -340,20 +339,22 @@ const
     '      // abort algorithm throws does not stop the other signals'' steps: the first one is thrown after them all.'#10 +
     '      #signalAbort(reason) {'#10 +
     '        if (this.#aborted) return;'#10 +
-    '        this.#aborted = true;'#10 +
-    '        this.#reason = reason === undefined ? makeDOMException(''This operation was aborted'', ''AbortError'') : reason;'#10 +
+    '        // what takes memory first: an abort that is refused it has not happened, and one that has is every dependent''s'#10 +
+    '        if (reason === undefined) reason = makeDOMException(''This operation was aborted'', ''AbortError'');'#10 +
     '        const toAbort = [];'#10 +
     '        const dependents = this.#dependents;'#10 +
-    '        for (let i = 0; i < dependents.length; i++) {'#10 +
-    '          const d = dependents[i];'#10 +
-    '          if (d.#aborted) continue;'#10 +
-    '          d.#aborted = true;'#10 +
-    '          d.#reason = this.#reason;'#10 +
-    '          d.#sources = [];'#10 +
-    '          append(toAbort, d);'#10 +
+    '        for (let i = 0; i < dependents.length; i++) if (!dependents[i].#aborted) append(toAbort, dependents[i]);'#10 +
+    '        // (an aborted signal gets no source and no dependent)'#10 +
+    '        const none = [];'#10 +
+    '        this.#reason = reason;'#10 +
+    '        this.#aborted = true;'#10 +
+    '        this.#dependents = none;'#10 +
+    '        this.#sources = none;'#10 +
+    '        for (let i = 0; i < toAbort.length; i++) {'#10 +
+    '          toAbort[i].#reason = reason;'#10 +
+    '          toAbort[i].#aborted = true;'#10 +
+    '          toAbort[i].#sources = none;'#10 +
     '        }'#10 +
-    '        this.#dependents = [];'#10 +
-    '        this.#sources = [];'#10 +
     '        let threw = false, error;'#10 +
     '        const run = (signal) => {'#10 +
     '          try { signal.#runAbortSteps(); } catch (e) { if (!threw) { threw = true; error = e; } }'#10 +
@@ -483,7 +484,7 @@ const
     '                if (!s.#dependent) consider(s);'#10 +
     '                else for (let j = 0; j < s.#sources.length; j++) consider(ReflectApply(weakDeref, s.#sources[j], []));'#10 +
     '              }'#10 +
-    '              for (let i = 0; i < due.length; i++) if (!due[i].#aborted && due[i].#deadline >= 0) due[i].#timeOut();'#10 +
+    '              for (let i = 0; i < due.length; i++) if (!due[i].#aborted) due[i].#timeOut();'#10 +
     '            };'#10 +
     '            signals.abortReason = (s) => s.#reason;'#10 +
     '            // the milliseconds left on an AbortSignal.timeout signal, for fetch''s worker: for a dependent signal the least'#10 +

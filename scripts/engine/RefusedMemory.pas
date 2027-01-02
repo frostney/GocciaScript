@@ -8,7 +8,8 @@ unit RefusedMemory;
 interface
 
 uses
-  Goccia.Embed;
+  Goccia.Embed,
+  Goccia.FetchTransport;
 
 var
   { the allocation to refuse, counted from Arm on }
@@ -20,8 +21,13 @@ var
   Turn: UnicodeString = '';
   { runs before the exception is raised, with nothing refused. It may arm again }
   OnRefused: procedure = nil;
+  { the other threads' allocations count instead of this one's }
+  Elsewhere: Boolean = False;
+  { only what makes a block a half of its size or less counts, which a list does as it lets go of its entries }
+  OnlyShrinks: Boolean = False;
 
-{ Installs the memory manager. Only this thread's allocations count: an engine's timer thread allocates too }
+{ Installs the memory manager. Only this thread's allocations count unless Elsewhere: an engine's timer thread allocates
+  too }
 procedure RefuseMemory;
 { The ACount-th allocation from here on is refused, and until then no collection checks the heap: the check needs memory
   itself }
@@ -30,8 +36,8 @@ procedure Disarm;
 { Counts RefuseAt up: by one at first, then ever faster, so that a test with many allocations ends }
 procedure NextRefusal(AEachOfTheFirst, AStepDivisor: Integer);
 
-{ An engine for scripts in the whole language, with arm(), which arms for RefuseAt }
-function NewTestEngine: TGocciaEngine;
+{ An engine for scripts in the whole language, with arm(), which arms for RefuseAt. ATransport answers its requests }
+function NewTestEngine(const ATransport: IGocciaFetchTransport = nil): TGocciaEngine;
 { What the script gives, '<out of memory>' when the run ended so, or '<…>' with its error. Disarms }
 function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
 
@@ -61,6 +67,8 @@ const
 
 var
   Armed: Boolean = False;
+  { from Arm to Disarm, also after the refusal }
+  VerifyKept: Boolean = False;
   Remaining: Integer;
   { GCVerify while nothing is refused }
   Verify: Boolean;
@@ -70,7 +78,8 @@ var
 
 procedure Arm(ACount: Integer);
 begin
-  if not Armed then Verify := GCVerify;
+  if not VerifyKept then Verify := GCVerify;
+  VerifyKept := True;
   GCVerify := False;
   Remaining := ACount;
   Armed := True;
@@ -78,37 +87,47 @@ end;
 
 procedure Disarm;
 begin
-  if Armed then GCVerify := Verify;
   Armed := False;
+  if VerifyKept then GCVerify := Verify;
+  VerifyKept := False;
 end;
 
 { an allocation of any kind }
 procedure MeetAllocation;
 begin
-  if not Armed or (GetCurrentThreadId <> TestThread) then Exit;
-  Dec(Remaining);
-  if Remaining > 0 then Exit;
-  Disarm;
+  if not Armed or ((GetCurrentThreadId = TestThread) = Elsewhere) then Exit;
+  if InterlockedDecrement(Remaining) <> 0 then Exit;
+  { GCVerify is the test thread's }
+  if Elsewhere then Armed := False else Disarm;
   Refused := True;
   if Assigned(OnRefused) then OnRefused();
   raise EOutOfMemory.Create('refused by the test');
 end;
 
+{ the record that each raise makes, with GetMem on 64-bit Windows and with AllocMem elsewhere: a raise that is refused it
+  ends the program (#4103). Another thread meets that, whose requests fail with an exception of their own. A test that
+  sets Elsewhere sets RaiseMaxFrameCount to 0, because a raise takes memory for the stack's addresses too }
+function OfARaise(ASize: PtrUInt): Boolean;
+begin
+  Result := Elsewhere and (ASize = SizeOf(TExceptObject));
+end;
+
 function RefusingGetMem(ASize: PtrUInt): Pointer;
 begin
-  MeetAllocation;
+  if not OnlyShrinks {$IFDEF MSWINDOWS}and not OfARaise(ASize){$ENDIF} then MeetAllocation;
   Result := OldManager.GetMem(ASize);
 end;
 
 function RefusingAllocMem(ASize: PtrUInt): Pointer;
 begin
-  MeetAllocation;
+  if not OnlyShrinks and not OfARaise(ASize) then MeetAllocation;
   Result := OldManager.AllocMem(ASize);
 end;
 
 function RefusingReallocMem(var AMemory: Pointer; ASize: PtrUInt): Pointer;
 begin
-  if ASize > 0 then MeetAllocation;
+  if (ASize > 0) and (not OnlyShrinks or (Assigned(AMemory) and (2 * ASize <= OldManager.MemSize(AMemory)))) then
+    MeetAllocation;
   Result := OldManager.ReallocMem(AMemory, ASize);
 end;
 
@@ -145,7 +164,7 @@ begin
   Result := True;
 end;
 
-function NewTestEngine: TGocciaEngine;
+function NewTestEngine(const ATransport: IGocciaFetchTransport): TGocciaEngine;
 var
   Error: UnicodeString;
 begin
@@ -154,6 +173,7 @@ begin
   Result.SourceKind := gskScript;
   Result.Profile := Default(TLangProfile);
   Result.Capabilities := TGocciaCapabilities.Unrestricted;
+  Result.FetchTransport := ATransport;
   if not Result.PrepareHost(Error) then raise Exception.Create('prepare: ' + string(Error));
   DefineNative(GlobalObj, 'arm', @ArmNative, 0);
 end;

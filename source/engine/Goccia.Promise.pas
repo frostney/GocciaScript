@@ -113,6 +113,9 @@ threadvar
     is not queued yet), and the host the pending timers, fetch tasks and waiting imports too, before the next runs }
   JobErrorsDropWork: Boolean;
   JobErrorDropsTimers, JobErrorDropsHostTasks: Boolean;
+{ memory for more jobs, so that the next ones are queued without asking for any: a promise's resolving function that is
+  refused it has been called, and cannot be called again }
+procedure ReserveJobRoom;
 { a pending promise of this engine, and settling one from native code (Goccia.Atomics' waitAsync) }
 function NewPendingPromise: TValue;
 procedure ResolvePendingPromise(P, V: TValue);
@@ -267,6 +270,20 @@ begin
   { its slots undefined, as NewValueArray makes them }
   Result := NewValueArray(JOB_SEG_SLOTS);
   Result^.Len := JOB_SEG_SLOTS;
+end;
+
+procedure ReserveJobRoom;
+var S: TValue;
+begin
+  if JobSpare <> VUndefined then Exit;
+  S := MkPtr(NewJobSegment);
+  JobSpare := S;
+end;
+
+{ whether the next job needs memory for more }
+function JobRoomSpent: Boolean; inline;
+begin
+  Result := (JobTailN = JOB_SEG_JOBS) and (JobSpare = VUndefined);
 end;
 
 { a quad that holds Count jobs (1 but for jkReactions) }
@@ -836,6 +853,16 @@ var O: PObj; R: TValue;
 begin
   O := ObjOf(P);
   if O^.Pad <> psPending then Exit;
+  { the room for its reactions' jobs before anything changes: refused it, the promise is still pending, and whoever
+    settles it can settle it again }
+  if JobRoomSpent and (O^.Aux2 <> VUndefined) then
+  begin
+    PushRoot(P); PushRoot(V);
+    ReserveJobRoom;
+    V := RootAt(TempTop - 1); P := RootAt(TempTop - 2);
+    PopRoots(2);
+    O := ObjOf(P);
+  end;
   O^.Pad := State;
   O^.Aux1 := V;
   WriteBarrier(@O^.Hdr, V);
@@ -907,15 +934,32 @@ begin
   Result := ObjOf(NativeSelf)^.Aux1;
 end;
 
-{ 27.2.1.3 CreateResolvingFunctions: data [promise, alreadyResolved] shared by both }
+{ 27.2.1.3 CreateResolvingFunctions: data [promise, alreadyResolved] shared by both. Refused memory for it, a resolving
+  function counts as not called, and whoever settles the promise can call it again }
 function Resolve_N(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var D: PValueArray;
+var D: PValueArray; Root: Integer;
 begin
   D := VA(SelfData);
   Res := VUndefined;
   if D^.Data[1] = VTrue then Exit(True);
+  PushRoot(MkPtr(D));
+  Root := TempTop - 1;
+  if JobRoomSpent then ReserveJobRoom;
+  D := VA(RootAt(Root));
   D^.Data[1] := VTrue;
-  ResolvePromise(D^.Data[0], Arg(Args, Argc, 1));
+  if IsObject(Arg(Args, Argc, 1)) then
+    try
+      { it reads the value's then }
+      ResolvePromise(D^.Data[0], Arg(Args, Argc, 1));
+    except
+      on EOutOfMemory do
+      begin
+        VA(RootAt(Root))^.Data[1] := VFalse;
+        raise;
+      end;
+    end
+  else ResolvePromise(D^.Data[0], Arg(Args, Argc, 1));
+  PopRoots(1);
   Result := True;
 end;
 
@@ -925,6 +969,13 @@ begin
   D := VA(SelfData);
   Res := VUndefined;
   if D^.Data[1] = VTrue then Exit(True);
+  if JobRoomSpent then
+  begin
+    PushRoot(MkPtr(D));
+    ReserveJobRoom;
+    D := VA(RootAt(TempTop - 1));
+    PopRoots(1);
+  end;
   D^.Data[1] := VTrue;
   RejectPromise(D^.Data[0], Arg(Args, Argc, 1));
   Result := True;
@@ -1649,30 +1700,18 @@ begin
   PopRoots(2);
 end;
 
-{ 27.2.2.2 NewPromiseResolveThenableJob }
-procedure RunThenableJob(P, Thenable, Then_: TValue);
+{ 27.2.2.2 NewPromiseResolveThenableJob, whose resolving functions are the two newest temp roots, which it pops }
+procedure RunThenableJob(Thenable, Then_: TValue);
 var Fns: array[0..1] of TValue; R, E: TValue;
 begin
-  PushRoot(Thenable); PushRoot(Then_);
-  { a promise's own then meets no call or back edge: a refusal of the memory limit rejects P in its place }
-  PushRoot(P);
-  if not PollInterrupt then
-  begin
-    RejectPromise(RootAt(TempTop - 1), TakePending);
-    PopRoots(3);
-    Exit;
-  end;
-  P := RootAt(TempTop - 1);
-  PopRoots(1);
-  MakeResolvingFunctions(P, Fns[0], Fns[1]);
-  PushRoot(Fns[0]); PushRoot(Fns[1]);
   Fns[0] := RootAt(TempTop - 2); Fns[1] := RootAt(TempTop - 1);
-  if not CallValue(RootAt(TempTop - 3), RootAt(TempTop - 4), @Fns[0], 2, R) then
+  { a promise's own then meets no call or back edge: a refusal of the memory limit rejects the promise in its place }
+  if not (PollInterrupt and CallValue(Then_, Thenable, @Fns[0], 2, R)) then
   begin
     E := TakePending;
     CallValue(RootAt(TempTop - 1), VUndefined, @E, 1, R);
   end;
-  PopRoots(4);
+  PopRoots(2);
 end;
 
 { RunMicrotasks, with the reaction whose job runs in the temp root Running, undefined for a job of another kind }
@@ -1697,6 +1736,13 @@ begin
     Kind := IntOf(Q^.Data[J]);
     { 9.10 ClearKeptObjects: the previous job's synchronous run is over }
     ClearKeptObjects;
+    if Kind = jkThenable then
+    begin
+      { while the job is in the queue: refused the memory for them, it is the next one again }
+      MakeResolvingFunctions(Q^.Data[J + 1], A, R);
+      PushRoot(A); PushRoot(R);
+      Q := VA(Jobs);
+    end;
     B := Q^.Data[J + 2]; C := Q^.Data[J + 3];
     if Kind = jkReactions then
     begin
@@ -1721,11 +1767,15 @@ begin
     { the queue empty: the jobs this one queues start its segment again (it is the newest) }
     if JobCount = 0 then begin JobHead := 0; JobTailN := 0; end;
     { a spent execution limit ends the run: the job that met it may have caught the abort (a reaction rejects) }
-    if Aborting then Exit(False);
+    if Aborting then
+    begin
+      if Kind = jkThenable then PopRoots(2);
+      Exit(False);
+    end;
     if Kind = jkReaction then TempRoots[Running] := A else TempRoots[Running] := VUndefined;
     case Kind of
       jkReaction: RunReactionJob(A, B, IntOf(C));
-      jkThenable: RunThenableJob(A, B, C);
+      jkThenable: RunThenableJob(B, C);
       jkCallback:
         begin
           { in the async context it was queued in }
