@@ -504,10 +504,11 @@ const work = async (input) => {
  * on the macOS Intel runner. */
 const NESTED_SCANS_BOUND = 2.2;
 
-/** Nested loops (#4168) and nested assignments to properties of a local (#4170) compile in time that grows with their
- * size. The compiler looks through a loop's body for closures, and through an assigned value for a write of the local;
- * a scan of its own for each level read the innermost statements once for every level around them. The work growth.ts
- * times is a realm's evaluate of source that runs nothing: a nest whose levels and innermost items both grow. */
+/** The compiler's scans of nested loops (#4168) and of nested assignments to properties of a local (#4170) take time
+ * that grows with their size. The compiler looks through a loop's body for closures, and through an assigned value for
+ * a write of the local; a scan of its own for each level read the innermost statements once for every level around
+ * them. The work growth.ts times is a realm's evaluate of source that runs nothing: a nest whose levels and innermost
+ * items both grow. It includes the realm and the parse, which has walks over nested blocks of its own (#4164). */
 export function verifyNestedScansStayLinear(): void {
   const tmp = mkdtemp("goccia-nested-scans-");
   // A "#" stands for the number of the level.
@@ -1465,7 +1466,7 @@ if (import.meta.main) {
   verifyCollidingModuleNamesStayLinear();
   console.log("Colliding module name checks passed (names built to collide under a fixed hash load in linear time).");
   verifyNestedScansStayLinear();
-  console.log("Nested scan checks passed (nested loops and assignments compile in time that grows with their size).");
+  console.log("Nested scan checks passed (the compiler's scans of nested loops and assignments take time that grows with their size).");
   verifyModuleRecordLookupBound();
   console.log("Module record lookup checks passed (a program's modules cost lookups in proportion to their count).");
   verifyModuleEntryParsedOnce();
