@@ -671,6 +671,9 @@ type
         Colon, Angle, Consequents, FunctionDepth: Integer;
         OpenQuestions, Previous, Place, Spare, Reader: Integer;
         Answer, AnswerSpare: Integer;
+        // FNestingDepth at the ':'. A look reads from there, also where the scan
+        // that asks is further in.
+        NestingDepth: Integer;
         IsAsync, IsErased, InFieldInitializer, IsClause, InClause: Boolean;
       end;
       // How `await` and `yield` read where an expression stands, and in the
@@ -32943,6 +32946,7 @@ begin
     FOtherReadingStart := FScanWork;
   Start := FCurrent;
   SavedDepth := FNestingDepth;
+  FNestingDepth := ASplit.NestingDepth;
   SavedGroupStart := FScannedGroupStart;
   SavedKeysScanned := FKeysScanned;
   SavedBracketTop := FScanBracketTop;
@@ -34191,6 +34195,7 @@ var
       end;
       Split.Place := FSplitCount + 1;
       LastSplit := Split.Place;
+      Split.NestingDepth := FNestingDepth;
       Split.IsAsync := SplitAsync;
       Split.Reader := ScanReaderAt(AState);
       Split.FunctionDepth := AState.FunctionDepth;

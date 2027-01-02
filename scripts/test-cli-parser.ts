@@ -14261,6 +14261,19 @@ console.log("Nesting limit...");
       throw new Error(`450 async arrow functions in templates in the key of a return type should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
   }
 
+  // A scan at the bottom of these reads on from a ':' at the top. It counted the
+  // levels from where it was, and so went past the limit in nests below it.
+  for (const [desc, open, close] of [
+    ["100 async arrow functions around 700 templates", "c ? async (a) : x => ".repeat(100) + "`${".repeat(700), "}`".repeat(700)],
+    ["240 async arrow functions, each around two templates", "c ? async (a) : x => `${`${".repeat(240), "}`}`".repeat(240)],
+  ]) {
+    const res = runLoaderJson(
+      `const c = false;\nconst r = async () => ${open}await / 2${close};\nconsole.log(typeof r);\n`,
+      [], { timeout: 60_000 });
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "function\n")
+      throw new Error(`${desc} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+  }
+
   // A regular expression literal compiles its pattern when it is evaluated.
   {
     const { exitCode, json } = runLoaderJson(`/${"(".repeat(deep)}a${")".repeat(deep)}/.test("a");\n`);
