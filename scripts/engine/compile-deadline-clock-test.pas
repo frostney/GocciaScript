@@ -45,16 +45,16 @@ begin
     Move(AText[1], Result[1 + I * L], L * SizeOf(WideChar));
 end;
 
-{ A block run once per way out of each enclosing try, nested ADepth deep: its statements compile 2^ADepth times
-  against one parse. }
-function FinallyNest(ADepth: Integer; const ABody: UnicodeString): UnicodeString;
+{ A block that is not run, of statements that each look for their label among 1,000: its compile takes several times
+  its parse. }
+function BreaksAmongLabels: UnicodeString;
 var
   I: Integer;
 begin
-  Result := ABody;
-  for I := 1 to ADepth do
-    Result := 'try {' + #10 + '} finally {' + #10 + Result + #10 + '}' + #10;
-  Result := 'if (globalThis.neverSet) {' + #10 + Result + '}' + #10;
+  Result := 'if (globalThis.neverSet) {' + #10;
+  for I := 0 to 999 do
+    Result := Result + 'l' + IntToStr(I) + ':' + #10;
+  Result := Result + '{' + #10 + Repeated('break l0;' + #10, 20000) + '} }' + #10;
 end;
 
 function RunOn(AEngine: TGocciaEngine; const ASource: UnicodeString; ATimeoutMs: Int64;
@@ -78,11 +78,13 @@ begin
     Result := 'the error ' + string(AResult.ErrorMessage);
 end;
 
-{ the profile that lets a run's code compile more code: the Function constructor is off in the recommended one }
-function FunctionConstructorProfile: TLangProfile;
+{ the recommended profile with what it leaves out and some sources here use: the Function constructor, which lets a
+  run's code compile more code, and labels }
+function WiderProfile: TLangProfile;
 begin
   Result := RecommendedProfile;
   Result.FunctionCtor := True;
+  Result.Labels := True;
 end;
 
 { ASource, which declares nothing, on one engine: without a deadline it runs to its end; under a deadline a quarter
@@ -90,7 +92,7 @@ end;
   push it past that bound, so it gets three attempts; a run that is not stopped by the clock fails all of them.
   The engine's next run, a short one under a deadline of a minute, must end normally, and the long source must then
   stop again at a deadline of its own. }
-procedure CheckStops(const AWhat: string; const ASource: UnicodeString; AFunctionConstructor: Boolean = False);
+procedure CheckStops(const AWhat: string; const ASource: UnicodeString; AWiderProfile: Boolean = False);
 var
   Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
@@ -102,8 +104,8 @@ begin
   Engine := TGocciaEngine.Create;
   try
     Engine.ResultForm := grfString;
-    if AFunctionConstructor then
-      Engine.Profile := FunctionConstructorProfile;
+    if AWiderProfile then
+      Engine.Profile := WiderProfile;
     Report := '';
     Stopped := False;
     LimitMs := 0;
@@ -164,7 +166,7 @@ begin
     Engine := TGocciaEngine.Create;
     try
       Engine.ResultForm := grfString;
-      Engine.Profile := FunctionConstructorProfile;
+      Engine.Profile := WiderProfile;
       RunResult := RunOn(Engine, LONG_FUNCTION + #10 + ENDS_RAN, 0, WholeMs);
       Check(RunResult.Ok and (RunResult.ResultText = RAN),
         AWhat + ': without a deadline the source should run to its end, got ' + Outcome(RunResult));
@@ -179,7 +181,7 @@ begin
     try
       Engine := TGocciaEngine.Create;
       Engine.TestMode := True;
-      Engine.Profile := FunctionConstructorProfile;
+      Engine.Profile := WiderProfile;
       Engine.TimeoutMs := AFileTimeoutMs;
       Check(Engine.PrepareHost(ErrorText), string(ErrorText));
       Check(InstallTestingAPI(ErrorText), string(ErrorText));
@@ -216,8 +218,7 @@ begin
     { the lexer's look inside one token }
     CheckStops('one string token', '("' + Repeated('a', 16000000) + '");' + #10 + ENDS_RAN);
     { the compiler's look at each statement }
-    CheckStops('statements compiled many times',
-      FinallyNest(12, Repeated('{', 900) + Repeated('}', 900) + #10) + ENDS_RAN);
+    CheckStops('statements', BreaksAmongLabels + ENDS_RAN, True);
     { a compile started by running code: the entry's own compile is short, and the stop comes inside the call }
     CheckStops('the Function constructor', LONG_FUNCTION + #10 + ENDS_RAN, True);
     { a test's own deadline, set and dropped around the test's body }

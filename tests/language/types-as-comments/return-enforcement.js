@@ -278,6 +278,33 @@ describe("the value checked is the one the caller gets", () => {
     expect(seen).toEqual([1, "s"]);
   });
 
+  test("each of many returns through one finally block is checked, at its own place", () => {
+    const seen = [];
+    const f = (n, value): number => {
+      try {
+        if (n === 0) return value;
+        if (n === 1) return value;
+        if (n === 2) return value;
+        if (n === 3) return value;
+        if (n === 4) return;
+      } finally {
+        seen.push(n);
+      }
+      return 0;
+    };
+    const line = (n) => {
+      try {
+        f(n, "s");
+      } catch (error) {
+        return Number(error.stack.match(/:(\d+):\d+/)[1]);
+      }
+    };
+    expect([0, 1, 2, 3, 5].map((n) => f(n, 7))).toEqual([7, 7, 7, 7, 0]);
+    const first = line(0);
+    expect([0, 1, 2, 3, 4].map((n) => line(n) - first)).toEqual([0, 1, 2, 3, 4]);
+    expect(seen).toEqual([0, 1, 2, 3, 5, 0, 0, 1, 2, 3, 4]);
+  });
+
   test("the function's own catch does not see the failed check", () => {
     const seen = [];
     const f = (): number => {

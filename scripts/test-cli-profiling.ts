@@ -1413,7 +1413,82 @@ export function verifyDirectoryProfiles(): void {
   }
 }
 
+/** A function's code grows with its source however its `finally` blocks nest
+ * and however many jumps leave through them (#4171): twice the source gives
+ * at most 2.2 times the instructions. A compile whose code is over the
+ * memory limit ends in the out-of-memory error. */
+export function verifyFinallyCodeBound(): void {
+  const tmp = mkdtemp("goccia-finally-code-");
+  try {
+    const nest = (n: number, before: string, after: string, middle: string): string =>
+      before.repeat(n) + middle + after.repeat(n);
+    const returns = (n: number): string => Array.from({ length: n }, (_, i) => `if (a === ${i}) return ${i};`).join(" ");
+    const shapes: [string, (n: number) => string][] = [
+      ["a nest in the finally block", (n) => nest(n, "try {} finally { ", " }", "a = 1;")],
+      ["a nest in the finally block, a return in each try block",
+        (n) => nest(n, "try { if (a) return a; } finally { ", " }", "a = 1;")],
+      ["a nest in the finally block of a nested function",
+        (n) => nest(n, "try { if (a) return a; } finally { (() => { ", " })(); }", "a = 1;")],
+      ["a nest in the try block, a return in each", (n) => nest(n, "try { if (a) return a; ", " } finally { a = 1; }", "")],
+      ["a nest in both blocks", (n) => nest(n, "try { if (a) return a; try { if (a) return 2; } finally { a = 2; } } finally { ",
+        " }", "a = 1;")],
+      ["a nest of loops and finally blocks with jumps to each loop",
+        (n) => nest(n, "for (const x of [1]) { try { if (a) break; if (a > 1) continue; } finally { ", " } }", "a = 1;")],
+      ["one finally block and many returns", (n) => `try { ${returns(n)} } finally { ${"a = 1; ".repeat(n)} }`],
+    ];
+    for (const [what, source] of shapes) {
+      const [small, large] = [30, 60].map((n) => {
+        const file = join(tmp, "nest.js");
+        const output = join(tmp, "nest.json");
+        // GOCCIA_LAZY=0: the functions inside are compiled too, called or not.
+        // The limit ends a compile whose code doubles with each level early.
+        writeFileSync(file, `const f = (a) => { ${source(n)} };\nf(0);\n`);
+        const proc = spawnSync([resolve(RUNNER), file, "--profile=compile", `--profile-output=${output}`, "--max-memory=256MiB"],
+          { stdout: "pipe", stderr: "pipe", timeout: 120_000, env: { ...process.env, GOCCIA_LAZY: "0" } });
+        if (proc.exitCode !== 0) throw new Error(`${what} (${n}) exited ${proc.exitCode}: ${proc.stderr.toString()}`);
+        const functions: CompileFunction[] = JSON.parse(readFileSync(output, "utf-8")).compile.functions;
+        return functions.reduce((sum, fn) => sum + fn.instructions, 0);
+      });
+      if (!(small > 30) || large > small * 2.2)
+        throw new Error(`${what}: twice the source must give at most 2.2 times the code, got ${small} -> ${large} instructions`);
+    }
+    // A statement here is 1 instruction of 16 bytes: 1,048,576 of them are 16 MiB.
+    const statements = (n: number): string => "a=a+1;".repeat(n);
+    const fitting: [string, string, string[]][] = [
+      ["a function of 1,000,000 instructions", `const f = (a) => { ${statements(1_000_000)} };`, []],
+      // The arrays of the function around them have room for more than is left.
+      ["2,000 functions inside one of 600,000 instructions",
+        `const f = (a) => { ${statements(600_000)} return [${"(x) => x, ".repeat(2_000)}]; };`, []],
+      // Most declarations have a placeholder in the code until their function is finished.
+      ["a function of 700,000 declarations", `const f = (a) => { ${"{const b=a;}".repeat(700_000)} };`, []],
+      // Code that is only checked, and never runs, takes nothing from the limit.
+      ["a skipped statement of 1,200,000 instructions", `var f = (a) => { ${statements(1_200_000)} };`,
+        ["--warning-unsupported-features"]],
+    ];
+    for (const [what, source, options] of fitting) {
+      const fits = join(tmp, "fits.js");
+      writeFileSync(fits, `${source}\nconsole.log("ran");\n`);
+      const proc = spawnSync([resolve(RUNNER), fits, "--max-memory=16MiB", ...options], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      if (proc.exitCode !== 0 || !proc.stdout.toString().includes("ran"))
+        throw new Error(`${what} under --max-memory=16MiB: exit ${proc.exitCode}: ${proc.stderr.toString().slice(0, 2000)}`);
+    }
+    // Each return closes the iterators of 150 loops.
+    const file = join(tmp, "over.js");
+    writeFileSync(file, `const f = (a) => { ${nest(150, "for (const x of a) { ", "}", returns(8_000))} };\nf([]);\n`);
+    for (const [limit, error] of [["16MiB", true], ["1GiB", false]] as const) {
+      const proc = spawnSync([resolve(RUNNER), file, `--max-memory=${limit}`], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      const text = proc.stderr.toString() + proc.stdout.toString();
+      if ((proc.exitCode === 0) === error || (error && !text.includes("RangeError: Allocation failed: GC heap size exceeds")))
+        throw new Error(`40 MB of code under --max-memory=${limit}: exit ${proc.exitCode}: ${text.slice(0, 2000)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 if (import.meta.main) {
+  verifyFinallyCodeBound();
+  console.log("Finally block checks passed (code grows with the source, a compile over the memory limit is refused).");
   verifyAllocationProfiles();
   console.log("Allocation profiling checks passed (loader, benchmark, nested calls, exceptions, async, generators).");
   verifyCompileProfiles();

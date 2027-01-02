@@ -231,6 +231,13 @@ type
   end;
 
 type
+  { finds a try statement with a finally block, one inside a nested function too }
+  TFinallyScan = class(TClosureScan)
+  public
+    procedure VisitChild(const ANode: TGocciaASTNode); override;
+  end;
+
+type
   { finds a write of the identifier Name by the expression itself (an update, assignment or destructuring
     assignment; not one in a nested function, which runs only when called) }
   TWriteScan = class(TGocciaASTChildVisitor)
@@ -476,6 +483,28 @@ begin
   end;
 end;
 
+procedure TFinallyScan.VisitChild(const ANode: TGocciaASTNode);
+begin
+  if (ANode = nil) or Found then Exit;
+  CountStep;
+  if (ANode is TGocciaTryStatement) and Assigned(TGocciaTryStatement(ANode).FinallyBlock) then Found := True
+  else ANode.ForEachChild(Self);
+end;
+
+{ whether the finally block B has a finally block inside it. The scan stops at the first one, so that all the scans of
+  a nest together read each node once }
+function HoldsFinally(B: TGocciaASTNode): Boolean;
+var Sc: TFinallyScan;
+begin
+  Sc := TFinallyScan.Create;
+  try
+    Sc.VisitChild(B);
+    Result := Sc.Found;
+  finally
+    Sc.Free;
+  end;
+end;
+
 { GOCCIA_DUMP=<name part>: the bytecode of each compiled function whose name contains it, on stderr (a debugging aid) }
 procedure DumpTemplates(T: PFuncTemplate; const Pat: UnicodeString);
 var I: Integer; Q: QWord; Nm: UnicodeString;
@@ -692,8 +721,21 @@ type
     IterBase: Integer;
   end;
 
+  { one way out of a try statement through the shared copy of its finally block: Token says where it goes on after the
+    block (LeaveTo), and is the same number for the same way in every try statement of the function }
+  TFinallyExit = record
+    Token: Integer;
+    CheckLine, CheckCol: Integer;   { strict-types: the place of the returned value, which is checked last }
+  end;
+  TFinallyExits = array of TFinallyExit;
+
   TFinallyInfo = record
     Block: TGocciaBlockStatement;   { finally body, nil for a catch-only try }
+    { with a Block: the ways out that got a copy of it, and the ways out and their jumps to the shared copy }
+    Copies: Integer;
+    ExcReg: Integer;
+    Exits: TFinallyExits;
+    ExitJumps: TJumpList;
     ScopeDepth: Integer;
     LoopDepth: Integer;             { with a Block: loop and switch count when the try statement began }
     IterReg: Integer;               { >= 0: a for-of loop's iterator, closed when a jump leaves the loop }
@@ -731,6 +773,8 @@ type
     LoopCount: Integer;
     Tries: array of TFinallyInfo;
     TryCount: Integer;
+    Placeholders: Integer;     { the opNops emitted so far, most of which CompactNops drops (WrittenCode) }
+    CheckedReturns: Integer;   { strict-types: the returns through a shared finally block so far (TFinallyExit) }
     IsArrow: Boolean;
     NoArguments: Boolean;
     { 10.4.4 whether a mapped arguments object's aliasing could show: a parameter (registers 1 .. NParamRegs)
@@ -799,6 +843,8 @@ type
     { the statements and expressions left to compile before the next look at the run's deadline
       (Goccia.NativeLimits CheckCompileLimits) }
     LimitCountdown: Integer;
+    { the instructions of this compile's functions but the current one (MaxCode, CompileFunction) }
+    OtherCode: Int64;
     { the native stack address the code generation does not go below (NativeStackWalkLimit; 0: unguarded), checked in
       Stmt, ExprTo, BindPattern and MatchTest: every level of the tree goes through one of them. The parser refuses
       source nested too deep for the stack it leaves, but a level can take more stack here than there }
@@ -1102,10 +1148,15 @@ type
     procedure EmitClassInit(Def: TGocciaClassDefinition; Static: Boolean);
     procedure CompilePrivateGet(E: TGocciaPrivateMemberExpression; Dest: Integer; ThisDest: Integer = -1);
     function InDerivedCtor: Boolean;
+    function MaxCode: Int64;
     procedure LoadThis(Dest: Integer);
     procedure BeginLoop(Loop: TGocciaASTNode; IsSwitch: Boolean = False);
     procedure EndLoop(ContTarget, BreakTarget: Integer);
-    procedure EmitFinallyUnwind(ToTryDepth: Integer);
+    function EmitFinallyUnwind(ToTryDepth, ValueReg: Integer; const Way: TFinallyExit): Boolean;
+    procedure EnterSharedFinally(TryIndex, ValueReg: Integer);
+    procedure LeaveTo(const Way: TFinallyExit; ValueReg: Integer);
+    procedure EmitFinallyExits(const Left: TFinallyInfo; TokReg: Integer);
+    function WayOut(Token: Integer): TFinallyExit;
     { expressions }
     procedure ExprTo(E: TGocciaExpression; Dest: Integer);
     procedure CompileConditional(C: TGocciaConditionalExpression; Dest: Integer);
@@ -1313,8 +1364,25 @@ end;
 
 { ---------------- emission ---------------- }
 
+const
+  INSTRUCTION_BYTES = SizeOf(QWord) + 2 * SizeOf(Integer);   { an instruction's in Code, Lines and Cols }
+
+{ the number of instructions the current function can have under the engine's memory limit. A compile takes its memory
+  outside the heap, so its code is compared with the limit by itself; the arrays' unused ends do not count }
+function TCompiler.MaxCode: Int64;
+begin
+  if HeapCeiling > 0 then Result := HeapCeiling div INSTRUCTION_BYTES - OtherCode else Result := High(Integer);
+end;
+
+{ the instructions F has so far, without its placeholders. One that was filled in is missing here, so this can be too
+  few; CompileFunction compares the code once more when it is finished }
+function WrittenCode(F: TFuncState): Integer; inline;
+begin
+  Result := F.Tpl^.CodeLen - F.Placeholders;
+end;
+
 function TCompiler.Emit(I: QWord): Integer;
-var T: PFuncTemplate; Live: Integer;
+var T: PFuncTemplate; Live: Integer; Room: Int64;
 begin
   T := FS.Tpl;
   { an await only suspends an async function: one anywhere else would end its frame without a completion (as a
@@ -1327,6 +1395,7 @@ begin
     (it frees registers last in, first out, so none above FreeReg is read again before it is written) and those
     the instruction itself uses. A suspension saves only these. }
   case TOp(I and $FF) of
+    opNop: Inc(FS.Placeholders);
     opYield, opAwait, opYieldStar, opYieldStarAsync, opGenStart:
       if (I shr 40) = 0 then
       begin
@@ -1342,7 +1411,10 @@ begin
   if FS.Discards > 0 then NoteTempWrite(I);
   if T^.CodeLen >= Length(T^.Code) then
   begin
-    SetLength(T^.Code, T^.CodeLen * 2 + 64);
+    { near the limit the arrays grow by what it leaves, not to twice their length }
+    Room := Min(T^.CodeLen + 64, MaxCode - WrittenCode(FS));
+    if Room <= 0 then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+    SetLength(T^.Code, T^.CodeLen + Room);
     SetLength(T^.Lines, Length(T^.Code));
     SetLength(T^.Cols, Length(T^.Code));
   end;
@@ -1376,8 +1448,8 @@ begin
   FS.Relative[PC] := True;
 end;
 
-{ one step of a pass over a list that runs again each time its block compiles (a block in a finally clause compiles
-  once per way out of the try): Steps, the pass's own countdown, starts at COMPILE_LIMIT_STEPS, so a short list looks
+{ one step of a pass over a list that runs again each time its block compiles (a block in a finally clause can compile
+  several times): Steps, the pass's own countdown, starts at COMPILE_LIMIT_STEPS, so a short list looks
   at nothing and the Stmt and ExprTo looks that follow stay the compile's only regular ones }
 procedure ListStep(var Steps: Integer); inline;
 begin
@@ -3579,6 +3651,7 @@ begin
     if Params[I].IsPattern or Assigned(Params[I].DefaultValue) then F.PrivParamsOk := False;
   if Outer <> nil then begin F.CurLine := Outer.CurLine; F.CurCol := Outer.CurCol; end;
   FS := F;
+  if Outer <> nil then Inc(OtherCode, WrittenCode(Outer));
   F.Prof := Prof;
   if Prof <> nil then
   begin
@@ -4154,8 +4227,12 @@ begin
     CompactNops(T, F.Relative, F.FarTarget);
     SetLength(T^.Consts, F.NConsts);
     SetLength(T^.ICs, F.NICs);
+    { the functions inside may have taken what the arrays had room for }
+    if T^.CodeLen > MaxCode then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+    Inc(OtherCode, T^.CodeLen);
     SetLength(T^.Code, T^.CodeLen);
     SetLength(T^.Lines, T^.CodeLen);
+    SetLength(T^.Cols, T^.CodeLen);
     T^.EntryPC := 0;
     if not Checking then KeepUpvalNames(T, F);
     FinishTemplate(T);
@@ -4166,6 +4243,7 @@ begin
       Prof.EnterTemplate(ProfTplName(T), T^.CodeLen, '', ProfName, Integer(PPos shr 32),
         Integer(PPos and $FFFFFFFF));
     FS := Outer;
+    if Outer <> nil then Dec(OtherCode, WrittenCode(Outer));
     { a compile error leaves the function's scopes and loops open (PopScope and EndLoop free each on the way out
       otherwise) }
     while F.ScopeCount > 0 do
@@ -6809,7 +6887,33 @@ begin
   end;
 end;
 
-procedure TCompiler.EmitFinallyUnwind(ToTryDepth: Integer);
+const
+  { the ways out of a try statement that each get a copy of a finally block with no other one inside it, besides the
+    normal end and a throw. The ways after them share one copy more, so a function's code grows with its source }
+  FINALLY_EXIT_COPIES = 2;
+  { TFinallyExit.Token: a return, and below it each strict-types return, whose check names its own place; above it the
+    break and the continue of FS.Loops[I]. So the ways that leave more statements have the smaller tokens }
+  EXIT_RETURN = 0;
+
+function BreakToken(LoopIndex: Integer): Integer; inline;
+begin
+  Result := 1 + 2 * LoopIndex;
+end;
+
+function ContinueToken(LoopIndex: Integer): Integer; inline;
+begin
+  Result := 2 + 2 * LoopIndex;
+end;
+
+function TCompiler.WayOut(Token: Integer): TFinallyExit;
+begin
+  Result := Default(TFinallyExit);
+  Result.Token := Token;
+end;
+
+{ leaves the try statements from FS.TryCount down to ToTryDepth, on the way Way with the value in ValueReg (-1: none).
+  True when a finally block on that way is the shared copy: the code then goes on after that block, in LeaveTo }
+function TCompiler.EmitFinallyUnwind(ToTryDepth, ValueReg: Integer; const Way: TFinallyExit): Boolean;
 var I: Integer; Saved, T: Integer;
 begin
   for I := FS.TryCount - 1 downto ToTryDepth do
@@ -6823,7 +6927,21 @@ begin
       EmitAsyncIterClose(-2 - FS.Tries[I].IterReg, T);
       FreeTo(T);
     end;
-    if Assigned(FS.Tries[I].Block) then FinallyOnExit(I);
+    if Assigned(FS.Tries[I].Block) then
+      if FS.Tries[I].Copies < FINALLY_EXIT_COPIES then
+      begin
+        Inc(FS.Tries[I].Copies);
+        FinallyOnExit(I);
+      end
+      else
+      begin
+        EnterSharedFinally(I, ValueReg);
+        SetLength(FS.Tries[I].Exits, Length(FS.Tries[I].Exits) + 1);
+        FS.Tries[I].Exits[High(FS.Tries[I].Exits)] := Way;
+        LoadNumber(Way.Token, FS.Tries[I].ExcReg + 1);
+        AddJump(FS.Tries[I].ExitJumps, EmitJ(opJmp, 0, 0));
+        Exit(True);
+      end;
     if FS.Tries[I].UsingCap >= 0 then
     begin
       Saved := FS.TryCount;
@@ -6832,10 +6950,51 @@ begin
       FS.TryCount := Saved;
     end;
   end;
+  Result := False;
+end;
+
+{ the shared copy of a finally block keeps the value on its way out in the statement's ExcReg, and the token of the way
+  in the register above it: every register from there on is dead once the try statement is left, and their captured
+  variables are closed first }
+procedure TCompiler.EnterSharedFinally(TryIndex, ValueReg: Integer);
+var R: Integer;
+begin
+  R := FS.Tries[TryIndex].ExcReg;
+  Emit(Ins(opClose, R + 1, 0, 0));
+  if ValueReg >= 0 then Emit(Ins(opMov, R, ValueReg, 0)) else Emit(Ins(opLoadUndef, R, 0, 0));
+end;
+
+{ goes on with a break, a continue or a return, from FS.TryCount on: the jump itself, or what follows a shared finally
+  block that it went through }
+procedure TCompiler.LeaveTo(const Way: TFinallyExit; ValueReg: Integer);
+var Depth, L, J: Integer;
+begin
+  L := -1;
+  Depth := 0;
+  if Way.Token > EXIT_RETURN then
+  begin
+    L := (Way.Token - 1) div 2;
+    Depth := FS.Loops[L].TryDepth;
+  end;
+  if EmitFinallyUnwind(Depth, ValueReg, Way) then Exit;
+  if L < 0 then
+  begin
+    if ValueReg < 0 then EmitReturnUndefined(Way.CheckLine, Way.CheckCol)
+    else
+    begin
+      EmitReturnCheck(ValueReg, Way.CheckLine, Way.CheckCol);
+      Emit(Ins(opRet, ValueReg, 0, 0));
+    end;
+    Exit;
+  end;
+  if FS.Loops[L].IterBase >= 0 then Emit(Ins(opClose, FS.Loops[L].IterBase, 0, 0))
+  else EmitCloseLeft(FS.Loops[L].ScopeDepth, L + 1);
+  J := EmitJ(opJmp, 0, 0);
+  if Odd(Way.Token) then AddJump(FS.Loops[L].BreakJumps, J) else AddJump(FS.Loops[L].ContJumps, J);
 end;
 
 procedure TCompiler.CompileBreakContinue(IsBreak: Boolean; const Lbl: UnicodeString; Node: TGocciaASTNode);
-var I, J: Integer; Found: Integer;
+var I: Integer; Found: Integer;
 begin
   Found := -1;
   for I := FS.LoopCount - 1 downto 0 do
@@ -6858,11 +7017,7 @@ begin
     if Checking and (Lbl <> '') then Exit;
     RaiseEarlyError('Illegal break or continue statement: no such target', Node);
   end;
-  EmitFinallyUnwind(FS.Loops[Found].TryDepth);
-  if FS.Loops[Found].IterBase >= 0 then Emit(Ins(opClose, FS.Loops[Found].IterBase, 0, 0))
-  else EmitCloseLeft(FS.Loops[Found].ScopeDepth, Found + 1);
-  J := EmitJ(opJmp, 0, 0);
-  if IsBreak then AddJump(FS.Loops[Found].BreakJumps, J) else AddJump(FS.Loops[Found].ContJumps, J);
+  if IsBreak then LeaveTo(WayOut(BreakToken(Found)), -1) else LeaveTo(WayOut(ContinueToken(Found)), -1);
 end;
 
 { a finally block's normal completion leaves the statement's completion value as it was (14.15.3); a break or
@@ -7773,16 +7928,101 @@ begin
   if not DestIsVar and (Dest <> Operand) then Emit(Ins(opLoadUndef, Dest, 0, 0));
 end;
 
+{ after the shared copy of the finally block of Left, a try statement just compiled: to each way out of Left.Exits, the
+  one whose token is in TokReg. Those that stop before the next finally block around the statement go on from here;
+  several that go through that one go to its shared copy together, with their tokens, so that the code after the
+  blocks of a nest grows with the number of jumps and not with that number times the depth }
+procedure TCompiler.EmitFinallyExits(const Left: TFinallyInfo; TokReg: Integer);
+var Ways: TFinallyExits; N, Through, Next, I: Integer;
+
+  procedure Sort(Lo, Hi: Integer);
+  var I, J, P: Integer; T: TFinallyExit;
+  begin
+    while Lo < Hi do
+    begin
+      I := Lo; J := Hi; P := Ways[(Lo + Hi) div 2].Token;
+      repeat
+        while Ways[I].Token < P do Inc(I);
+        while Ways[J].Token > P do Dec(J);
+        if I <= J then
+        begin
+          T := Ways[I]; Ways[I] := Ways[J]; Ways[J] := T;
+          Inc(I); Dec(J);
+        end;
+      until I > J;
+      if J - Lo < Hi - I then begin Sort(Lo, J); Lo := I; end
+      else begin Sort(I, Hi); Hi := J; end;
+    end;
+  end;
+
+  { the number of try statements left standing around the target of Way }
+  function DepthOf(const Way: TFinallyExit): Integer;
+  begin
+    if Way.Token > EXIT_RETURN then Result := FS.Loops[(Way.Token - 1) div 2].TryDepth else Result := 0;
+  end;
+
+  { the ways Lo .. Hi - 1; the first Through of them count as one, which goes on through Next }
+  procedure Choose(Lo, Hi: Integer);
+  var Mid, R, J, K: Integer;
+  begin
+    if (Hi - Lo > 1) and (Hi > Through) then
+    begin
+      Mid := Max((Lo + Hi) div 2, Through);
+      R := AllocReg;
+      LoadNumber(Ways[Mid].Token, R);
+      J := EmitJ(opJNLt, TokReg, R);
+      FreeTo(R);
+      Choose(Lo, Mid);
+      PatchHere(J);
+      Choose(Mid, Hi);
+    end
+    else if Hi - Lo > 1 then
+    begin
+      EmitFinallyUnwind(Next + 1, -1, Ways[Lo]);
+      Emit(Ins(opEndTry, 0, 0, 0));
+      EnterSharedFinally(Next, Left.ExcReg);
+      Emit(Ins(opMov, FS.Tries[Next].ExcReg + 1, TokReg, 0));
+      K := Length(FS.Tries[Next].Exits);
+      SetLength(FS.Tries[Next].Exits, K + Hi - Lo);
+      for R := Lo to Hi - 1 do FS.Tries[Next].Exits[K + R - Lo] := Ways[R];
+      AddJump(FS.Tries[Next].ExitJumps, EmitJ(opJmp, 0, 0));
+    end
+    else if Ways[Lo].Token > EXIT_RETURN then LeaveTo(Ways[Lo], -1)
+    else LeaveTo(Ways[Lo], Left.ExcReg);
+  end;
+
+begin
+  Ways := Copy(Left.Exits, 0, Length(Left.Exits));
+  Sort(0, High(Ways));
+  { jumps that go the same way go on together }
+  N := 1;
+  for I := 1 to High(Ways) do
+    if Ways[I].Token <> Ways[N - 1].Token then begin Ways[N] := Ways[I]; Inc(N); end;
+  { the ways that leave the most come first }
+  Next := FS.TryCount - 1;
+  while (Next >= 0) and not Assigned(FS.Tries[Next].Block) do Dec(Next);
+  Through := 0;
+  while (Through < N) and (DepthOf(Ways[Through]) <= Next) do Inc(Through);
+  Choose(0, N);
+end;
+
 procedure TCompiler.CompileTry(S: TGocciaTryStatement);
-var Outer, Inner, ExcReg, JEnd, JEnd2, R, J, K: Integer; HasFinally: Boolean; MissL: TJumpList; PN: TStringList;
-  CatchType: Byte; SavedLine, SavedCol: Integer;
+var Outer, Inner, ExcReg, JEnd, JEnd2, R, J, K: Integer; HasFinally, OneCopy: Boolean; MissL: TJumpList;
+  PN: TStringList; CatchType: Byte; SavedLine, SavedCol: Integer; Left: TFinallyInfo;
 begin
   HasFinally := Assigned(S.FinallyBlock);
+  OneCopy := False;
   ExcReg := AllocReg;   { kept for the whole statement }
   if HasFinally then
   begin
     if FS.TryCount >= Length(FS.Tries) then SetLength(FS.Tries, FS.TryCount * 2 + 4);
+    { copies of a block with another finally block inside would double the code with each level of a nest }
+    OneCopy := HoldsFinally(S.FinallyBlock);
     FS.Tries[FS.TryCount].Block := S.FinallyBlock;
+    FS.Tries[FS.TryCount].ExcReg := ExcReg;
+    if OneCopy then FS.Tries[FS.TryCount].Copies := FINALLY_EXIT_COPIES else FS.Tries[FS.TryCount].Copies := 0;
+    FS.Tries[FS.TryCount].Exits := nil;
+    FS.Tries[FS.TryCount].ExitJumps := nil;
     FS.Tries[FS.TryCount].IterReg := -1;
     FS.Tries[FS.TryCount].UsingCap := -1;
     FS.Tries[FS.TryCount].ScopeDepth := FS.ScopeCount;
@@ -7894,13 +8134,49 @@ begin
   if HasFinally then
   begin
     Dec(FS.TryCount);
+    Left := FS.Tries[FS.TryCount];
+    FS.Tries[FS.TryCount].Exits := nil;
+    FS.Tries[FS.TryCount].ExitJumps := nil;
     Emit(Ins(opEndTry, 0, 0, 0));
-    FinallyStmt(S.FinallyBlock);
-    JEnd2 := EmitJ(opJmp, 0, 0);
-    PatchHere(Outer);
-    Emit(Ins(opClose, ExcReg + 1, 0, 0));
-    FinallyStmt(S.FinallyBlock);
-    Emit(Ins(opThrow, ExcReg, 0, 0));
+    if OneCopy then
+    begin
+      { the one copy: R[ExcReg + 1] is undefined after the normal end, null after a throw, else the token of a way out }
+      R := AllocReg;
+      Emit(Ins(opLoadUndef, ExcReg, 0, 0));
+      Emit(Ins(opLoadUndef, R, 0, 0));
+      J := EmitJ(opJmp, 0, 0);
+      PatchHere(Outer);
+      Emit(Ins(opClose, R, 0, 0));
+      Emit(Ins(opLoadNull, R, 0, 0));
+      PatchHere(J);
+      PatchListHere(Left.ExitJumps);
+      FinallyStmt(S.FinallyBlock);
+      JEnd2 := EmitJ(opJUndef, R, 0);
+      if Length(Left.Exits) > 0 then
+      begin
+        J := EmitJ(opJNotNullish, R, 0);
+        Emit(Ins(opThrow, ExcReg, 0, 0));
+        PatchHere(J);
+        EmitFinallyExits(Left, R);
+      end
+      else Emit(Ins(opThrow, ExcReg, 0, 0));
+    end
+    else
+    begin
+      FinallyStmt(S.FinallyBlock);
+      JEnd2 := EmitJ(opJmp, 0, 0);
+      PatchHere(Outer);
+      Emit(Ins(opClose, ExcReg + 1, 0, 0));
+      FinallyStmt(S.FinallyBlock);
+      Emit(Ins(opThrow, ExcReg, 0, 0));
+      if Length(Left.Exits) > 0 then
+      begin
+        R := AllocReg;
+        PatchListHere(Left.ExitJumps);
+        FinallyStmt(S.FinallyBlock);
+        EmitFinallyExits(Left, R);
+      end;
+    end;
     PatchHere(JEnd2);
   end;
   FreeTo(ExcReg);
@@ -7963,7 +8239,7 @@ end;
 { strict-types checks the value the function gives its caller, so after the finally blocks and iterator closes that
   can still replace it }
 procedure TCompiler.CompileReturn(S: TGocciaReturnStatement);
-var R, V, SavedTail: Integer;
+var R, V, SavedTail: Integer; Way: TFinallyExit;
 begin
   if S.HasExpression and Assigned(S.Value) and FS.Tpl^.IsAsync and FS.Tpl^.IsGenerator then
   begin
@@ -7971,37 +8247,43 @@ begin
     R := FS.FreeReg; AllocReg;
     ExprTo(S.Value, R);
     Emit(Ins(opAwait, R, R, 0));
-    if FS.TryCount > 0 then EmitFinallyUnwind(0);
-    Emit(Ins(opRet, R, 0, 0));
+    LeaveTo(WayOut(EXIT_RETURN), R);
     FreeTo(R);
     Exit;
   end;
+  if S.HasExpression and Assigned(S.Value) and (FS.TryCount = 0) then
+  begin
+    { no finally can run between evaluating and returning: a variable's register is returned as is }
+    R := FS.FreeReg;
+    SavedTail := TailCallCount;
+    if TailEligible then CollectTailCalls(S.Value);
+    V := ExprAny(S.Value);
+    EmitReturnCheck(V, S.Value.Line, S.Value.Column);
+    Emit(Ins(opRet, V, 0, 0));
+    TailCallCount := SavedTail;
+    FreeTo(R);
+    Exit;
+  end;
+  Way := WayOut(EXIT_RETURN);
+  if FS.RetType <> 0 then
+  begin
+    Inc(FS.CheckedReturns);
+    Way.Token := EXIT_RETURN - FS.CheckedReturns;
+  end;
   if S.HasExpression and Assigned(S.Value) then
   begin
-    if FS.TryCount = 0 then
-    begin
-      { no finally can run between evaluating and returning: a variable's register is returned as is }
-      R := FS.FreeReg;
-      SavedTail := TailCallCount;
-      if TailEligible then CollectTailCalls(S.Value);
-      V := ExprAny(S.Value);
-      EmitReturnCheck(V, S.Value.Line, S.Value.Column);
-      Emit(Ins(opRet, V, 0, 0));
-      TailCallCount := SavedTail;
-      FreeTo(R);
-      Exit;
-    end;
+    Way.CheckLine := S.Value.Line;
+    Way.CheckCol := S.Value.Column;
     R := FS.FreeReg; AllocReg;
     ExprTo(S.Value, R);
-    if FS.TryCount > 0 then EmitFinallyUnwind(0);
-    EmitReturnCheck(R, S.Value.Line, S.Value.Column);
-    Emit(Ins(opRet, R, 0, 0));
+    LeaveTo(Way, R);
     FreeTo(R);
   end
   else
   begin
-    if FS.TryCount > 0 then EmitFinallyUnwind(0);
-    EmitReturnUndefined(S.Line, S.Column);
+    Way.CheckLine := S.Line;
+    Way.CheckCol := S.Column;
+    LeaveTo(Way, -1);
   end;
 end;
 
@@ -12551,7 +12833,7 @@ end;
 
 { The early errors of the code that Prog holds and never runs (TGocciaProgram.HoldsUnrunCode). The program is compiled
   with that code in it, so that the error raised is the one the code gives where it runs, and the result is dropped: the
-  compile that is kept has no trace of it. A limit of the bytecode or the native stack that this
+  compile that is kept has no trace of it. A limit of the bytecode, the native stack or the memory that this
   compile meets is no error, as the program without that code may be within it; what comes after it is not looked at. }
 procedure CheckUnrunCode(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
   Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations; SourceMap: TGocciaSourceMap);
@@ -12567,6 +12849,7 @@ begin
     except
       on E: ECompileError do
         if (E is EEarlySyntaxError) and not (E is ELimitSyntaxError) then raise;
+      on EHeapExternalMemoryLimit do;
     end;
   finally
     FreeAndNil(LastModuleInfo);
