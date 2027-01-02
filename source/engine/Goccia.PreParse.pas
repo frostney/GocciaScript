@@ -372,7 +372,8 @@ type
 threadvar
   { checks a RegularExpressionLiteral's pattern and flags (§22.2.1.1 early errors): the error, or '' (Goccia.VM's
     RegExpValidateHook) }
-  PreParseRegExpCheck: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+  PreParseRegExpCheck: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+    out Transient: Boolean): UnicodeString;
 
 { pre-parses Src; on a syntax error returns False with the message and its 1-based line and column }
 function PreParseSource(const Src: UnicodeString; Goal: TParseGoal; Strict: Boolean; out Msg: string;
@@ -387,10 +388,13 @@ uses
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
 function CallPreParseRegExpCheck(const Pattern, Flags: UnicodeString): UnicodeString;
-var H: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+var
+  H: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+    out Transient: Boolean): UnicodeString;
+  Transient: Boolean;
 begin
   H := PreParseRegExpCheck;
-  Result := H(Pattern, Flags, True);
+  Result := H(Pattern, Flags, True, Transient);
 end;
 
 
@@ -1794,7 +1798,7 @@ begin
     except
       on E: Exception do
       begin
-        if IsEngineFault(E) then raise;
+        if IsEngineFault(E) or (E is EOutOfMemory) then raise;
         { the repetition-count limit is no early error (Goccia.RegExpV, ValidateLiteral) }
         if E is ERegExpQuantifierLimit then Msg := '' else Msg := UnicodeString(E.Message);
       end;

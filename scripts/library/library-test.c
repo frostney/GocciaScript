@@ -9,6 +9,10 @@
    <library> --case <n>` runs the one at place n of it, from 0 on, and ends with status 2 when there is none. */
 
 #define _GNU_SOURCE
+#ifdef __APPLE__
+#define _XOPEN_SOURCE 600 /* ucontext.h asks for it, */
+#define _DARWIN_C_SOURCE  /* and without this it hides the rest */
+#endif
 #define _WIN32_WINNT 0x0A00 /* a MinGW for an older Windows hides HeapOptimizeResources */
 #include <errno.h>
 #include <pthread.h>
@@ -30,14 +34,20 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <ucontext.h>
 #endif
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #include <malloc/malloc.h>
 #elif defined(__linux__)
 #include <fcntl.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <malloc.h>
 #include <netdb.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/utsname.h>
 #endif
 #if defined(__linux__) && defined(__x86_64__)
 #define HAS_JIT 1 /* where the engine compiles (docs/build-system.md, Shared Library) */
@@ -328,6 +338,177 @@ static void run_threads(int count, void *(*body)(void *)) {
   int i;
   for (i = 0; i < count; i++) start(&threads[i], body, (void *)(intptr_t)i);
   for (i = 0; i < count; i++) THREADS(pthread_join(threads[i], NULL));
+}
+
+/* ---- stacks of the program's own ---- */
+
+enum { KIB = 1024, SMALLEST_STACK = 128 * KIB };
+
+/* where a coroutine's stack lies from the thread's, and what is directly below it. Windows places a fiber's stack itself,
+   and guards it */
+enum place { BELOW_THE_THREAD, ABOVE_THE_THREAD };
+enum guard { GUARD_PAGE, NO_GUARD, LIKE_MALLOC, ANOTHER_STACK };
+
+struct coroutine {
+  void (*body)(void *);
+  void *data;
+  int ended;
+#ifdef _WIN32
+  void *fiber, *resumed_by;
+#else
+  ucontext_t itself, resumed_by;
+  char *memory, *low;
+  size_t mapped, size;
+#endif
+};
+
+#ifdef _WIN32
+static void CALLBACK coroutine_start(void *argument) {
+  struct coroutine *c = argument;
+  c->body(c->data);
+  c->ended = 1;
+  SwitchToFiber(c->resumed_by);
+}
+
+static struct coroutine *coroutine_with(size_t size, enum place place, enum guard guard, void (*body)(void *), void *data) {
+  struct coroutine *c = calloc(1, sizeof *c);
+  (void)place;
+  if (guard != GUARD_PAGE) fail("Windows has only fibers");
+  if (!c) fail("no memory");
+  c->body = body;
+  c->data = data;
+  c->fiber = CreateFiberEx(0, size, FIBER_FLAG_FLOAT_SWITCH, coroutine_start, c);
+  if (!c->fiber) fail("CreateFiberEx: error %lu", GetLastError());
+  return c;
+}
+
+/* runs c until it ends or is suspended */
+static void resume(struct coroutine *c) {
+  void *here = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH);
+  if (!here) fail("ConvertThreadToFiberEx: error %lu", GetLastError());
+  c->resumed_by = here;
+  SwitchToFiber(c->fiber);
+}
+
+static void suspend(struct coroutine *c) { SwitchToFiber(c->resumed_by); }
+
+static void end_coroutine(struct coroutine *c) {
+  if (!c->ended) fail("a coroutine was not over");
+  DeleteFiber(c->fiber);
+  free(c);
+}
+#else
+#ifdef __APPLE__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+/* makecontext passes ints only */
+static __thread struct coroutine *starting;
+
+static void coroutine_start(void) {
+  struct coroutine *c = starting;
+  c->body(c->data);
+  c->ended = 1;
+  swapcontext(&c->itself, &c->resumed_by);
+}
+
+/* maps `size` bytes that nobody may access at `hint`, or anywhere */
+static char *reserve(size_t size, char *hint) {
+  char *memory = mmap(hint, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (memory == MAP_FAILED) fail("mmap: %s", strerror(errno));
+  return memory;
+}
+
+/* above the frame of the caller, or below it */
+static char *reserve_at(size_t size, enum place place) {
+  char here;
+  int shift;
+  /* what the system has free differs. The nearest first, so that there is room beyond it for the next: macOS has only a
+     few GiB below a thread's stack */
+  for (shift = 25; shift <= 36; shift++) {
+    uintptr_t from = (uintptr_t)&here, distance = (uintptr_t)1 << shift;
+    char *hint, *memory;
+    if (place == BELOW_THE_THREAD && distance >= from) break;
+    hint = (char *)((place == ABOVE_THE_THREAD ? from + distance : from - distance) & ~(uintptr_t)0xffff);
+    memory = reserve(size, hint);
+    if ((memory > &here) == (place == ABOVE_THE_THREAD)) return memory;
+    munmap(memory, size);
+  }
+  /* Linux puts the main thread's stack at random up to 16 GiB below the end of the memory, on 64-bit ARM up to 1 GiB, now
+     and then with little room above it. The cases also run on a thread that has room */
+  if (place == BELOW_THE_THREAD) fail("no memory below the thread's stack");
+  /* not to the standard output: library-test.sh compares what a fault prints there */
+  fprintf(stderr, "  no %lu KiB above the thread's stack: below it instead\n", (unsigned long)(size / KIB));
+  return reserve_at(size, BELOW_THE_THREAD);
+}
+
+static struct coroutine *coroutine_with(size_t size, enum place place, enum guard guard, void (*body)(void *), void *data) {
+  const size_t GUARD = 64 * KIB, HEAP = 64 * 1024 * KIB;
+  struct coroutine *c = calloc(1, sizeof *c);
+  if (!c) fail("no memory");
+  c->size = size;
+  c->body = body;
+  c->data = data;
+  if (guard == LIKE_MALLOC) {
+    /* two heaps of glibc's malloc: each begins at a multiple of 64 MiB, and nobody may access the rest of the lower one */
+    c->mapped = 3 * HEAP;
+    c->memory = reserve(c->mapped, NULL);
+    c->low = (char *)(((uintptr_t)c->memory + 2 * HEAP - 1) & ~(uintptr_t)(HEAP - 1));
+    if (mprotect(c->low - HEAP, GUARD, PROT_READ | PROT_WRITE)) fail("mprotect: %s", strerror(errno));
+  } else if (guard == ANOTHER_STACK) {
+    /* a thread's stack directly below, mapped as the system does it, and its guard. A Linux before 6.7 makes one mapping
+       of both */
+#ifdef __APPLE__
+    const int MAP = MAP_PRIVATE | MAP_ANON | MAP_FIXED, TAG = VM_MAKE_TAG(VM_MEMORY_STACK);
+#else
+    const int MAP = MAP_PRIVATE | MAP_ANON | MAP_FIXED | MAP_STACK, TAG = -1;
+#endif
+    c->mapped = GUARD + GUARD + size;
+    c->memory = reserve_at(c->mapped, place);
+    c->low = c->memory + GUARD + GUARD;
+    if (mmap(c->memory + GUARD, GUARD, PROT_READ | PROT_WRITE, MAP, TAG, 0) == MAP_FAILED) fail("mmap: %s", strerror(errno));
+  } else {
+    /* another stack's memory can directly follow it */
+    c->mapped = GUARD + size + GUARD;
+    c->memory = reserve_at(c->mapped, place);
+    c->low = c->memory + GUARD;
+    if (mprotect(c->low + size, GUARD, PROT_READ | PROT_WRITE)) fail("mprotect: %s", strerror(errno));
+    if (guard == NO_GUARD && mprotect(c->memory, GUARD, PROT_READ | PROT_WRITE)) fail("mprotect: %s", strerror(errno));
+  }
+  if (mprotect(c->low, size, PROT_READ | PROT_WRITE)) fail("mprotect: %s", strerror(errno));
+  if (getcontext(&c->itself)) fail("getcontext: %s", strerror(errno));
+  c->itself.uc_stack.ss_sp = c->low;
+  c->itself.uc_stack.ss_size = size;
+  c->itself.uc_link = NULL;
+  makecontext(&c->itself, coroutine_start, 0);
+  return c;
+}
+
+/* runs c until it ends or is suspended */
+static void resume(struct coroutine *c) {
+  starting = c;
+  if (swapcontext(&c->resumed_by, &c->itself)) fail("swapcontext: %s", strerror(errno));
+}
+
+static void suspend(struct coroutine *c) {
+  if (swapcontext(&c->itself, &c->resumed_by)) fail("swapcontext: %s", strerror(errno));
+}
+
+static void end_coroutine(struct coroutine *c) {
+  if (!c->ended) fail("a coroutine was not over");
+  munmap(c->memory, c->mapped);
+  free(c);
+}
+#ifdef __APPLE__
+#pragma clang diagnostic pop
+#endif
+#endif
+
+/* runs body on a stack of its own, from beginning to end */
+static void run_on(size_t size, enum place place, void (*body)(void *), void *data) {
+  struct coroutine *c = coroutine_with(size, place, GUARD_PAGE, body, data);
+  resume(c);
+  end_coroutine(c);
 }
 
 /* the memory the process holds, in KiB: what grows when a thread or a load leaves something behind */
@@ -1015,14 +1196,18 @@ static goccia_status meddle(goccia_engine engine, void *data, const goccia_value
   return GOCCIA_OK;
 }
 
-static void define(goccia_engine engine, const char *name, goccia_function function, struct counter *data) {
+static void define_with(goccia_engine engine, const char *name, goccia_function function, void *data, goccia_clean_up clean_up) {
   goccia_value set = evaluate(engine, "(name, value) => { globalThis[name] = value; }"), none = {0}, arguments[2];
   WORKS(goccia_new_string, engine, name, GOCCIA_NUL_TERMINATED, &arguments[0]);
-  WORKS(goccia_new_function, engine, name, GOCCIA_NUL_TERMINATED, 2, function, data, data ? clean : NULL, &arguments[1]);
+  WORKS(goccia_new_function, engine, name, GOCCIA_NUL_TERMINATED, 2, function, data, clean_up, &arguments[1]);
   WORKS(goccia_call, engine, set, none, arguments, 2, NULL);
   lib.goccia_unref(arguments[0]);
   lib.goccia_unref(arguments[1]);
   lib.goccia_unref(set);
+}
+
+static void define(goccia_engine engine, const char *name, goccia_function function, struct counter *data) {
+  define_with(engine, name, function, data, data ? clean : NULL);
 }
 
 static goccia_error *elsewhere;
@@ -2742,7 +2927,7 @@ static void runs_inside_a_script(void) {
   goccia_error *error;
   pthread_t thread;
   uint64_t ticket;
-  int heard = 0;
+  int heard = 0, stalls = 0;
   config = config_with_files(0, 0);
   WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_NET, SIZED("api.example.com"));
   WORKS(goccia_config_set_instruction_limit, config, 3000000);
@@ -2818,12 +3003,23 @@ static void runs_inside_a_script(void) {
   lib.goccia_error_free(error);
   expect_nested(engine, "1 + 1", "result", "2");
   destroy(engine);
-  /* it has the time that its caller has left */
-  config = config_with_files(0, 0);
-  WORKS(goccia_config_set_time_limit, config, 1000);
-  engine = create_with(config);
-  expect_nested(engine, "for (;;) {}", "failureKind", "timeout");
-  destroy(engine);
+  /* it has the time that its caller has left, but for a part of it. On a machine that stalls the caller can use that up
+     too */
+  do {
+    config = config_with_files(0, 0);
+    WORKS(goccia_config_set_time_limit, config, 1000);
+    engine = create_with(config);
+    write_file(engine, "/child.js", "for (;;) {}");
+    error = NULL;
+    status = lib.goccia_run(engine, SIZED("/main.js"),
+                            SIZED("import { runScript } from 'goccia'; globalThis.got = runScript('/child.js').failureKind"),
+                            GOCCIA_SOURCE_AUTOMATIC, NULL, &error);
+    if (status == GOCCIA_OK) expect(engine, GOCCIA_OK, "got", "timeout");
+    else if (status != GOCCIA_TIMEOUT) fail("a nested run without an end gave %d", status);
+    else if (++stalls == 5) fail("the caller of a nested run never had time of its own left");
+    lib.goccia_error_free(error);
+    destroy(engine);
+  } while (status != GOCCIA_OK);
 }
 
 static long long now_ms(void) {
@@ -2886,17 +3082,20 @@ static void limits_of_the_whole(void) {
   unsigned long times;
   uint8_t *content;
   size_t length;
-  int i;
+  int i, tries;
   for (i = 0; i < 2; i++) {
     /* many short runs, and runs that never end */
     sprintf(child, "%s for (let n = 0; %s; n++);", BEGAN, i ? "true" : "n < 10000");
-    config = config_with_files(0, 0);
-    WORKS(goccia_config_set_time_limit, config, 1000);
-    before = now_ms();
-    times = without_end(config, child, GOCCIA_TIMEOUT);
-    before = now_ms() - before;
-    if (before < 900 || before > 3000) fail("a call with a limit of 1000 ms took %lld ms", before);
-    if (times < 2) fail("%lu nested runs began in 1000 ms", times);
+    /* the second run that never ends gets about 160 ms, and a machine can pause for longer than that: measure again */
+    for (tries = times = 0; times < 2; tries++) {
+      if (tries == (i ? 5 : 1)) fail("%lu nested runs began in 1000 ms, at try %d", times, tries);
+      config = config_with_files(0, 0);
+      WORKS(goccia_config_set_time_limit, config, 1000);
+      before = now_ms();
+      times = without_end(config, child, GOCCIA_TIMEOUT);
+      before = now_ms() - before;
+      if (before < 900 || before > 3000) fail("a call with a limit of 1000 ms took %lld ms", before);
+    }
     config = config_with_files(0, 0);
     WORKS(goccia_config_set_instruction_limit, config, 2000000);
     times = without_end(config, child, GOCCIA_INSTRUCTION_LIMIT);
@@ -2969,7 +3168,7 @@ static goccia_status keep(goccia_engine engine, struct kept *kept, const char *t
       return GOCCIA_OK;
     }
     /* what fits after it is no answer to the refusal: a value in its error, one that the script never sees, and a
-       smaller charge. How much room is left differs from system to system */
+       smaller charge (keep_until_the_limit leaves room for them, since a refused value counts as a refusal) */
     lib.goccia_error_value(*error, &thrown);
     if (lib.goccia_new_bytes(engine, (const uint8_t *)text, 100, &note, NULL) == GOCCIA_OK) {
       if (lib.goccia_set(engine, thrown, SIZED("note"), note, NULL) == GOCCIA_OK) kept->notes++;
@@ -3111,6 +3310,7 @@ static void keep_until_the_limit(const char *source, const char *call, void (*se
   sprintf(once, "%s(line)", call);
   set(engine, &kept);
   WORKS(goccia_held_count, engine, &held);
+  expect(engine, GOCCIA_OK, "globalThis.room = 'x'.repeat(20000); 1", "1");
   expect(engine, GOCCIA_OK, source, "RangeError true 100");
   if (kept.refused != GOCCIA_THROWN) fail("the refused charge returned %d", kept.refused);
   if (kept.bytes < 8 << 20 || kept.bytes > 16 << 20)
@@ -3121,6 +3321,11 @@ static void keep_until_the_limit(const char *source, const char *call, void (*se
   outcome = run(engine, once, strlen(once));
   if (outcome.status != GOCCIA_THROWN) fail("the refusal that nothing caught gave %d", outcome.status);
   free(outcome.text);
+  /* the lines leave from no room to a whole line's, which depends on what else the heap holds. Small charges take it,
+     and the script gives 20 KB back: too little for a line, enough for the values that `keep` makes at each refusal */
+  for (i = 0; lib.goccia_charge_host_memory(engine, 1000, NULL) == GOCCIA_OK; i++)
+    if (i == 200) fail("small charges fit after a line's was refused");
+  expect(engine, GOCCIA_OK, "room = undefined; 1", "1");
   /* each counts once: the eighth in a row ends the script */
   sprintf(again, "count = 0; while (count < 7) try { %s } catch { count++ } count", once);
   expect(engine, GOCCIA_OK, again, "7");
@@ -3685,6 +3890,381 @@ static goccia_status stop_the_outer_soon(goccia_engine engine, void *data, const
   start(&stopping, stop_soon, NULL);
   return GOCCIA_OK;
 }
+
+/* ---- cases: calls on other stacks than the thread's ---- */
+
+/* what ends a recursion: the calls of a script, a built-in's, deeply nested source, and a deeply nested pattern. Each has
+   to end with an error, however small the stack is */
+static void use_up_the_stack(goccia_engine engine) {
+  enum { DEEP = 200000 };
+  static const struct {
+    const char *before, *open, *after;
+  } NESTED[] = {{"", "[", ""}, {"", "(", ""}, {"", "{", ""}, {"", "x => ", "1"}, {"new RegExp('", "(", "')"}};
+  size_t i, k;
+  char *source;
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+  expect(engine, GOCCIA_OK, "{ const down = () => down() + 1; try { down(); } catch (error) { error.name } }", "RangeError");
+  expect(engine, GOCCIA_OK, "{ const down = () => [1].map(down); try { down(); } catch (error) { error.name } }", "RangeError");
+  expect(engine, GOCCIA_OK, "{ const down = (v) => JSON.stringify({ toJSON: down }); try { down(); } catch (error) { error.name } }",
+         "RangeError");
+  expect(engine, GOCCIA_OK, "{ let list = []; for (let i = 0; i < 100000; i++) { list = [list]; } try { JSON.stringify(list); } "
+         "catch (error) { error.name } }", "RangeError");
+  source = malloc(DEEP * 5 + 100);
+  if (!source) fail("no memory");
+  for (i = 0; i < sizeof NESTED / sizeof NESTED[0]; i++) {
+    struct outcome got;
+    size_t length = strlen(NESTED[i].open);
+    char *end = source + sprintf(source, "%s", NESTED[i].before);
+    for (k = 0; k < DEEP; k++) end = (char *)memcpy(end, NESTED[i].open, length) + length;
+    strcpy(end, NESTED[i].after);
+    got = run(engine, source, strlen(source));
+    if (got.status != (NESTED[i].before[0] ? GOCCIA_THROWN : GOCCIA_NOT_COMPILED) || !strstr(got.text, "Error: "))
+      fail("source with %d times \"%s\" returned %d: %.200s", DEEP, NESTED[i].open, got.status, got.text);
+    free(got.text);
+  }
+  free(source);
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+}
+
+/* how deep a recursion through a built-in gets */
+static double depth(goccia_engine engine) {
+  double deepest;
+  goccia_value value = evaluate(engine, "{ let deepest = 0; const down = (v, i, l, d = 1) => { deepest = d; [1].map(() => "
+                                        "down(0, 0, 0, d + 1)); }; try { down(); } catch {} deepest }");
+  WORKS(goccia_to_number, engine, value, &deepest);
+  lib.goccia_unref(value);
+  return deepest;
+}
+
+struct made {
+  goccia_engine engine;
+  double depth;
+};
+
+static void make_it(void *data) { ((struct made *)data)->engine = create(); }
+static void use_it(void *data) { use_up_the_stack(((struct made *)data)->engine); }
+static void measure_it(void *data) {
+  struct made *made = data;
+  made->depth = depth(made->engine);
+}
+static void free_it(void *data) { destroy(((struct made *)data)->engine); }
+
+/* the script gets as deep as `before` on the same stack */
+static void expect_depth(goccia_engine engine, double before, const char *after) {
+  double now = depth(engine);
+  if (now < before * 0.9 || now > before * 1.1) fail("a recursion was %g calls deep, and is %g after %s", before, now, after);
+}
+
+/* an engine made on one stack, used on another and freed on a third, and the limits of the thread's own stack
+   afterwards */
+static void *use_other_stacks(void *unused) {
+  static const size_t SIZES[] = {SMALLEST_STACK, 1024 * KIB, 8192 * KIB};
+  size_t i;
+  int place;
+  (void)unused;
+  for (place = BELOW_THE_THREAD; place <= ABOVE_THE_THREAD; place++)
+    for (i = 0; i < sizeof SIZES / sizeof SIZES[0]; i++) {
+      size_t size = SIZES[i];
+      struct made here, there;
+      double before, small;
+      make_it(&here);
+      before = depth(here.engine);
+      run_on(size, place, use_it, &here);
+      expect_depth(here.engine, before, "a call on another stack");
+      run_on(size, place, measure_it, &here);
+      small = here.depth;
+      if (small < 5) fail("a recursion on a stack of %lu KiB was only %g calls deep", (unsigned long)(size / KIB), small);
+      /* a larger one, which can take the place of the last */
+      run_on(16 * size, place, measure_it, &here);
+      if (here.depth < 4 * small) fail("%g calls deep on a stack 16 times as large as one with %g", here.depth, small);
+      run_on(size, place, make_it, &there);
+      use_it(&there);
+      expect_depth(there.engine, before, "being made on another stack");
+      run_on(size, place, use_it, &there);
+      run_on(size, place, free_it, &there);
+      expect_depth(here.engine, before, "another engine's end on another stack");
+      run_on(size, place, free_it, &here);
+    }
+  return NULL;
+}
+
+#if defined(__linux__)
+/* the same as on a Linux before 6.11, which does not answer for one address of the memory map */
+static void *use_other_stacks_of_old(void *unused) {
+  struct sock_filter filter[] = {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_ioctl, 0, 3),
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xC0686611, 0, 1), /* PROCMAP_QUERY */
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOTTY),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)};
+  struct sock_fprog program = {sizeof filter / sizeof filter[0], filter};
+  if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program)) fail("prctl: %s", strerror(errno));
+  return use_other_stacks(unused);
+}
+#endif
+
+static void other_stacks(void) {
+  pthread_t thread;
+  use_other_stacks(NULL);
+  start(&thread, use_other_stacks, NULL);
+  THREADS(pthread_join(thread, NULL));
+#if defined(__linux__)
+  start(&thread, use_other_stacks_of_old, NULL);
+  THREADS(pthread_join(thread, NULL));
+#endif
+}
+
+/* a thread with as little stack as the engine supports. glibc takes a thread's variables from it, 84 KiB in a program
+   linked with the library */
+static void *use_small_thread(void *unused) {
+  goccia_engine engine = create();
+  (void)unused;
+  use_up_the_stack(engine);
+  destroy(engine);
+  return NULL;
+}
+
+static void smallest_stack(void) {
+#ifdef _WIN32
+  HANDLE thread = CreateThread(NULL, SMALLEST_STACK, (LPTHREAD_START_ROUTINE)(void *)use_small_thread, NULL,
+                               STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+  if (!thread) fail("CreateThread: error %lu", GetLastError());
+  if (WaitForSingleObject(thread, INFINITE) != WAIT_OBJECT_0) fail("WaitForSingleObject: error %lu", GetLastError());
+  CloseHandle(thread);
+#else
+  pthread_attr_t attributes;
+  pthread_t thread;
+  size_t size = SMALLEST_STACK;
+#ifdef __linux__
+  size += 128 * KIB;
+#endif
+  THREADS(pthread_attr_init(&attributes));
+  THREADS(pthread_attr_setstacksize(&attributes, size));
+  THREADS(pthread_create(&thread, &attributes, use_small_thread, NULL));
+  THREADS(pthread_attr_destroy(&attributes));
+  THREADS(pthread_join(thread, NULL));
+#endif
+}
+
+/* a function of the program's that uses the library on a stack of its own, and one that another coroutine runs meanwhile */
+static const goccia_value NONE;
+
+struct elsewhere {
+  goccia_engine calling, other;
+  goccia_value function, object;
+  double depth;
+};
+
+static void call_again(void *data) {
+  struct elsewhere *e = data;
+  goccia_value value;
+  double number;
+  /* the engine whose script waits for this function, and another one */
+  WORKS(goccia_call, e->calling, e->function, NONE, NULL, 0, &value);
+  WORKS(goccia_to_number, e->calling, value, &number);
+  lib.goccia_unref(value);
+  if (number < 5) fail("a recursion in a callback was only %g calls deep", number);
+  e->depth = number;
+  use_up_the_stack(e->other);
+}
+
+static goccia_status call_elsewhere(goccia_engine engine, void *data, const goccia_value *self, const goccia_value *arguments,
+                                    size_t count, goccia_value *result, goccia_error **error) {
+  struct elsewhere *e = data;
+  (void)self, (void)error;
+  if (count != 1) fail("the function got %lu arguments", (unsigned long)count);
+  e->function = arguments[0];
+  run_on(1024 * KIB, ABOVE_THE_THREAD, call_again, e);
+  run_on(1024 * KIB, BELOW_THE_THREAD, call_again, e);
+  /* and on this one, after them */
+  WORKS(goccia_call, engine, e->function, NONE, NULL, 0, result);
+  return GOCCIA_OK;
+}
+
+#define DOWN "const down = () => { let deepest = 0; const next = (d) => { deepest = d; [1].map(() => next(d + 1)); }; " \
+             "try { next(1); } catch {} return deepest; }; "
+
+static void run_with_callback(void *data) {
+  struct elsewhere *e = data;
+  /* the thread's depth inside the callback and after it are those from before */
+  expect(e->calling, GOCCIA_OK, "{ " DOWN "const before = down(), inside = callElsewhere(down), after = down(); "
+         "inside > before * 0.8 && after > before * 0.9 && after < before * 1.1 ? 'as before' : [before, inside, after].join() }",
+         "as before");
+}
+
+static void callback_on_another_stack(void) {
+  struct elsewhere e;
+  e.calling = create();
+  e.other = create();
+  define_with(e.calling, "callElsewhere", call_elsewhere, &e, NULL);
+  run_with_callback(&e);
+  run_on(8192 * KIB, BELOW_THE_THREAD, run_with_callback, &e);
+  run_on(8192 * KIB, ABOVE_THE_THREAD, run_with_callback, &e);
+  destroy(e.calling);
+  destroy(e.other);
+}
+
+/* two coroutines in turn: the first waits in a callback while the second uses the same engine and one of its own */
+struct turn {
+  struct coroutine *first;
+  goccia_engine engine, own;
+  goccia_value function;
+  int waits;
+};
+
+static goccia_status wait_in_callback(goccia_engine engine, void *data, const goccia_value *self, const goccia_value *arguments,
+                                      size_t count, goccia_value *result, goccia_error **error) {
+  struct turn *turn = data;
+  (void)engine, (void)self, (void)result, (void)error;
+  if (count) turn->function = arguments[0];
+  turn->waits = 1;
+  suspend(turn->first);
+  turn->waits = 0;
+  return GOCCIA_OK;
+}
+
+static void first_in_turn(void *data) {
+  struct turn *turn = data;
+  expect(turn->engine, GOCCIA_OK, "{ " DOWN "const before = down(); waitInCallback(down); waitInCallback(down); const after = down(); "
+         "after > before * 0.9 && after < before * 1.1 ? 'as before' : [before, after].join() }", "as before");
+}
+
+static void second_in_turn(void *data) {
+  struct turn *turn = data;
+  goccia_value value;
+  double number;
+  if (!turn->waits) fail("the first coroutine does not wait");
+  WORKS(goccia_call, turn->engine, turn->function, NONE, NULL, 0, &value);
+  WORKS(goccia_to_number, turn->engine, value, &number);
+  lib.goccia_unref(value);
+  if (number < 5) fail("a recursion on the second coroutine was only %g calls deep", number);
+  use_up_the_stack(turn->own);
+}
+
+static void coroutines_in_turn(void) {
+  struct turn turn;
+  int place;
+  turn.engine = create();
+  turn.own = create();
+  turn.waits = 0;
+  define_with(turn.engine, "waitInCallback", wait_in_callback, &turn, NULL);
+  for (place = BELOW_THE_THREAD; place <= ABOVE_THE_THREAD; place++) {
+    turn.first = coroutine_with(1024 * KIB, place, GUARD_PAGE, first_in_turn, &turn);
+    resume(turn.first);
+    run_on(1024 * KIB, ABOVE_THE_THREAD, second_in_turn, &turn);
+    resume(turn.first);
+    run_on(256 * KIB, BELOW_THE_THREAD, second_in_turn, &turn);
+    second_in_turn(&turn);
+    resume(turn.first);
+    end_coroutine(turn.first);
+  }
+  destroy(turn.engine);
+  destroy(turn.own);
+}
+
+/* work that a script left, on another stack */
+static void run_pending_there(void *data) {
+  goccia_engine engine = *(goccia_engine *)data;
+  goccia_pending left = GOCCIA_PENDING_WORK;
+  while (left == GOCCIA_PENDING_WORK) {
+    WORKS(goccia_run_pending, engine, -1);
+    WORKS(goccia_pending_state, engine, &left, NULL);
+  }
+}
+
+static void pending_work_on_another_stack(void) {
+  goccia_engine engine = create();
+  int place;
+  for (place = BELOW_THE_THREAD; place <= ABOVE_THE_THREAD; place++) {
+    lib.goccia_unref(evaluate(engine, "globalThis.ended = ''; { const down = () => [1].map(down); setTimeout(() => { try { down(); } "
+                                      "catch (error) { globalThis.ended = error.name; } }, 1); } 1"));
+    run_on(1024 * KIB, place, run_pending_there, &engine);
+    expect(engine, GOCCIA_OK, "globalThis.ended", "RangeError");
+  }
+  destroy(engine);
+}
+
+#ifndef _WIN32
+/* a stack of which nothing tells where it ends */
+static void expect_refusal(goccia_status status, goccia_error **given) {
+  goccia_error *error = *given;
+  const char *message;
+  if (status != GOCCIA_REFUSED || !error) fail("a call on a stack without a guard returned %d", status);
+  message = lib.goccia_error_message(error, NULL);
+  if (!strstr(message, "PROT_NONE")) fail("the refusal says: %s", message);
+  lib.goccia_error_free(error);
+  *given = NULL;
+}
+
+static void refused_there(void *data) {
+  struct elsewhere *e = data;
+  goccia_engine none = 0;
+  goccia_error *error = NULL;
+  goccia_value value;
+  expect_refusal(lib.goccia_engine_new(NULL, &none, &error), &error);
+  if (none) fail("a refused goccia_engine_new gave an engine");
+  expect_refusal(lib.goccia_call(e->calling, e->function, NONE, NULL, 0, &value, &error), &error);
+  {
+    /* what is replaced is cleaned up there too, and what is refused leaves its data with the program */
+    static const char TAG;
+    struct log console = {0}, rejection = {0};
+    int attached = 0;
+    WORKS(goccia_on_console, e->calling, log_console, &console, clean_log);
+    WORKS(goccia_on_console, e->calling, NULL, NULL, NULL);
+    WORKS(goccia_attach, e->calling, e->object, &TAG, &attached, count_clean);
+    WORKS(goccia_attach, e->calling, e->object, &TAG, NULL, NULL);
+    if (console.cleaned != 1 || attached != 1) fail("cleaned up %d and %d times", console.cleaned, attached);
+    expect_refusal(lib.goccia_on_unhandled_rejection(e->calling, log_rejection, &rejection, clean_log, &error), &error);
+    if (rejection.cleaned) fail("the data of a refused callback was cleaned up");
+  }
+}
+
+static void free_there(void *data) { destroy(*(goccia_engine *)data); }
+
+static goccia_status refused_in_callback(goccia_engine engine, void *data, const goccia_value *self, const goccia_value *arguments,
+                                         size_t count, goccia_value *result, goccia_error **error) {
+  struct coroutine *c = coroutine_with(1024 * KIB, BELOW_THE_THREAD, NO_GUARD, refused_there, data);
+  (void)engine, (void)self, (void)arguments, (void)count, (void)result, (void)error;
+  resume(c);
+  end_coroutine(c);
+  return GOCCIA_OK;
+}
+
+static void stack_without_a_guard(void) {
+  goccia_engine engine = create();
+  double before = depth(engine);
+  struct elsewhere e = {.calling = engine, .function = evaluate(engine, "() => { globalThis.ran = 1; }"),
+                        .object = evaluate(engine, "({})")};
+  int guard;
+  for (guard = NO_GUARD; guard <= ANOTHER_STACK; guard++) {
+    struct coroutine *c;
+#ifdef __linux__
+    int major = 0, minor = 0;
+    struct utsname system;
+    if (uname(&system) || sscanf(system.release, "%d.%d", &major, &minor) != 2) fail("uname: %s", strerror(errno));
+    if (guard == ANOTHER_STACK && major * 100 + minor < 607) continue;
+#else
+    if (guard == LIKE_MALLOC) continue;
+#endif
+    c = coroutine_with(1024 * KIB, BELOW_THE_THREAD, guard, refused_there, &e);
+    resume(c);
+    end_coroutine(c);
+    expect(engine, GOCCIA_OK, "typeof ran", "undefined");
+    expect_depth(engine, before, "a refusal");
+  }
+  define_with(engine, "refusedInCallback", refused_in_callback, &e, NULL);
+  expect(engine, GOCCIA_OK, "refusedInCallback(); typeof ran", "undefined");
+  expect_depth(engine, before, "a refusal in a callback");
+  lib.goccia_unref(e.function);
+  lib.goccia_unref(e.object);
+  {
+    struct coroutine *c = coroutine_with(1024 * KIB, BELOW_THE_THREAD, NO_GUARD, free_there, &engine);
+    resume(c);
+    end_coroutine(c);
+  }
+}
+#endif
 
 static void limits_of_two_engines(void) {
   static goccia_engine outer, inner;
@@ -4835,6 +5415,14 @@ static const struct {
     {"several engines on a thread", several_engines_on_a_thread},
     {"an engine used in another one's callback", engine_in_a_callback},
     {"a stop and a time limit end their own engine's call", limits_of_two_engines},
+    {"calls on another stack than the thread's", other_stacks},
+    {"the smallest stack", smallest_stack},
+    {"a callback that calls from another stack", callback_on_another_stack},
+    {"two coroutines in turn", coroutines_in_turn},
+    {"pending work on another stack", pending_work_on_another_stack},
+#ifndef _WIN32
+    {"a stack without a guard page", stack_without_a_guard},
+#endif
     {"an engine stays on its thread", engine_stays_on_its_thread},
     {"values let go of on other threads", release_from_other_threads},
     {"several threads at the same time", threads_at_the_same_time},
@@ -4957,6 +5545,12 @@ static void *fail_in_a_clean_up(void *unused) {
   return NULL;
 }
 
+static void wait_there(void *data) {
+  struct turn *turn = data;
+  fault_settings = read_settings(); /* a fiber begins with Windows's own, which gcc's start had changed for the thread */
+  lib.goccia_unref(evaluate(turn->engine, "waitInCallback()"));
+}
+
 /* never returns: the process ends, or the program's own handler gets what `kind` is (library-test.sh has what is to come) */
 static void cause_fault(const char *kind, int guarded) {
   static char first[] = "first engine", second[] = "second engine";
@@ -4971,6 +5565,17 @@ static void cause_fault(const char *kind, int guarded) {
   other = create();
   WORKS(goccia_on_fault, engine, tell_fault, first, NULL);
   WORKS(goccia_on_fault, other, tell_fault, second, NULL);
+  if (!strcmp(kind, "of-the-order")) {
+    struct turn one = {.engine = engine}, another = {.engine = other};
+    define_with(engine, "waitInCallback", wait_in_callback, &one, NULL);
+    define_with(other, "waitInCallback", wait_in_callback, &another, NULL);
+    one.first = coroutine_with(1024 * KIB, ABOVE_THE_THREAD, GUARD_PAGE, wait_there, &one);
+    another.first = coroutine_with(1024 * KIB, BELOW_THE_THREAD, GUARD_PAGE, wait_there, &another);
+    resume(one.first);
+    resume(another.first);
+    resume(one.first); /* its callback returns, and the other's call is not over */
+    fail("the engine went on after calls that ended out of order");
+  }
   if (!strcmp(kind, "of-the-program")) {
     define(engine, "write_nowhere", write_nowhere, NULL);
     snprintf(source, sizeof source, "try { write_nowhere() } catch {}");

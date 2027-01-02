@@ -84,7 +84,7 @@ threadvar
 implementation
 
 uses
-  Classes, Goccia.TimingUtils, Goccia.TextSemantics, Goccia.OrderedStringMap, Goccia.Modules.Phases, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
+  Classes, Goccia.TimingUtils, Goccia.TextSemantics, Goccia.OrderedStringMap, Goccia.Modules.Phases, Goccia.Coverage.Hints, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
   Goccia.PreParse, Goccia.Lazy, Goccia.Snapshot, Goccia.Artifact, Goccia.Profiler.Compile, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
   Goccia.ThreadState, Goccia.Error.Messages, Goccia.NativeStackBounds;
 
@@ -330,6 +330,7 @@ begin
     Result.WarningUnsupportedFeatures := Pr.WarningUnsupported;
   end;
   Result.SourceType := SourceType;
+  Result.CollectCoverageHints := CompileCoverage;
 end;
 
 function ActivePipelineOptions(Module: Boolean): TGocciaSourcePipelineOptions;
@@ -449,7 +450,11 @@ begin
         Prog.Body.Delete(I);
         Continue;
       end;
-      if D <> nil then Prog.Body[I] := D;
+      if D <> nil then
+      begin
+        MoveIgnoreNext(Prog.CoverageHints, N.Span.StartOffset, D.Span.StartOffset);
+        Prog.Body[I] := D;
+      end;
     end;
   finally
     Prog.Body.OwnsObjects := True;
@@ -661,6 +666,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         RecordCompileFailure(E, Err, ErrName, Map);
       end;
     end;
@@ -687,12 +694,13 @@ end;
 { a module with lazy functions: as LazyParseAndCompile, goal 3 }
 function LazyParseAndCompileModule(const Source, FileName: UnicodeString; Id: Integer; var T: PFuncTemplate;
   var Info: TModuleInfo; var Err, ErrName: UnicodeString; out Ok: Boolean): Boolean;
-var PP: TPreParser; LS: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram;
+var PP: TPreParser; LS: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; SrcMark: Integer;
 begin
   Result := False;
   Ok := False;
   LS := nil;
   PP := nil;
+  SrcMark := LazySourceMark;
   try
     try
       { the scanner skips a hashbang as it is created, looking at the limits as it goes }
@@ -745,6 +753,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         RecordCompileFailure(E, Err, ErrName);
       end;
     end;
@@ -753,6 +763,8 @@ begin
     Prog.Free;
     P.Free;
     L.Free;
+    { a failed compile's templates are gone (CompileProgram), and with them every stub that read this source }
+    if not Ok then FreeLazySourcesFrom(SrcMark);
   end;
 end;
 
@@ -762,11 +774,13 @@ end;
 function LazyParseAndCompile(const Source, FileName: UnicodeString; var T: PFuncTemplate; var Err: UnicodeString;
   out Ok: Boolean): Boolean;
 var PP: TPreParser; LS: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; ErrName: UnicodeString;
+  SrcMark: Integer;
 begin
   Result := False;
   Ok := False;
   LS := nil;
   PP := nil;
+  SrcMark := LazySourceMark;
   try
     try
       { the scanner skips a hashbang as it is created, looking at the limits as it goes }
@@ -822,6 +836,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         if (E is EEarlySyntaxError) or (E is EHeapExternalMemoryLimit) then CompileFailKind := 1;
         RecordCompileFailure(E, Err, ErrName);
       end;
@@ -830,6 +846,8 @@ begin
     Prog.Free;
     P.Free;
     L.Free;
+    { a failed compile's templates are gone (CompileProgram), and with them every stub that read this source }
+    if not Ok then FreeLazySourcesFrom(SrcMark);
   end;
 end;
 
@@ -908,9 +926,13 @@ var St: PLazyStub; LS, PrevSrc: TLazySource; R: ^TLazyRec; L: TGocciaLexer; P: T
   NT: PFuncTemplate; SaveUp: array of TUpvalDesc; SaveUpNames: array of PStr; SaveName: PStr; SaveRange: TGocciaLazySourceText;
   Finder: TBodyFinder; IsMethod: Boolean; PrevModule: Integer;
   Arena, PrevArena: TGocciaASTArena; Msg, ErrorName: UnicodeString; TS0, TS1, TSa, TSb: Int64; RStart, RStop: Integer;
+  Head: TFuncTemplate; Mark: Integer;
+  Failed, Stopped: Boolean;
 begin
-  TS0 := GetNanoseconds;
   St := PLazyStub(T^.Lazy);
+  { a compile that failed on the source fails the same way again: its error, without a parse or a compile (#3005) }
+  if St^.Failed then Exit(ThrowError(St^.FailName, St^.FailMsg));
+  TS0 := GetNanoseconds;
   if St^.Src = nil then
   begin
     if St^.Bodies <> nil then Exit(ReadArtifactBody(T));
@@ -926,7 +948,10 @@ begin
   L := nil; P := nil; Finder := nil;
   Msg := '';
   ErrorName := 'SyntaxError';
+  Failed := False;
   IsMethod := R^.CStart >= 0;
+  Head := T^;
+  Mark := TemplateMark;
   Arena := TGocciaASTArena.Create;
   try
     try
@@ -1012,6 +1037,12 @@ begin
       on Ex: Exception do
       begin
         if IsEngineFault(Ex) then raise;
+        { nothing of what was compiled stays: the function waits for its next call as before }
+        T^ := Head;
+        FreeTemplatesFrom(Mark);
+        { the system had no memory for it: the run ends, as it does everywhere }
+        if Ex is EOutOfMemory then raise;
+        Failed := True;
         Msg := UnicodeString(Ex.Message);
         if Ex is EHeapExternalMemoryLimit then ErrorName := 'RangeError';
         { a first call deep in a recursion, which left the function too little native stack: any call's error there. Near
@@ -1023,17 +1054,28 @@ begin
         end;
         { the run's limits stopped the compile, or it failed after they were spent: the error is the abort's
           (RecordCompileFailure) }
-        if (Ex is ECompileStopped) or CompileStopDue(True) then
+        Stopped := (Ex is ECompileStopped) or CompileStopDue(True);
+        if Stopped then
         begin
           Msg := AbortErrorMessage;
           ErrorName := AbortErrorName;
+        end;
+        { the source's own error, which every later compile meets again: the parser's or the compiler's, not one the
+          run's limits, a memory refusal or the native stack left (a later call, a later run, may compile) }
+        if ((Ex is ECompileError) or (Ex is TGocciaError)) and not Stopped and
+           (Ex.Message <> SErrorNestingStackExhausted) and
+           not ((Ex is EEarlySyntaxError) and EEarlySyntaxError(Ex).Transient) then
+        begin
+          St^.Failed := True;
+          St^.FailName := ErrorName;
+          St^.FailMsg := Msg;
         end;
       end;
     end;
   finally
     Finder.Free;
     P.Free;
-    if L = LS.Lexer then
+    if (L <> nil) and (L = LS.Lexer) then
     begin
       LS.LexerBusy := False;
       L.Tokens.Reset;
@@ -1044,7 +1086,7 @@ begin
   TS1 := GetNanoseconds;
   Inc(LazyCompileCount);
   Inc(LazyCompileNs, TS1 - TS0);
-  if Msg <> '' then Exit(ThrowCompileError(ErrorName, Msg));
+  if Failed then Exit(ThrowCompileError(ErrorName, Msg));
   Result := True;
 end;
 
@@ -1102,9 +1144,11 @@ begin
       begin
         L := TGocciaLexer.Create(Source, FileName);
         L.StandardIdentifiers := True;
+        L.CollectComments := CompileCoverage;
         P := TGocciaParser.CreateFromLexer(L, FileName, nil);
         ModuleOptions(P);
         Prog := P.Parse;
+        if CompileCoverage then Prog.CoverageHints := L.TakeCoverageHints;
         L.Tokens.Clear;
       end;
       CompileParsedModule(Prog, FileName, Id, ModuleReturnLast, Locations, ProfileName, T, Info, Map);
@@ -1113,6 +1157,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         RecordCompileFailure(E, Err, ErrName, Map);
       end;
     end;
@@ -1147,12 +1193,14 @@ begin
         L := TGocciaLexer.Create(Source, FileName);
         L.HTMLComments := ProfileHTMLComments;   { B.1.1: Script, eval and Function code, under compat-annex-b }
         L.StandardIdentifiers := True;
+        L.CollectComments := CompileCoverage;
         P := TGocciaParser.CreateFromLexer(L, FileName, nil);   { source lines: built only if an error needs them }
         ScriptOptions(P);
         CompileFailKind := 1;
         { goal 4 (a direct eval in function code): the private names of its caller's classes are visible; the
           compiler checks each against the caller's bindings (AllPrivateIdentifiersValid) }
         if Goal = 4 then Prog := P.ParseUnchecked else Prog := P.Parse;
+        if CompileCoverage then Prog.CoverageHints := L.TakeCoverageHints;
         L.Tokens.Clear;
       end;
       if Assigned(Check) and not Check(Prog, Err) then
@@ -1179,6 +1227,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         if (E is EEarlySyntaxError) or (E is EHeapExternalMemoryLimit) then CompileFailKind := 1;
         RecordCompileFailure(E, Err, ErrName, Map);
       end;

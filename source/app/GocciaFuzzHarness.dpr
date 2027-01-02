@@ -1058,6 +1058,9 @@ begin
           Report('sandbox-shell', foMemoryLimit, E.Message);
         on E: ESandboxShellLimitError do
           Report('sandbox-shell', foMemoryLimit, E.Message);
+        { a RangeError for a script, as the frame limit is }
+        on E: ESandboxShellStackLow do
+          Report('sandbox-shell', foScriptThrow, E.Message);
         { fault-guard: reported as a finding, exit 1 (AFL_CRASH_EXITCODE) }
         on E: Exception do
         begin
@@ -1104,7 +1107,7 @@ begin
   SandboxShellMode := False;
   SeedDirectory := '';
   I := 1;
-  while I <= ParamCount do
+  while I <= LocaleParamCount do
   begin
     Arg := LocaleParamStr(I);
     if (Arg = '--verbose') or (Arg = '-v') then
@@ -1123,7 +1126,7 @@ begin
       SandboxShellMode := True
     else if Arg = '--write-heap-snapshot-seeds' then
     begin
-      if I < ParamCount then
+      if I < LocaleParamCount then
       begin
         Inc(I);
         SeedDirectory := LocaleParamStr(I);

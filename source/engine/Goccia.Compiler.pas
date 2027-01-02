@@ -24,6 +24,9 @@ type
   EEarlySyntaxError = class(ECompileError)
   public
     Line, Column: Integer;
+    { want of memory or of native stack while a regular expression literal was checked, not an error of the source: a
+      later compile may pass }
+    Transient: Boolean;
     constructor CreateAt(const Msg: UnicodeString; LineNo, ColumnNo: Integer);
   end;
   { a limit of the bytecode or the native stack, reported at the code that meets it as an early error is }
@@ -200,9 +203,9 @@ threadvar
 implementation
 
 uses
-  TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
+  TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Coverage.Hints, Goccia.Coverage.IgnoredCode, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
   Goccia.NativeLimits, Goccia.ThreadState, Goccia.ProcessEncoding, Goccia.Error.Messages, Goccia.NativeStackBounds,
-  Goccia.DiagnosticPaths, Goccia.StringHash;
+  Goccia.DiagnosticPaths, Goccia.EngineFault, Goccia.StringHash;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -304,24 +307,38 @@ procedure TExtentScan.LeavePart;
 begin
 end;
 
-{ the location of a node as Babel has it: an expression's from its first token to its last, a statement's as the
-  parser has it }
-function CovLocOf(N: TGocciaASTNode): TGocciaCoverageLoc;
-var Scan: TExtentScan; Sp: TGocciaSourceSpan;
+{ where a node is as Babel has it: an expression from its first token to its last, a statement as the parser has it }
+procedure CovExtentOf(N: TGocciaASTNode; out StartOffset, EndOffset: Integer);
+var Scan: TExtentScan;
 begin
-  Sp := N.Span;
-  if (Sp.Coordinates = nil) or not (N is TGocciaExpression) then Exit(CoverageLocOfSpan(Sp));
+  StartOffset := N.Span.StartOffset;
+  EndOffset := N.Span.EndOffset;
+  if (N.Span.Coordinates = nil) or not (N is TGocciaExpression) then Exit;
   Scan := TExtentScan.Create;
   try
-    Scan.Coords := Sp.Coordinates;
+    Scan.Coords := N.Span.Coordinates;
     Scan.Root := N;
-    Scan.Lo := Sp.StartOffset;
-    Scan.Hi := Sp.EndOffset;
+    Scan.Lo := StartOffset;
+    Scan.Hi := EndOffset;
     N.ForEachChild(Scan);
-    Result := CoverageLocOfOffsets(Sp, Scan.Lo, Scan.Hi);
+    StartOffset := Scan.Lo;
+    EndOffset := Scan.Hi;
   finally
     Scan.Free;
   end;
+end;
+
+function CovLocOf(N: TGocciaASTNode): TGocciaCoverageLoc;
+var StartOffset, EndOffset: Integer;
+begin
+  CovExtentOf(N, StartOffset, EndOffset);
+  Result := CoverageLocOfOffsets(N.Span, StartOffset, EndOffset);
+end;
+
+function CovStartOf(N: TGocciaASTNode): Integer;
+var EndOffset: Integer;
+begin
+  CovExtentOf(N, Result, EndOffset);
 end;
 
 procedure TSuspendScan.VisitChild(const ANode: TGocciaASTNode);
@@ -879,6 +896,8 @@ type
     { coverage: the JSX transform's map of the source (nil for a source nothing rewrote), through which each site is
       registered at the file's own line and column, as TranslateTemplatePositions does for the code's positions }
     CovSourceMap: TGocciaSourceMap;
+    { coverage: what the source's `istanbul ignore` comments leave out; nil without one }
+    CovIgnored: TGocciaCoverageIgnoredCode;
     DeclaringLexical: Boolean;      { HoistBlock's lexical declarations: DeclareInScope marks them }
     { strict-types: the type a simple catch parameter takes from the first typed var of its name in its block
       (B.3.4: that var's initializer stores into the parameter), recorded by the typed var walk (CollectVarNames)
@@ -964,8 +983,11 @@ type
     procedure NotePosition(N: TGocciaASTNode; Always: Boolean);
     { coverage: Istanbul's statement, branch and function sites (Goccia.Coverage) }
     function CovOn: Boolean;
+    function CovOnAt(Offset: Integer): Boolean;
+    function CovOnNode(N: TGocciaASTNode): Boolean;
+    function CovPathIgnored(N: TGocciaASTNode): Boolean;
     procedure CovCount(const Loc: TGocciaCoverageLoc; const OrderLine: Integer; const OrderColumn: Integer);
-    procedure CovCountInitializer(Init: TGocciaASTNode; Order: TGocciaASTNode);
+    procedure CovCountInitializer(Init, Order: TGocciaASTNode; DeclaratorStart: Integer);
     procedure CovCountFieldValue(Value: TGocciaExpression; MemberStart: Integer);
     procedure CovCountNode(N: TGocciaASTNode);
     procedure CovStatement(S: TGocciaASTNode);
@@ -1790,6 +1812,23 @@ begin
     TGocciaCoverageTracker.Instance.Enabled and CoverageCoversSource(SourceName);
 end;
 
+{ whether what starts at Offset is counted: no `istanbul ignore` comment leaves it out }
+function TCompiler.CovOnAt(Offset: Integer): Boolean;
+begin
+  Result := CovOn and ((CovIgnored = nil) or not CovIgnored.Ignores(Offset));
+end;
+
+function TCompiler.CovOnNode(N: TGocciaASTNode): Boolean;
+begin
+  Result := CovOn and ((CovIgnored = nil) or not CovIgnored.Ignores(CovStartOf(N)));
+end;
+
+{ whether the operand N of a conditional or a logical chain has no path in the branch: `istanbul ignore next` }
+function TCompiler.CovPathIgnored(N: TGocciaASTNode): Boolean;
+begin
+  Result := (CovIgnored <> nil) and CovIgnored.HasHint(N, chkNext);
+end;
+
 { a statement counter at Loc: the VM counts it each time execution reaches it }
 procedure TCompiler.CovCount(const Loc: TGocciaCoverageLoc; const OrderLine: Integer; const OrderColumn: Integer);
 var Idx: Integer; Order: TGocciaCoverageLoc;
@@ -1816,11 +1855,12 @@ begin
 end;
 
 { a declarator's initializer (Order, the declarator's pattern when it has one: Istanbul registers the initializer
-  on entering the declarator, ahead of whatever the pattern holds) }
-procedure TCompiler.CovCountInitializer(Init: TGocciaASTNode; Order: TGocciaASTNode);
+  on entering the declarator, ahead of whatever the pattern holds). It is the declarator's: a comment that leaves
+  out the initializer alone does not leave out its count }
+procedure TCompiler.CovCountInitializer(Init, Order: TGocciaASTNode; DeclaratorStart: Integer);
 var OrderLoc: TGocciaCoverageLoc;
 begin
-  if (Init = nil) or not CovOn then Exit;
+  if (Init = nil) or not CovOnAt(DeclaratorStart) then Exit;
   OrderLoc.StartLine := 0;
   OrderLoc.StartColumn := 0;
   if (Order <> nil) and (Order.Span.Coordinates <> nil) then OrderLoc := CovLocOf(Order);
@@ -1831,7 +1871,7 @@ end;
 procedure TCompiler.CovCountFieldValue(Value: TGocciaExpression; MemberStart: Integer);
 var OrderLoc: TGocciaCoverageLoc;
 begin
-  if (Value = nil) or not CovOn then Exit;
+  if (Value = nil) or not CovOnNode(Value) then Exit;
   { a field without an initializer has the parser's undefined, spanning a token of the member }
   if (Value is TGocciaLiteralExpression) and (TGocciaLiteralExpression(Value).Kind = lkUndefined) and
      (Value.Span.Text <> 'undefined') then Exit;
@@ -1846,7 +1886,7 @@ end;
   throw, try, if, for, for-in, for-of, while, do-while, switch, with, a labeled statement); declarations, blocks
   and the empty statement are not, and a declarator's initializer is (CompileVarDecl) }
 procedure TCompiler.CovStatement(S: TGocciaASTNode);
-var I, Start: Integer; Sp: TGocciaSourceSpan; Starts: array of Integer; Counted: Boolean;
+var I, Start: Integer; Sp: TGocciaSourceSpan; Counted: Boolean;
 begin
   if not CovOn then Exit;
   Sp := S.Span;
@@ -1863,20 +1903,13 @@ begin
     for I := 0 to High(CovDirectives) do
       if CovDirectives[I] = S then Exit;
   { the labels, outermost first: each is a LabeledStatement that runs through its body }
-  if (S is TGocciaStatement) and (TGocciaStatement(S).LabelCount > 0) then
-  begin
-    SetLength(Starts, TGocciaStatement(S).LabelCount);
-    Start := Sp.StartOffset;
-    for I := 0 to High(Starts) do
+  if S is TGocciaStatement then
+    for I := TGocciaStatement(S).LabelCount - 1 downto 0 do
     begin
-      Starts[I] := CoverageLabelStart(Sp, Start);
-      if Starts[I] < 0 then Starts[I] := Start;
-      Start := Starts[I];
+      Start := TGocciaStatement(S).LabelOffsets[I];
+      if CovOnAt(Start) then CovCount(CoverageLocOfOffsets(Sp, Start, Sp.EndOffset), 0, 0);
     end;
-    for I := High(Starts) downto 0 do
-      CovCount(CoverageLocOfOffsets(Sp, Starts[I], Sp.EndOffset), 0, 0);
-  end;
-  if Counted then CovCount(CoverageLocOfSpan(Sp), 0, 0);
+  if Counted and CovOnAt(Sp.StartOffset) then CovCount(CoverageLocOfSpan(Sp), 0, 0);
 end;
 
 function TCompiler.CovBranch(const BranchType: string; const Loc: TGocciaCoverageLoc;
@@ -1906,7 +1939,7 @@ end;
 procedure TCompiler.CovDefaultArg(const Start: TGocciaSourceSpan; StartOffset: Integer; Value: TGocciaExpression);
 var Locs: TGocciaCoverageLocArray; Sp: TGocciaSourceSpan; Whole, Closing: TGocciaCoverageLoc;
 begin
-  if not CovOn then Exit;
+  if not CovOnNode(Value) then Exit;
   Sp := Value.Span;
   if Sp.Coordinates = nil then Exit;
   if StartOffset < 0 then StartOffset := Start.StartOffset;
@@ -1926,24 +1959,12 @@ end;
 
 { a destructuring default (a = 1 in an object or array pattern): an AssignmentPattern, so a default-arg branch too }
 procedure TCompiler.CovPatternDefault(P: TGocciaAssignmentDestructuringPattern);
-var Start: Integer; Scan: TExtentScan;
+var Start: Integer;
 begin
   Start := P.Span.StartOffset;
-  if (P.Left <> nil) and (P.Left.Span.Coordinates <> nil) then
-  begin
-    { the target's first token (a member target's span starts at its last operator) }
-    Scan := TExtentScan.Create;
-    try
-      Scan.Coords := P.Left.Span.Coordinates;
-      Scan.Root := P.Left;
-      Scan.Lo := P.Left.Span.StartOffset;
-      Scan.Hi := P.Left.Span.EndOffset;
-      P.Left.ForEachChild(Scan);
-      Start := Scan.Lo;
-    finally
-      Scan.Free;
-    end;
-  end;
+  { the target's first token, a `(` around it included (a member target's span starts at its last operator) }
+  if (P.Left <> nil) and (P.Left.Span.Coordinates <> nil) then Start := CovStartOf(P.Left);
+  if (P.Left <> nil) and P.Left.HasParenRange then Start := Min(Start, P.Left.ParenStartOffset);
   CovDefaultArg(P.Right.Span, Start, P.Right);
 end;
 
@@ -1953,11 +1974,11 @@ end;
 procedure TCompiler.CovFunctionNote(const NodeSpan: TGocciaSourceSpan; StartOffset: Integer; const OwnName: string);
 begin
   PendingCovOn := False;
-  if not CovOn or (NodeSpan.Coordinates = nil) then Exit;
+  if StartOffset < 0 then StartOffset := NodeSpan.StartOffset;
+  if (NodeSpan.Coordinates = nil) or not CovOnAt(StartOffset) then Exit;
   PendingCovOn := True;
   PendingCovName := '';
   PendingCovSpan := NodeSpan;
-  if StartOffset < 0 then StartOffset := NodeSpan.StartOffset;
   PendingCovStart := StartOffset;
   PendingCovIdStart := -1;
   PendingCovIdEnd := -1;
@@ -2311,6 +2332,19 @@ begin
     raise EEarlySyntaxError.CreateAt(Msg, Node.Line, Node.Column)
   else
     raise EEarlySyntaxError.CreateAt(Msg, 0, 0);
+end;
+
+{ 13.2.7.2: a regular expression literal's pattern and flags are early errors. LimitIsError: a limit that the pattern
+  meets is one too }
+procedure CheckRegExpLiteral(E: TGocciaRegexLiteralExpression; LimitIsError: Boolean); noinline;
+var Msg: UnicodeString; Transient: Boolean; Error: EEarlySyntaxError;
+begin
+  if not Assigned(RegExpValidateHook) then Exit;
+  Msg := CallRegExpValidateHook(E.Pattern, E.Flags, LimitIsError, Transient);
+  if Msg = '' then Exit;
+  Error := EEarlySyntaxError.CreateAt(Msg, E.Line, E.Column);
+  Error.Transient := Transient;
+  raise Error;
 end;
 
 procedure RaiseLimitError(const Msg: UnicodeString; Node: TGocciaASTNode); noinline;
@@ -3360,6 +3394,7 @@ begin
   { a named function expression calls itself by its name, bound around it (CompileFuncExpr) }
   if (ffExpression in R^.Flags) and (R^.Name <> '') then ResolveUpval(FS, R^.Name);
   New(Stub);
+  Stub^.Failed := False;
   Stub^.Src := Src;
   Stub^.Id := Id;
   Stub^.CompileName := Name;
@@ -6615,7 +6650,7 @@ begin
   begin
     V := D.Variables[I];
     R := DeclareLocal(V.Name, True, D);
-    if CompileCoverage and V.HasInitializer then CovCountNode(V.Initializer);
+    if CompileCoverage and V.HasInitializer then CovCountInitializer(V.Initializer, nil, V.NameOffset);
     if V.HasInitializer then ExprToNamed(V.Initializer, R, V.Name)
     else Emit(Ins(opLoadUndef, R, 0, 0));
     MarkInitialized(V.Name);
@@ -7024,7 +7059,8 @@ begin
          R := FS.FreeReg;
          AllocReg;
          if CompileCoverage then
-           CovCountInitializer(TGocciaDestructuringDeclaration(S).Initializer, TGocciaDestructuringDeclaration(S).Pattern);
+           CovCountInitializer(TGocciaDestructuringDeclaration(S).Initializer, TGocciaDestructuringDeclaration(S).Pattern,
+             TGocciaDestructuringDeclaration(S).Pattern.Span.StartOffset);
          ExprTo(TGocciaDestructuringDeclaration(S).Initializer, R);
          BindPattern(TGocciaDestructuringDeclaration(S).Pattern, R, True, TGocciaDestructuringDeclaration(S).IsConst);
          FreeTo(R);
@@ -7117,7 +7153,8 @@ begin
     { Istanbul counts each declarator's initializer, before it runs }
     if CompileCoverage and V.HasInitializer then
     begin
-      if V.IsPattern then CovCountInitializer(V.Initializer, V.Pattern) else CovCountNode(V.Initializer);
+      if V.IsPattern then CovCountInitializer(V.Initializer, V.Pattern, V.Pattern.Span.StartOffset)
+      else CovCountInitializer(V.Initializer, nil, V.NameOffset);
     end;
     if V.IsPattern then
     begin
@@ -7220,7 +7257,7 @@ begin
 end;
 
 procedure TCompiler.CompileIf(S: TGocciaIfStatement);
-var FalseL: TJumpList; J, Br: Integer; Locs: TGocciaCoverageLocArray;
+var FalseL: TJumpList; J, Br, ThenPath, ElsePath: Integer; Locs: TGocciaCoverageLocArray;
   { B.3.3: a function declaration as a clause is a block of its own }
   procedure ClauseStmt(C: TGocciaASTNode);
   var One: TList<TGocciaASTNode>;
@@ -7242,25 +7279,33 @@ begin
   CheckStatementBody(S.Consequent, True, FS.Tpl^.IsStrict);
   CheckStatementBody(S.Alternate, True, FS.Tpl^.IsStrict);
   { Istanbul's if branch: two paths, the consequent (located at the whole statement) and the alternate, which it
-    counts without an else too (the empty block it adds, which has no location) }
+    counts without an else too (the empty block it adds, which has no location); `istanbul ignore if` and `else`
+    leave out one of them }
   Br := -1;
-  if CompileCoverage and CovOn then
+  ThenPath := 0;
+  ElsePath := 1;
+  if CompileCoverage and CovOnAt(S.Span.StartOffset) then
   begin
-    SetLength(Locs, 2);
-    Locs[0] := CoverageLocOfSpan(S.Span);
-    if Assigned(S.Alternate) then Locs[1] := CoverageLocOfSpan(S.Alternate.Span)
-    else FillChar(Locs[1], SizeOf(Locs[1]), 0);
-    Br := CovBranch('if', Locs[0], Locs);
+    if CovIgnored <> nil then
+      if CovIgnored.HasHint(S, chkIf) then begin ThenPath := -1; ElsePath := 0; end
+      else if CovIgnored.HasHint(S, chkElse) then ElsePath := -1;
+    SetLength(Locs, 2 - Ord((ThenPath < 0) or (ElsePath < 0)));
+    if ThenPath >= 0 then Locs[ThenPath] := CoverageLocOfSpan(S.Span);
+    if ElsePath >= 0 then
+      if Assigned(S.Alternate) then
+        Locs[ElsePath] := CoverageLocOfOffsets(S.Alternate.Span, LabeledStart(S.Alternate), S.Alternate.Span.EndOffset)
+      else FillChar(Locs[ElsePath], SizeOf(Locs[ElsePath]), 0);
+    Br := CovBranch('if', CoverageLocOfSpan(S.Span), Locs);
   end;
   if HasMatchCondition(S.Condition) then
   begin
     { the condition's pattern bindings are in scope for the consequent only }
     PushScope(False);
     MatchCondition(S.Condition, FalseL);
-    CovPath(Br, 0);
+    CovPath(Br, ThenPath);
     ClauseStmt(S.Consequent);
     PopMatchScope(FalseL, J);
-    if J >= 0 then CovPath(Br, 1);
+    if J >= 0 then CovPath(Br, ElsePath);
     if Assigned(S.Alternate) then
     begin
       if J < 0 then J := EmitJ(opJmp, 0, 0);
@@ -7270,22 +7315,22 @@ begin
     Exit;
   end;
   BranchFalse(S.Condition, FalseL);
-  CovPath(Br, 0);
+  CovPath(Br, ThenPath);
   ClauseStmt(S.Consequent);
   if Assigned(S.Alternate) then
   begin
     J := EmitJ(opJmp, 0, 0);
     PatchListHere(FalseL);
-    CovPath(Br, 1);
+    CovPath(Br, ElsePath);
     ClauseStmt(S.Alternate);
     PatchHere(J);
   end
-  else if Br >= 0 then
+  else if (Br >= 0) and (ElsePath >= 0) then
   begin
     { the false path counts too: the consequent jumps around it }
     J := EmitJ(opJmp, 0, 0);
     PatchListHere(FalseL);
-    CovPath(Br, 1);
+    CovPath(Br, ElsePath);
     PatchHere(J);
   end
   else
@@ -7644,15 +7689,22 @@ begin
 end;
 
 procedure TCompiler.CompileSwitch(S: TGocciaSwitchStatement);
-var D, T, I, K, DefaultIdx, Br: Integer; CaseJumps: array of Integer; JDefault: Integer; Bodies: array of Integer;
+var D, T, I, K, DefaultIdx, Br, Path: Integer; CaseJumps: array of Integer; JDefault: Integer; Bodies: array of Integer;
   Nodes: TList<TGocciaASTNode>; Locs: TGocciaCoverageLocArray;
 begin
   { Istanbul's switch branch: a path per case clause, default included }
   Br := -1;
-  if CompileCoverage and CovOn then
+  if CompileCoverage and CovOnAt(S.Span.StartOffset) then
   begin
     SetLength(Locs, S.Cases.Count);
-    for I := 0 to S.Cases.Count - 1 do Locs[I] := CoverageLocOfSpan(S.Cases[I].Span);
+    Path := 0;
+    for I := 0 to S.Cases.Count - 1 do
+      if CovOnAt(S.Cases[I].Span.StartOffset) then
+      begin
+        Locs[Path] := CoverageLocOfSpan(S.Cases[I].Span);
+        Inc(Path);
+      end;
+    SetLength(Locs, Path);
     Br := CovBranch('switch', CoverageLocOfSpan(S.Span), Locs);
   end;
   PushScope;
@@ -7697,13 +7749,18 @@ begin
   JDefault := EmitJ(opJmp, 0, 0);
   BeginLoop(nil, True);
   SetLength(Bodies, S.Cases.Count);
+  Path := 0;
   for I := 0 to S.Cases.Count - 1 do
   begin
     Bodies[I] := Here;
     if CaseJumps[I] >= 0 then PatchHere(CaseJumps[I]);
     if I = DefaultIdx then PatchHere(JDefault);
     { the clause's first statement, so a fall-through into it counts too }
-    CovPath(Br, I);
+    if (Br >= 0) and CovOnAt(S.Cases[I].Span.StartOffset) then
+    begin
+      CovPath(Br, Path);
+      Inc(Path);
+    end;
     StmtList(S.Cases[I].Consequent);
   end;
   if DefaultIdx < 0 then PatchHere(JDefault);
@@ -9166,7 +9223,7 @@ var Save, L, R: Integer; J: Integer; Op: TOp; V: TValue;
     counts its own path of the chain's one branch just before it is evaluated; a logical operand continues the chain }
   procedure Operand(X: TGocciaExpression);
   begin
-    if not CovChainActive then begin ExprTo(X, Dest); Exit; end;
+    if not CovChainActive or CovPathIgnored(X) then begin ExprTo(X, Dest); Exit; end;
     if (X is TGocciaBinaryExpression) and (TGocciaBinaryExpression(X).Operator in [gttAnd, gttOr, gttNullishCoalescing]) then
     begin
       CovInnerLogical := True;
@@ -9192,6 +9249,7 @@ var Save, L, R: Integer; J: Integer; Op: TOp; V: TValue;
   var Leaves: TList<TGocciaExpression>; Locs: TGocciaCoverageLocArray; I: Integer;
     procedure Collect(X: TGocciaExpression);
     begin
+      if CovPathIgnored(X) then Exit;
       if (X is TGocciaBinaryExpression) and (TGocciaBinaryExpression(X).Operator in [gttAnd, gttOr, gttNullishCoalescing]) then
       begin
         Collect(TGocciaBinaryExpression(X).Left);
@@ -9242,15 +9300,14 @@ begin
     if CompileCoverage then
     begin
       if CovInnerLogical then CovInnerLogical := False
-      else if CovOn then
+      else
       begin
         SavedActive := CovChainActive;
         SavedBranch := CovChainBranch;
         SavedNext := CovChainNext;
         OwnChain := True;
-        BeginChain;
-      end
-      else CovChainActive := False;
+        if CovOnNode(E) then BeginChain else CovChainActive := False;
+      end;
     end;
     case E.Operator of
       gttAnd: ShortCircuit(opJF);
@@ -9678,18 +9735,8 @@ begin
 end;
 
 procedure TCompiler.CompileNew(E: TGocciaNewExpression; Dest: Integer);
-var Base, Argc: Integer; Spread: Boolean; B: TGocciaExpression;
+var Base, Argc: Integer; Spread: Boolean;
 begin
-  { 13.3.10: an ImportCall is not a MemberExpression: new import(...) and new import(...).x are SyntaxErrors
-    (a parenthesized one is a primary expression) }
-  B := E.Callee;
-  while not B.Parenthesized do
-  begin
-    if B is TGocciaImportCallExpression then RaiseEarlyError('Cannot use new with import', B);
-    if B is TGocciaMemberExpression then B := TGocciaMemberExpression(B).ObjectExpr
-    else if B is TGocciaCallExpression then B := TGocciaCallExpression(B).Callee
-    else Break;
-  end;
   Base := FS.FreeReg;
   AllocRegs(2);
   ExprTo(E.Callee, Base);
@@ -10115,7 +10162,7 @@ begin
           { an accessor's own "use strict" directive (10.2.1.1: its code is strict mode code) }
           if HasUseStrictDirective(TGocciaGetterExpression(P.Accessor).Body) then PendingStrict := 1;
           NextSloppyEval := deuSloppyDirectEval in TGocciaGetterExpression(P.Accessor).DirectEvalUsage;
-          if CompileCoverage then CovFunctionNote(P.Accessor.Span, CoverageAccessorStart(P.Accessor.Span, P.Accessor.Span.StartOffset, 'get'), '');
+          if CompileCoverage then CovFunctionNote(P.Accessor.Span, P.StartOffset, '');
           T := Returning(TGocciaGetterExpression(P.Accessor).ReturnType).CompileFunction('get ' + P.StaticKey, NoParams, TGocciaGetterExpression(P.Accessor).Body,
             False, True, False, False, False, False);
           T^.SourceRange := TGocciaGetterExpression(P.Accessor).SourceRange;
@@ -10127,7 +10174,7 @@ begin
           ObjLiteralMethod := True;
           if HasUseStrictDirective(TGocciaSetterExpression(P.Accessor).Body) then PendingStrict := 1;
           NextSloppyEval := deuSloppyDirectEval in TGocciaSetterExpression(P.Accessor).DirectEvalUsage;
-          if CompileCoverage then CovFunctionNote(P.Accessor.Span, CoverageAccessorStart(P.Accessor.Span, P.Accessor.Span.StartOffset, 'set'), '');
+          if CompileCoverage then CovFunctionNote(P.Accessor.Span, P.StartOffset, '');
           T := CompileFunction('set ' + P.StaticKey, TGocciaSetterExpression(P.Accessor).Parameters,
             TGocciaSetterExpression(P.Accessor).Body, False, True, False, False, False, False);
           T^.SourceRange := TGocciaSetterExpression(P.Accessor).SourceRange;
@@ -10143,7 +10190,7 @@ begin
             ObjLiteralMethod := True;
             if HasUseStrictDirective(TGocciaGetterExpression(Pair.Value).Body) then PendingStrict := 1;
             NextSloppyEval := deuSloppyDirectEval in TGocciaGetterExpression(Pair.Value).DirectEvalUsage;
-            if CompileCoverage then CovFunctionNote(Pair.Value.Span, CoverageAccessorStart(Pair.Value.Span, Pair.Value.Span.StartOffset, 'get'), '');
+            if CompileCoverage then CovFunctionNote(Pair.Value.Span, P.StartOffset, '');
             T := Returning(TGocciaGetterExpression(Pair.Value).ReturnType).CompileFunction('get', NoParams, TGocciaGetterExpression(Pair.Value).Body,
               False, True, False, False, False, False);
             T^.SourceRange := TGocciaGetterExpression(Pair.Value).SourceRange;
@@ -10156,7 +10203,7 @@ begin
             ObjLiteralMethod := True;
             if HasUseStrictDirective(TGocciaSetterExpression(Pair.Value).Body) then PendingStrict := 1;
             NextSloppyEval := deuSloppyDirectEval in TGocciaSetterExpression(Pair.Value).DirectEvalUsage;
-            if CompileCoverage then CovFunctionNote(Pair.Value.Span, CoverageAccessorStart(Pair.Value.Span, Pair.Value.Span.StartOffset, 'set'), '');
+            if CompileCoverage then CovFunctionNote(Pair.Value.Span, P.StartOffset, '');
             T := CompileFunction('set', TGocciaSetterExpression(Pair.Value).Parameters,
               TGocciaSetterExpression(Pair.Value).Body, False, True, False, False, False, False);
             T^.SourceRange := TGocciaSetterExpression(Pair.Value).SourceRange;
@@ -10723,25 +10770,29 @@ begin
 end;
 
 procedure TCompiler.CompileConditional(C: TGocciaConditionalExpression; Dest: Integer);
-var J, Br: Integer; FalseL: TJumpList; Locs: TGocciaCoverageLocArray;
+var J, Br, ThenPath, ElsePath: Integer; FalseL: TJumpList; Locs: TGocciaCoverageLocArray;
 begin
   NoBareYield(C.Condition);
   SetLength(FalseL, 0);
   { Istanbul's cond-expr branch: the consequent and the alternate }
   Br := -1;
-  if CompileCoverage and CovOn then
+  ThenPath := 0;
+  ElsePath := 1;
+  if CompileCoverage and CovOnNode(C) then
   begin
-    SetLength(Locs, 2);
-    Locs[0] := CovLocOf(C.Consequent);
-    Locs[1] := CovLocOf(C.Alternate);
+    if CovPathIgnored(C.Consequent) then begin ThenPath := -1; ElsePath := 0; end;
+    if CovPathIgnored(C.Alternate) then ElsePath := -1;
+    SetLength(Locs, Ord(ThenPath >= 0) + Ord(ElsePath >= 0));
+    if ThenPath >= 0 then Locs[ThenPath] := CovLocOf(C.Consequent);
+    if ElsePath >= 0 then Locs[ElsePath] := CovLocOf(C.Alternate);
     Br := CovBranch('cond-expr', CovLocOf(C), Locs);
   end;
   BranchFalse(C.Condition, FalseL);
-  CovPath(Br, 0);
+  CovPath(Br, ThenPath);
   ExprTo(C.Consequent, Dest);
   J := EmitJ(opJmp, 0, 0);
   PatchListHere(FalseL);
-  CovPath(Br, 1);
+  CovPath(Br, ElsePath);
   ExprTo(C.Alternate, Dest);
   PatchHere(J);
 end;
@@ -10756,7 +10807,7 @@ end;
 
 procedure TCompiler.ExprTo(E: TGocciaExpression; Dest: Integer);
 var Save, R, J, J2, L: Integer; SE: TGocciaSequenceExpression;
-  I: Integer; F: TFuncState; Msg: UnicodeString; Here: Byte;
+  I: Integer; F: TFuncState; Here: Byte;
 begin
   if E = nil then begin Emit(Ins(opLoadUndef, Dest, 0, 0)); Exit; end;
   if PtrUInt(@Here) < StackFloor then RaiseStackExhausted(E);
@@ -10839,13 +10890,8 @@ begin
     CompilePrivateGet(TGocciaPrivateMemberExpression(E), Dest)
   else if E is TGocciaRegexLiteralExpression then
   begin
-    { 13.2.7.2: the pattern and flags are early errors; a limit that the pattern meets is none while Checking }
-    if Assigned(RegExpValidateHook) then
-    begin
-      Msg := CallRegExpValidateHook(TGocciaRegexLiteralExpression(E).Pattern, TGocciaRegexLiteralExpression(E).Flags,
-        not Checking);
-      if Msg <> '' then RaiseEarlyError(Msg, E);
-    end;
+    { a limit that the pattern meets is no error while Checking }
+    CheckRegExpLiteral(TGocciaRegexLiteralExpression(E), not Checking);
     Emit(Ins(opRegExp, Dest, EncodeRegExpFlags(TGocciaRegexLiteralExpression(E).Flags),
       AtomConst(TGocciaRegexLiteralExpression(E).Pattern)));
   end
@@ -12208,7 +12254,7 @@ begin
   end;
 end;
 
-function CompileLazyFunction(const Params: TGocciaParameterArray; Body: TGocciaASTNode; Stub: Pointer;
+function CompileLazyFunctionIn(const Params: TGocciaParameterArray; Body: TGocciaASTNode; Stub: Pointer;
   const SourceName: UnicodeString): PFuncTemplate;
 var C: TCompiler; Outer: TFuncState; OT: PFuncTemplate; St: PLazyStub; I: Integer;
 begin
@@ -12361,6 +12407,11 @@ begin
   MI := nil;
   if (C.Prof <> nil) and (SourceMap <> nil) then C.Prof.PushSourceMap(C.ProfName, SourceMap);
   try
+    if C.CovOn then
+    begin
+      if Prog.CoverageHints.IgnoreFile then TGocciaCoverageTracker.Instance.ExcludeFile(SourceName);
+      if Length(Prog.CoverageHints.Items) > 0 then C.CovIgnored := TGocciaCoverageIgnoredCode.Create(Prog);
+    end;
     { 16.1.1 / 19.2.1.1: import and export declarations belong to modules only }
     if Goal <> 3 then
       for I := 0 to Prog.Body.Count - 1 do
@@ -12510,6 +12561,7 @@ begin
     MI.Free;
     C.ModImportNames.Free;
     C.ModPublish.Free;
+    C.CovIgnored.Free;
     Nodes.Free;
     C.Free;
   end;
@@ -12543,13 +12595,43 @@ begin
   end;
 end;
 
+{ A compile that fails gives back every template it registered (#3005): no function, closure or frame refers to
+  them, and without this they stayed until the engine ended, a lazy function's at each call. An engine fault ends
+  the engine, which frees them then. }
 function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
   Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations;
   const ProfileSourceName: UnicodeString; SourceMap: TGocciaSourceMap): PFuncTemplate;
+var Mark: Integer;
 begin
-  if Prog.HoldsUnrunCode then
-    CheckUnrunCode(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, SourceMap);
-  Result := CompileOnce(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, ProfileSourceName, SourceMap, False);
+  Mark := TemplateMark;
+  try
+    if Prog.HoldsUnrunCode then
+      CheckUnrunCode(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, SourceMap);
+    Result := CompileOnce(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, ProfileSourceName, SourceMap,
+      False);
+  except
+    on E: Exception do
+    begin
+      if not IsEngineFault(E) then FreeTemplatesFrom(Mark);
+      raise;
+    end;
+  end;
+end;
+
+function CompileLazyFunction(const Params: TGocciaParameterArray; Body: TGocciaASTNode; Stub: Pointer;
+  const SourceName: UnicodeString): PFuncTemplate;
+var Mark: Integer;
+begin
+  Mark := TemplateMark;
+  try
+    Result := CompileLazyFunctionIn(Params, Body, Stub, SourceName);
+  except
+    on E: Exception do
+    begin
+      if not IsEngineFault(E) then FreeTemplatesFrom(Mark);
+      raise;
+    end;
+  end;
 end;
 
 { the managed threadvars of this unit, released when the thread ends (Goccia.ThreadCleanupRegistry): FPC does not

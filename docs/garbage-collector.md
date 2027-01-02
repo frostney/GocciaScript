@@ -315,10 +315,12 @@ refuses at the next safe point, not at the allocation
    below](#the-row-of-refusals).
 
 The error therefore lands at a loop head or a call rather than at the allocating expression, and an allocation-heavy
-native finishes before the refusal. Promise jobs whose handler is a built-in, and failed imports, run on without
-looking at a pending refusal and can pass the limit by more
-([#3747](https://github.com/frostney/GocciaScript/issues/3747)). Making the refusal's own error does not refuse again, and `LimitsDisarm` drops a
-refusal the run never reached a safe point for.
+native finishes before the refusal. A promise job whose handler is a built-in meets neither, so the job itself looks
+for a refusal, a spent time limit or a stop before it calls the handler
+([#3747](https://github.com/frostney/GocciaScript/issues/3747)): the error rejects the promise that the handler's
+result would have settled, and a callback that `queueMicrotask` queued throws it. A job that settles a promise with
+another promise, and one that loads an import, look too, and reject that promise. Making the refusal's own error does
+not refuse again, and `LimitsDisarm` drops a refusal the run never reached a safe point for.
 
 ### The row of refusals
 
@@ -385,11 +387,26 @@ ways:
   [#3669](https://github.com/frostney/GocciaScript/issues/3669)): it never copies its jobs, and settling a promise
   allocates nothing in proportion to its reactions.
 
-[ADR 0403](adr/0403-a-list-whose-owner-cannot-fail-grows-in-segments.md) has the choice between the two. Property slots
-are neither: an object's overflow slots and its shape's arrays grow without a reservation, so an object with many named
-properties can pass the limit by up to 14 % ([#3748](https://github.com/frostney/GocciaScript/issues/3748)). A mapped
-`arguments` object of more than 496 arguments reserves its slots and its shape's names before it is made, but not the
-index texts those names are nor the room the shape's arrays double into, so a very long one is part of that issue too.
+[ADR 0403](adr/0403-a-list-whose-owner-cannot-fail-grows-in-segments.md) has the choice between the two.
+
+An object's property slots are reserved as well, with its shape's names, flags and hash, each of which doubles
+([#3748](https://github.com/frostney/GocciaScript/issues/3748)). `ReserveProperty` (`Goccia.VM`)
+looks at an object of 64 properties or more (`WIDE_SHAPE_KEYS`), before an assignment, `Object.defineProperty`, a
+computed key, a class's public or private field or a global binding adds one, and for each property of an object that a
+spread, `JSON.parse` or another native builds from what the script gave it (`DefineOwnChecked`). Below 64, what grows
+is a small cell, and adding a property costs one comparison more. The engine's own set-up adds its properties with
+`DefineOwn`, which reserves nothing. An `arguments` object that becomes an ordinary one reserves its slots, its shape and
+the text of each index at once: a name stays for as long as the engine does, so a refusal after they are made could not
+give that memory back.
+
+Another prototype, other attributes of a property and the end of extensibility give such an object a new shape record,
+so that inline caches miss. The record takes the old one's arrays (`ShapeFork`), which are never made twice. A
+function's `prototype`, which goes before the properties that were added first, is made when the function is about to
+pass 64 properties, or at the next growth after that.
+
+Nothing can refuse a name its place in the table of all names, so that table doubles only once the larger one fits
+under the limit beside the old one (`AtomGrowsNow`). Until then it fills up further, and the names themselves use up the
+rest of the limit first.
 
 A concatenation's string buffer is reserved first
 (below), and when twice the result does not fit, before any collection or after the one that reserving the result runs,
@@ -529,14 +546,15 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 |---|---|
 | `--gc-stress` | Every nursery allocation runs a minor collection, and every eighth minor collection a major one too (`GCStress`) |
 | `GCStressAt` (`Goccia.Core`, set with `GCStress`) | N > 0: a single minor collection, at the Nth nursery allocation from then on, after which `GCStress` goes off; no major collection is forced meanwhile. `--gc-stress` collects at every allocation and so tenures each object at the allocation after its own: an object a normal run still has young when code copies it into a local, with an allocation between its making and that copy, is already old under `--gc-stress`, and the collection inside the window does not move it. A sweep over N puts the one collection at each point of a run while everything made before it is still young (`scripts/engine/new-field-init-collection-test.pas`). For one engine thread at a time; N counts only the nursery allocations through `AllocCell` that did not collect anyway, so code the JIT or the optimizing tier compiled before `GCStress` was set, which allocates inline, is not counted |
-| `--gc-verify` | Checks every root for a valid pointer as each collection scans it, that every old cell pointing into the nursery is remembered before each minor collection, and after each collection that no live cell points into the nursery or at a freed cell; after a minor collection it also fills the emptied nursery with `$DB`, so a pointer that was not updated meets a header no cell has (`GCVerify`). A failure prints the cell and field to stderr, then the `Engine fault:` diagnostic, and exits with status 70 |
+| `--gc-verify` | Before each minor collection, checks that every old cell pointing into the nursery is remembered and walks the nursery's cells; then, before the collection follows a nursery pointer, that it leads to the start of one of them: each root, each remembered cell's fields and each field of every cell the collection copies; of every old cell, when the collection before was refused memory and left cells in the nursery. A pointer to a cell a collection moved leads past the nursery's used part, or into the middle of a cell once the nursery has refilled; the write barrier, in the interpreter and in compiled code, also tests the nursery pointer it stores against the used part's end, the one test that catches such a pointer stored right after a collection, while the nursery is empty. Every test looks at the nursery's whole memory (`NurseryEnd`), also where a heap near its memory limit has lowered the bound that allocations keep to (`NurseryLimit`). After each collection, checks that no live cell points into the nursery or at a freed cell, and fills the emptied nursery with `$DB` (`GCVerify`). Not tested: the entries that weak collections, weak references and finalization registries visit. Not found: a pointer that by chance leads to the start of a new cell, and one whose run ends before the next collection when the barrier did not test its store: it went into a young cell, into an old cell already remembered, or into a root, or was copied into a cell together with other values. A failure prints the cell and field, or the root, to stderr, then the `Engine fault:` diagnostic, and exits with status 70 (`scripts/engine/gc-verify-stale-test.sh`; `scripts/engine/heap-verify-test.pas` plants a fault in each kind of field that the check of the whole heap reads) |
 | `GOCCIA_GC_LIVENESS=0` | A collection no longer clears the registers a frame does not read again, so every register of a live frame is a root again (`GCLiveOn`, read once per process at the first collection). A measurement aid: it shows what the clearing costs and which values only it frees ([ADR 0394](adr/0394-a-collection-keeps-only-the-registers-a-frame-still-reads.md)) |
 | `GOCCIA_NURSERY_KB=<n>` | A nursery of n KiB, so minor collections come every few kilobytes; `GOCCIA_NURSERY_MB` sets it in MiB. `Goccia.Engine` reads it once at start-up into `EngineNurseryBytes`, so every host's engines take it: `goccia` and `goccia --test`, GocciaRunner, GocciaTestRunner and the other applications, and the test262 host (`Goccia.Test262`). It wins over `GOCCIA_NURSERY_MB`. A value that is not a positive whole number, or is more than the build's `SizeInt` holds, leaves the default without a warning, so a stress run with a mistyped value runs unstressed: its JSON report's `memory.gc.collections` shows it |
 | `GOCCIA_GC_VERIFY=<any value>` | `--gc-verify` for every host. `Goccia.Engine` reads it once at start-up into `GCVerify`, so GocciaTestRunner and the other applications, which take no `--gc-verify`, verify the heap as `goccia --gc-verify` does, and so does the test262 host. The empty string leaves verification off |
 | `GOCCIA_HOST=1` | Installs the hidden `GocciaHost` object, whose `gc()` collects at once, for the regression scripts |
 
 `scripts/engine/gcstress.sh [KB]` runs the full stress pass and writes `build/engine/gcstress.txt`, printing the count of
-`OK` lines and every `BAD`, `FAIL`, `TIMEOUT` or `LEFT OUT` line (it needs `lwpt build engine testrunner`):
+`OK` lines and every `BAD`, `FAIL`, `TIMEOUT` or `LEFT OUT` line (it needs `lwpt build engine testrunner`, and
+`./fixtures/ffi/build.sh` for the FFI test files):
 
 1. Every Web Tooling digest bundle (`GOCCIA_WT_DIR`) and JetStream bundle (`GOCCIA_JS_DIR`) with `--gc-verify` under a nursery
    of KB KiB (default 256), plus the AWFY bundles (`GOCCIA_AWFY_DIR`, optional) without `--gc-verify`, whose heap walks

@@ -900,11 +900,17 @@
   // the depth a URL prints as URL {} and a URLSearchParams as [Object], as Node's do; a Headers prints whole. A URL's
   // parts print from depth 0 again, as Node's own util.inspect of them does
   const VIEWS = [], VIEW_URL = 0, VIEW_PARAMS = 1, VIEW_HEADERS = 2;
-  shared.consoleView = (test, view) => append(VIEWS, [test, view]);
+  // (a class's build that ran out of memory after this runs again: its view takes the first one's place)
+  shared.consoleView = (name, test, view) => {
+    let i = 0;
+    while (i < VIEWS.length && VIEWS[i][0] !== name) i++;
+    if (i === VIEWS.length) append(VIEWS, [name, test, view]);
+    else VIEWS[i] = [name, test, view];
+  };
   function renderView(v, ctor, tag, depth, kinds) {
     for (let i = 0; i < VIEWS.length; i++) {
-      if (!VIEWS[i][0](v)) continue;
-      const parts = VIEWS[i][1](v), kind = parts[0], list = parts[1];
+      if (!VIEWS[i][1](v)) continue;
+      const parts = VIEWS[i][2](v), kind = parts[0], list = parts[1];
       // (Node names a Headers so whatever its class, and the others by their class)
       const name = kind === VIEW_HEADERS ? 'Headers' : ctor !== null ? ctor : kind === VIEW_URL ? 'URL' : 'URLSearchParams';
       if (depth >= DEPTH && kind !== VIEW_HEADERS) {

@@ -64,6 +64,8 @@ if [[ "$engine" == --faults ]]; then
   # its callback takes longer than a write of the engine's own report may
   message="the engine's injected check failed"
   fault engine-check "first engine: $message"$'\n'"second engine: $message"
+  message='ECallOrder in <libgoccia>: a callback returned before a later call of its thread, on another stack, had ended'
+  fault of-the-order "first engine: $message"$'\n'"second engine: $message"
   "$loads$suffix" "$directory/$library" --out-of-memory
   for site in fetch-left fetch-ending; do
     GOCCIA_FAULT_INJECTION=slow@$site "$loads$suffix" "$directory/$library" --late-thread

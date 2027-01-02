@@ -558,7 +558,7 @@ var
     else
     begin
       Inc(I);
-      if I > ParamCount then
+      if I > LocaleParamCount then
         raise TCLIUsageError.Create(AName + ' requires a value');
       Result := ArgumentText(I);
     end;
@@ -611,7 +611,7 @@ var
 
 begin
   I := 1;
-  while I <= ParamCount do
+  while I <= LocaleParamCount do
   begin
     Argument := ArgumentText(I);
     RejectUnsupportedSettingArgument(Argument, TEST262_PROGRAM_NAME,

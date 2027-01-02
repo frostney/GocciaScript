@@ -34,6 +34,7 @@ type
     procedure TestModuleNameIsReadAsUTF8;
     procedure TestErrorsNameTheTextOfTheBytes;
     procedure TestEndOfOptionsMarker;
+    procedure TestUnpairedSurrogateIsRefused;
   public
     procedure SetupTests; override;
   end;
@@ -69,6 +70,8 @@ begin
     TestErrorsNameTheTextOfTheBytes);
   Test('What follows -- is positional, whatever it looks like',
     TestEndOfOptionsMarker);
+  Test('A path, a repeatable value and a scope with an unpaired surrogate are ' +
+    'refused, and a surrogate pair is kept', TestUnpairedSurrogateIsRefused);
 end;
 
 { AASCII's characters, then ATail, as the bytes of one argument }
@@ -807,6 +810,64 @@ begin
     end;
   finally
     Flag.Free;
+  end;
+end;
+
+{ A Windows command line can hold one. The list that keeps the argument would
+  hold U+FFFD in its place, which names another file. }
+procedure TGocciaArgumentsTests.TestUnpairedSurrogateIsRefused;
+const
+  REASON = ' (it has a character that the program''s text encoding lacks)';
+  PAIR = Char($D83D) + Char($DE00);
+  UNPAIRED: array[0..1] of Char = (Char($D800), Char($DC00));
+  { an exception's message is UTF-8 }
+  SHOWN = 'a' + Char($FFFD) + '.js';
+var
+  Repeatable: TRepeatableOption;
+  Scopes: TScopeListOption;
+  Options: TOptionArray;
+  Positionals: TStringList;
+  Surrogate: Char;
+  Name: string;
+  IsUsageError: Boolean;
+begin
+  Repeatable := TRepeatableOption.Create('global', 'Global');
+  Scopes := TScopeListOption.Create('allow-read', 'Allow read', '<path>');
+  try
+    SetLength(Options, 2);
+    Options[0] := Repeatable;
+    Options[1] := Scopes;
+    for Surrogate in UNPAIRED do
+    begin
+      Name := 'a' + Surrogate + '.js';
+      Expect<string>(ParseMessage([Name], Options, IsUsageError))
+        .ToBe('Invalid argument: ' + SHOWN + REASON);
+      Expect<string>(ParseMessage(['--', Name], Options, IsUsageError))
+        .ToBe('Invalid argument: ' + SHOWN + REASON);
+      Expect<string>(ParseMessage(['--global=' + Name], Options, IsUsageError))
+        .ToBe('Invalid value for --global: ' + SHOWN + REASON);
+      Expect<string>(ParseMessage(['--global', Name], Options, IsUsageError))
+        .ToBe('Invalid value for --global: ' + SHOWN + REASON);
+      Expect<string>(ParseMessage(['--allow-read=b.js,' + Name], Options,
+        IsUsageError)).ToBe('Invalid value for --allow-read: b.js,' + SHOWN +
+        REASON);
+    end;
+    Expect<Integer>(Repeatable.Values.Count).ToBe(0);
+    Expect<Integer>(Scopes.Scopes.Count).ToBe(0);
+
+    Name := 'a' + PAIR + '.js';
+    Positionals := ParseArguments([Name, '--global=' + Name,
+      '--allow-read=' + Name], Options);
+    try
+      Expect<string>(Positionals[0]).ToBe(Name);
+      Expect<string>(Repeatable.Values[0]).ToBe(Name);
+      Expect<string>(Scopes.Scopes[0]).ToBe(Name);
+    finally
+      Positionals.Free;
+    end;
+  finally
+    Scopes.Free;
+    Repeatable.Free;
   end;
 end;
 

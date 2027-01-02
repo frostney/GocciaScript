@@ -46,9 +46,10 @@ for t in "${tests[@]}"; do
 done
 STEP
 
-# For platform-test.sh's heap-verification step: it runs with --gc-verify, which only the goccia host takes.
-if [[ $ENGINE_TARGET == i386-win32 ]]; then
-step "Build the engine (i386-win32)" <<'STEP'
+# For platform-test.sh's command-line step, and its heap-verification step on i386-win32: that runs with --gc-verify,
+# which only the goccia host takes.
+if [[ $ENGINE_TARGET == *-win* ]]; then
+step "Build the engine (Windows)" <<'STEP'
 lwpt build --mode release engine
 STEP
 fi

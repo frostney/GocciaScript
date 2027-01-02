@@ -1,4 +1,13 @@
 import type { CodeSample, OutputLine } from "@/lib/home";
+import {
+  BATCH,
+  failed,
+  outputLines,
+  printed,
+  type RunOption,
+  type RunSample,
+  type SandboxFile,
+} from "@/lib/run-sample";
 import { LLM_CALL_TOKENS } from "@/lib/tool-call-comparison";
 import type { SandboxRunRequest } from "@/lib/wasm-worker-protocol";
 
@@ -14,64 +23,17 @@ export const SANDBOX_INTRO =
 export const SANDBOX_DESCRIPTION =
   "Run code that a model or a customer wrote, on copies of the files you name and with limits on files, network, time and memory.";
 
-/** What one run printed, and the code it exited with. */
-export type RunOutput = { stdout: string; stderr: string; exitCode: number };
+/** A value of the limit, by what follows the script's name on the command
+ *  line. */
+export type CommandOption = RunOption & { args: readonly string[] };
 
-export type SandboxFile = {
-  name: string;
-  language: "ts" | "json" | "text";
-  text: string;
-};
-
-/** A value of the limit, with what the script prints under it. */
-export type RunOption = {
-  label: string;
-  /** What follows the script's name on the command line. */
-  args: readonly string[];
-  output: RunOutput;
-};
-
-/** A script with its files, the first of which is run. */
-export type RunSample = {
-  id: string;
-  files: readonly SandboxFile[];
-  options: readonly [RunOption, ...RunOption[]];
-  /** What the options are, when there are several. */
-  choice?: string;
-};
-
-export type Limit = RunSample & {
+export type Limit = RunSample<CommandOption> & {
   label: string;
   flags: readonly string[];
   text: string;
 };
 
-const printed = (stdout: string): RunOutput => ({
-  stdout,
-  stderr: "",
-  exitCode: 0,
-});
-const failed = (stderr: string): RunOutput => ({
-  stdout: "",
-  stderr,
-  exitCode: 1,
-});
-
-const BATCH: SandboxFile = {
-  name: "batch.json",
-  language: "json",
-  text: `{
-  "batch": [
-    { "id": "t-101", "amount": 120 },
-    { "id": "t-102", "amount": 95 },
-    { "id": "t-103", "amount": 910 },
-    { "id": "t-104", "amount": 140 }
-  ]
-}
-`,
-};
-
-export const TASK: RunSample = {
+export const TASK: RunSample<CommandOption> = {
   id: "task",
   files: [
     {
@@ -266,14 +228,14 @@ console.log(\`\${orders.length} orders in memory\`);
   },
 ];
 
-export const commandLine = ({ files }: RunSample, { args }: RunOption) =>
+export const commandLine = ({ files }: RunSample, { args }: CommandOption) =>
   ["GocciaRunner", files[0].name, ...args].join(" ");
 
 /** What the page asks the engine for: the first file run with the option, and
  *  each file with the text the page has for it now. */
 export const sandboxRequest = (
   { files }: Pick<RunSample, "files">,
-  { args }: Pick<RunOption, "args">,
+  { args }: Pick<CommandOption, "args">,
   textOf = (file: SandboxFile) => file.text,
 ): SandboxRunRequest => ({
   kind: "sandbox",
@@ -285,33 +247,9 @@ export const sandboxRequest = (
 });
 const ALLOW_NET = "--allow-net=";
 
-/** The lines a run printed, coloured by what they say: standard error of a
- *  failed run, and the lines of a diff. */
-export function outputLines({
-  stdout,
-  stderr,
-  exitCode,
-}: RunOutput): OutputLine[] {
-  const lines = (text: string) =>
-    text.trimEnd() === "" ? [] : text.trimEnd().split("\n");
-  return [
-    ...lines(stdout).map((text): OutputLine => {
-      if (/^(---|\+\+\+|@@) /.test(text)) return { text, tone: "dimmed" };
-      if (text.startsWith("+")) return { text, tone: "passed" };
-      return { text };
-    }),
-    ...lines(stderr).map(
-      (text): OutputLine => ({
-        text,
-        tone: exitCode === 0 ? "dimmed" : "failed",
-      }),
-    ),
-  ];
-}
-
 export const HOSTS_TITLE = "Call it from your program";
 export const HOSTS_TEXT =
-  "Start one `GocciaRunner` for each script and check its exit code. `0` means everything went well. `1` means the script failed, hit a limit or couldn't have its changes written back. `2` means nothing ran, and `70` means the engine itself failed. You'll find the reason on standard error. `GocciaRunner` is an example of what your own program can do when it embeds the engine, and the [sandbox guide](/docs/sandbox) has the details.";
+  "Start one `GocciaRunner` for each script and check its exit code. `0` means everything went well. `1` means the script failed, hit a limit or couldn't have its changes written back. `2` means nothing ran, and `70` means the engine itself failed. You'll find the reason on standard error. `GocciaRunner` is an example of what your own program can do when it embeds the engine, and the [sandbox guide](/docs/sandbox) has the details. In a Node, Bun or browser program, you can use [the npm package](/webassembly) instead.";
 
 const HOST_OUTPUT: readonly OutputLine[] = outputLines(TASK.options[0].output);
 

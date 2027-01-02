@@ -6,37 +6,77 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.SourcePipeline, Goccia.AST.Node, Goccia.Token,
   Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, Goccia.CLI.ConfigFile, CLI.Options, CLI.Units,
-  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding, Goccia.EngineFault, Goccia.UnicodeStringList;
+  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding, Goccia.ConsoleStreams, Goccia.EngineFault, Goccia.UnicodeStringList;
 
 type
+  { GOCCIA_SAMPLE: every millisecond, the function of the innermost frame of the thread that runs the script. The
+    frame stack and its count are thread variables, so the sampler reads that thread's copies through the
+    addresses it took on that thread (TopAt, Base): its own copies are empty (#3713). A run's one engine never
+    leaves that thread, so the addresses stay its own (a change of engine would move them: docs/several-engines.md) }
   TSampler = class(TThread)
+    TopAt: PInteger;
+    Base: PFrame;
     procedure Execute; override;
   end;
 
 var
   SampleTpl: array of Pointer;
   SampleCount: array of Integer;
-  SampleN, SampleTotal, SampleGC: Integer;
+  SampleN, SampleTotal, SampleHit: Integer;
+  Sampler: TSampler;
+  { held by the sampler or the watchdog while it reads the run's frames and templates, and from the program's end on by
+    the thread that ends it (KeepRunReadersOut) }
+  RunReadLock: TRTLCriticalSection;
+
+{ An exit procedure, so before the units' finalization frees the frames and templates, however the program ends: waits
+  until the sampler has taken its sample, and keeps both readers out for good. A watchdog that came first never gives
+  the lock back, as it ends the process with its own status }
+procedure KeepRunReadersOut;
+begin
+  EnterCriticalSection(RunReadLock);
+end;
+
+{ on the thread that runs the script, before the first reader starts }
+procedure PrepareRunReaders;
+begin
+  InitCriticalSection(RunReadLock);
+  AddExitProc(KeepRunReadersOut);
+end;
+
+procedure TakeSample(TopAt: PInteger; Base: PFrame);
+var T: Pointer; I, F: Integer;
+begin
+  Inc(SampleTotal);
+  { the count read before and after the frame: a sample whose count moved meanwhile is left out. A frame the run
+    replaced at the same depth between the two reads gives the function of one of its frames there }
+  ReadBarrier;
+  F := TopAt^;
+  if (F <= 0) or (F > FRAME_CAP) then Exit;
+  T := PFrame(PByte(Base) + PtrInt(F - 1) * SizeOf(TFrame))^.Tpl;
+  ReadBarrier;
+  if (T = nil) or (TopAt^ <> F) then Exit;
+  Inc(SampleHit);
+  I := 0;
+  while (I < SampleN) and (SampleTpl[I] <> T) do Inc(I);
+  if I = SampleN then
+  begin
+    if SampleN >= Length(SampleTpl) then begin SetLength(SampleTpl, SampleN * 2 + 256); SetLength(SampleCount, SampleN * 2 + 256); end;
+    SampleTpl[I] := T; SampleCount[I] := 0; Inc(SampleN);
+  end;
+  Inc(SampleCount[I]);
+end;
 
 procedure TSampler.Execute;
-var T: Pointer; I, F: Integer;
 begin
   while not Terminated do
   begin
     Sleep(1);
-    Inc(SampleTotal);
-    F := FrameTop;
-    if (F <= 0) or (F > FRAME_MAX) then Continue;
-    T := FrameAt(F - 1)^.Tpl;
-    if T = nil then Continue;
-    I := 0;
-    while (I < SampleN) and (SampleTpl[I] <> T) do Inc(I);
-    if I = SampleN then
-    begin
-      if SampleN >= Length(SampleTpl) then begin SetLength(SampleTpl, SampleN * 2 + 256); SetLength(SampleCount, SampleN * 2 + 256); end;
-      SampleTpl[I] := T; SampleCount[I] := 0; Inc(SampleN);
+    EnterCriticalSection(RunReadLock);
+    try
+      TakeSample(TopAt, Base);
+    finally
+      LeaveCriticalSection(RunReadLock);
     end;
-    Inc(SampleCount[I]);
   end;
 end;
 
@@ -297,10 +337,14 @@ begin
   ReportTests(Engine, R, Limits);
 end;
 
+{ ends the sampler, whose arrays it reads, and prints what it counted }
 procedure ReportSamples;
 var I, J, Best: Integer; T: PFuncTemplate; Nm: UnicodeString;
 begin
-  WriteLn(ErrOutput, 'samples ', SampleTotal, ' in minor GC ', SampleGC);
+  Sampler.Terminate;
+  Sampler.WaitFor;
+  FreeAndNil(Sampler);
+  WriteLn(ErrOutput, 'samples ', SampleTotal, ', ', SampleHit, ' in a function');
   for J := 1 to 30 do
   begin
     Best := -1;
@@ -315,28 +359,141 @@ begin
   end;
 end;
 
+const
+  { the innermost frames the watchdog prints, and how many times it reads them before it settles for the ones that
+    held still }
+  WATCHDOG_FRAMES = 25;
+  WATCHDOG_READS = 64;
+  { GOCCIA_WATCHDOG's largest value: Sleep takes the milliseconds as an Integer }
+  WATCHDOG_MAX_SECONDS = High(Integer) div 1000;
+
 type
+  TSeenFrame = record
+    Tpl: PFuncTemplate;
+    PC: Integer;
+  end;
+  TSeenFrames = array[0..WATCHDOG_FRAMES - 1] of TSeenFrame;
+
+  { GOCCIA_WATCHDOG=N: N seconds after the run starts, the frames of the thread that runs the script, then exit 9.
+    The frame stack and its count are thread variables, so the watchdog reads that thread's copies through the
+    addresses it took on that thread (TopAt, Base): its own copies are empty (#3701). As the sampler's, they stay
+    the run's one engine's (TSampler). The frames never move, and the run goes on while they are read }
   TWatchdog = class(TThread)
     Secs: Integer;
+    TopAt: PInteger;
+    Base: PFrame;
     procedure Execute; override;
   end;
 
+{ the Count innermost frames below Top, innermost first }
+procedure CopyFrames(Base: PFrame; Top, Count: Integer; out Into: TSeenFrames);
+var I: Integer; F: PFrame;
+begin
+  for I := 0 to Count - 1 do
+  begin
+    F := PFrame(PByte(Base) + PtrInt(Top - 1 - I) * SizeOf(TFrame));
+    Into[I].Tpl := F^.Tpl;
+    Into[I].PC := F^.PC;
+  end;
+end;
+
+{ The run's innermost frames, read from the watchdog's thread while the run goes on: each frame twice, with the count
+  read before, between and after. A read settles when the count held still and both copies agree; a frame the run
+  wrote in between is then read again. When no read settles (a run that calls and returns as fast as it is read),
+  Seen keeps the frames of the last read that both copies agree on and no count fell below, and Result is False.
+  Total is the count. }
+function ReadRunFrames(TopAt: PInteger; Base: PFrame; out Seen: TSeenFrames; out Shown, Total: Integer): Boolean;
+var Again: TSeenFrames; T1, T2, T3, N, I, Low, Attempt: Integer; Same: Boolean;
+begin
+  Result := False;
+  Shown := 0;
+  Total := 0;
+  for Attempt := 1 to WATCHDOG_READS do
+  begin
+    ReadBarrier;
+    T1 := TopAt^;
+    if (T1 < 0) or (T1 > FRAME_CAP) then Continue;
+    N := Min(T1, WATCHDOG_FRAMES);
+    CopyFrames(Base, T1, N, Seen);
+    ReadBarrier;
+    T2 := TopAt^;
+    CopyFrames(Base, T1, N, Again);
+    ReadBarrier;
+    T3 := TopAt^;
+    Total := T3;
+    { the frames that held still in this read: below every count, the same in both copies }
+    Low := Min(T1, Min(T2, T3));
+    Same := (T1 = T2) and (T2 = T3);
+    Shown := 0;
+    for I := 0 to N - 1 do
+      if (T1 - 1 - I < Low) and (Seen[I].Tpl = Again[I].Tpl) and (Seen[I].PC = Again[I].PC) then
+      begin
+        Seen[Shown] := Seen[I];
+        Inc(Shown);
+      end
+      else
+        Same := False;
+    if Same then Exit(True);
+    Sleep(1);
+  end;
+end;
+
 procedure TWatchdog.Execute;
-var I, L: Integer; Nm: UnicodeString;
+var Seen: TSeenFrames; Shown, Total, I, P, L: Integer; T: PFuncTemplate; Nm, Unsteady: UnicodeString;
 begin
   Sleep(Secs * 1000);
-  WriteLn(ErrOutput, 'watchdog: ', FrameTop, ' frames');
-  for I := FrameTop - 1 downto Max(0, FrameTop - 25) do
+  { a run that has ended keeps the lock, and its own status; from here on the status is the watchdog's }
+  EnterCriticalSection(RunReadLock);
+  if ReadRunFrames(TopAt, Base, Seen, Shown, Total) then
+    Unsteady := ''
+  else
+    Unsteady := UnicodeString(Format(', changing while they were read; the %d that held still:', [Shown]));
+  { each line takes the stream's lock, as the run writes on; one that cannot be written is dropped, so that the
+    watchdog ends the run even when stderr is closed }
+  WriteConsoleLine(True, UnicodeString(Format('watchdog: %d frames', [Total])) + Unsteady);
+  for I := 0 to Shown - 1 do
   begin
-    L := -1;
-    if (FrameAt(I)^.Tpl <> nil) and (FrameAt(I)^.PC > 0) and (FrameAt(I)^.PC - 1 < Length(FrameAt(I)^.Tpl^.Lines)) then
-      L := FrameAt(I)^.Tpl^.Lines[FrameAt(I)^.PC - 1];
+    T := Seen[I].Tpl;
     Nm := '?';
-    if (FrameAt(I)^.Tpl <> nil) and (FrameAt(I)^.Tpl^.Name <> nil) then Nm := StrToUnicode(FrameAt(I)^.Tpl^.Name);
-    WriteLn(ErrOutput, '  ', UTF8Encode(Nm), ' line ', L);
+    L := -1;
+    if T <> nil then
+    begin
+      if T^.Name <> nil then Nm := StrToUnicode(T^.Name);
+      { a frame that called on records the instruction after its call; the innermost, the instruction after the last
+        one it recorded (a call, a check that can throw), or its entry when it recorded none }
+      P := Seen[I].PC - 1;
+      if P < 0 then P := Seen[I].PC;
+      if (P >= 0) and (P < Length(T^.Lines)) then L := T^.Lines[P];
+    end;
+    if Nm = '' then Nm := '<anonymous>';
+    WriteConsoleLine(True, '  ' + Nm + ' line ' + UnicodeString(IntToStr(L)));
   end;
-  Flush(ErrOutput);
-  Halt(9);
+  { from this thread, Halt would run unit finalization under the main thread, which is still running the script }
+  TerminateProcessNow(9);
+end;
+
+{ GOCCIA_WATCHDOG's value: a whole number of seconds, which other values get the message an invalid option value gets }
+procedure StartWatchdog(const Value: string);
+var Secs, I: Integer; W: TWatchdog; Digits: Boolean;
+begin
+  { decimal digits only: TryStrToInt alone takes spaces, a sign and $ or 0x hex too }
+  Digits := (Value <> '') and (Length(Value) <= 7);
+  for I := 1 to Length(Value) do
+    if not (Value[I] in ['0'..'9']) then Digits := False;
+  if not Digits or not TryStrToInt(Value, Secs) or (Secs < 1) or (Secs > WATCHDOG_MAX_SECONDS) then
+  begin
+    WriteLn(ErrOutput, 'Invalid value for GOCCIA_WATCHDOG: ', Value, ' (a whole number of seconds from 1 to ',
+      WATCHDOG_MAX_SECONDS, ')');
+    { the status of an invalid option value }
+    Halt(1);
+  end;
+  W := TWatchdog.Create(True);
+  W.Secs := Secs;
+  { this thread's frame count and frames, which the watchdog's thread reads }
+  W.TopAt := @FrameTop;
+  W.Base := FrameAt(0);
+  W.FreeOnTerminate := True;
+  W.Start;
 end;
 
 { UTF-8 to UTF-16 in one pass. Any malformed sequence (overlong, surrogate,
@@ -600,7 +757,7 @@ begin
   Strict := False; IsModule := False; EndOfOptions := False; HasFile := False; TestFile := '';
   PathRefusal := '';
   I := 2;
-  while I <= ParamCount do
+  while I <= LocaleParamCount do
   begin
     Arg := LocaleParamStr(I);
     if (not EndOfOptions) and (Arg = '--') then
@@ -627,7 +784,7 @@ begin
       begin
         if HasEq then
           UsageError('Option ' + TEST262_OPTIONS[OptId].Name + ' takes a separate argument: ' + Arg, TEST262_USAGE_LINE);
-        if I >= ParamCount then
+        if I >= LocaleParamCount then
           UsageError('Missing value for ' + TEST262_OPTIONS[OptId].Name, TEST262_USAGE_LINE);
         Inc(I);
         case OptId of
@@ -700,7 +857,7 @@ var
   Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, MaxStack: Int64; Limits: TRunLimits; SizeErr, FileName, Arg, OptName, OptVal, WorkingDirectoryProblem, PathRefusal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-  if ParamStr(1) = '--test262' then begin RunTest262Host; Halt(0); end;
+  if LocaleParamStr(1) = '--test262' then begin RunTest262Host; Halt(0); end;
   FileName := '';
   PathRefusal := '';
   HasFile := False;
@@ -710,7 +867,7 @@ begin
   { the whole language (an unrestricted profile); --compat-annex-b adds B.1.1 HTML-like comments, which only that
     switch turns on (ADR 0222) }
   EntryProfile := Default(TLangProfile);
-  for I := 1 to ParamCount do
+  for I := 1 to LocaleParamCount do
   begin
     Arg := LocaleParamStr(I);
     if (not EndOfOptions) and (Arg = '--') then
@@ -851,10 +1008,17 @@ begin
   HeapInit(EngineNurseryBytes);
   VMInit;
   RootCheck := GetEnvironmentVariable('GOCCIA_ROOTCHECK') <> '';
+  if (GetEnvironmentVariable('GOCCIA_SAMPLE') <> '') or (GetEnvironmentVariable('GOCCIA_WATCHDOG') <> '') then
+    PrepareRunReaders;
   if GetEnvironmentVariable('GOCCIA_SAMPLE') <> '' then
-    with TSampler.Create(False) do FreeOnTerminate := True;
-  if GetEnvironmentVariable('GOCCIA_WATCHDOG') <> '' then
-    with TWatchdog.Create(True) do begin Secs := StrToInt(GetEnvironmentVariable('GOCCIA_WATCHDOG')); FreeOnTerminate := True; Start; end;
+  begin
+    Sampler := TSampler.Create(True);
+    { this thread's frame count and frames, which the sampler's thread reads }
+    Sampler.TopAt := @FrameTop;
+    Sampler.Base := FrameAt(0);
+    Sampler.Start;
+  end;
+  if GetEnvironmentVariable('GOCCIA_WATCHDOG') <> '' then StartWatchdog(GetEnvironmentVariable('GOCCIA_WATCHDOG'));
   try
     InitIntrinsics;
   except

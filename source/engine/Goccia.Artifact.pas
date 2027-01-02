@@ -76,7 +76,8 @@ type
 
 { reads and verifies Size bytes at Data (borrowed for the call only, but for aloLazyBodies): False with Err set when they
   are not a valid bytecode file for this engine. The templates are registered with this thread's engine (they live as
-  long as it); their ModuleId is ModuleId and their SourceName RuntimeName (the module's logical address). }
+  long as it), and given back when the file fails after some of them were read; their ModuleId is ModuleId and their
+  SourceName RuntimeName (the module's logical address). }
 function LoadArtifact(Data: PByte; Size: Int64; const RuntimeName: UnicodeString; ModuleId: Integer;
   out A: TGocciaArtifact; var Err: UnicodeString; Options: TGocciaArtifactLoadOptions = []): Boolean;
 { reads and verifies the body of T, a function an aloLazyBodies load left for its first call (T^.Lazy a PLazyStub with
@@ -1376,7 +1377,7 @@ begin
   except
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Err := UnicodeString(E.Message);
       Result := False;
     end;
@@ -1393,7 +1394,7 @@ begin
   except
     on E: Exception do
     begin
-      if IsEngineFault(E) then raise;
+      if IsEngineFault(E) or (E is EOutOfMemory) then raise;
       Err := UnicodeString(E.Message);
       Result := False;
     end;
@@ -1402,7 +1403,7 @@ end;
 
 function LoadArtifact(Data: PByte; Size: Int64; const RuntimeName: UnicodeString; ModuleId: Integer;
   out A: TGocciaArtifact; var Err: UnicodeString; Options: TGocciaArtifactLoadOptions): Boolean;
-var R: TReader; St: TLoadState; Held: IInterface; I: Integer;
+var R: TReader; St: TLoadState; Held: IInterface; I, Mark: Integer;
 begin
   Result := False;
   A := Default(TGocciaArtifact);
@@ -1410,6 +1411,7 @@ begin
   St := TLoadState.Create;
   Held := St;
   St.Options := Options;
+  Mark := TemplateMark;
   try
     ReadHead(R, Data, Size, A.SourcePath);
     ReadProfile(R, A.Profile, A.Unrestricted);
@@ -1440,9 +1442,14 @@ begin
     begin
       KeepLiveness := False;
       if IsEngineFault(E) then raise;
-      Err := UnicodeString(E.Message);
+      Err := '';
       FreeAndNil(A.Info);
       A.Top := nil;
+      { the templates read before the file failed: nothing refers to them (#3005) }
+      FreeTemplatesFrom(Mark);
+      { the system had no memory for it, which is no fault of the file: the run ends }
+      if E is EOutOfMemory then raise;
+      Err := UnicodeString(E.Message);
     end;
   end;
   KeepLiveness := False;
@@ -1471,6 +1478,8 @@ begin
         T^ := Head;
         FreeTemplatesFrom(Mark);
         if IsEngineFault(E) then raise;
+        { no memory for it now ends the run, as it does everywhere: a later call may find some }
+        if E is EOutOfMemory then raise;
         { the run's limits stopped the reading, or it failed after they were spent: the error is the abort's, as for a
           first call's compile (Goccia.Eval LazyCompileIn) }
         if (E is ECompileStopped) or CompileStopDue(True) then
@@ -1481,7 +1490,6 @@ begin
           Stub^.Refusal := UnicodeString(E.Message);
           Result := ThrowError('SyntaxError', Stub^.Refusal);
         end
-        { no memory for it now: a later call may find some }
         else Result := ThrowError('RangeError', UnicodeString(E.Message));
       end;
     end;

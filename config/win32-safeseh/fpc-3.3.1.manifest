@@ -104,10 +104,34 @@ FPC-SAFESEH 2
 # 3.3.1+24 (patches 0325 to 0356, over one build; none is about Win32 exception
 # handling): each of the 142 objects below hashes the same as in 3.3.1+23, so
 # the audits above hold.
-version 3.3.1+24
+#
+# 3.3.1+25 (patches 0357 to 0408, over one build; none is about Win32 exception
+# handling): 3 of the 142 objects changed (contnrs, fmtbcd and classes), and
+# each was compared again with objdump -dr -Mintel against 3.3.1+24, routine by
+# routine. Every object has the same sections and the same routines, each routine
+# refers to the same handlers, and its instructions that read or write FS are the
+# same and in the same order. No new handler is defined or installed, so the
+# audits above hold.
+#
+# 3.3.1+26 (patches 0409, 0410, 0412 to 0427 and 0435 to 0437, over one build;
+# 0435 gives a raise without free memory a spare exception object, and a raise
+# now checks that it can read a stack frame before it follows it): 9 of the 142
+# objects changed, and each was compared again with objdump -dr -Mintel against
+# 3.3.1+25, routine by routine.
+# - Outside system.o (contnrs, objects, rtti, variants, varutils, classes, fgl
+#   and sysutils), every object has the same routines.
+# - system.o has 8 new routines, for memory, exception objects and the walk over
+#   the stack during a raise. None reads or writes FS, and none refers to a
+#   handler.
+# - In all nine, each routine that was there before refers to the same handlers,
+#   and its instructions that read or write FS are the same and in the same
+#   order. fpc_raiseexception, fpc_reraise, LinkExceptEntry, UnlinkExceptEntry,
+#   CommonHandler and every handler are unchanged, and so is signals.o.
+# - No new handler is defined or installed, so the audits above hold.
+version 3.3.1+26
 target i386-win32
 
-object fcl-base/contnrs.o d428913b0f1e5df6305e272ea1f0761e4b1cc9920caa64d7bb259255c9e7482d
+object fcl-base/contnrs.o 6e60b35b6317903bdd0b15af7179e6dd549fd92e25e8109cdaabd836335e2f82
 object fcl-base/syncobjs.o e82dcf49ece271b7eaf0789eb83f3a129f45970fe8af00f902e2d14c4a34cbd1
 object fcl-process/pipes.o c988e771dd95f60e9c62bdbe35536c45d40bbb8b180b1372f59fce5d29f90409
 object fcl-process/process.o a1b58874e7a909a5cd64d679157d38a69b2b11e4b271aad4e3a65e8959522070
@@ -117,7 +141,7 @@ object rtl-console/mouse.o 97690b83e7d9ada5853ff5828dbec0d342f645fe632b9bd30293b
 object rtl-console/video.o 06a56b559c4caa05bf7a45b096a7436f1c810dbb8b267c9e830fde4875bafb39
 object rtl-console/winevent.o d69ca6ebb66dce8416b88de154f83098b01ae0ae7d8fd4a861883519cd39598a
 object rtl-extra/matrix.o 7785be81fd000f96fb4b2aff6df33852f965243d8ba1fc4e5dd0edd1f84614a3
-object rtl-extra/objects.o f537575236262dd8ce5e19f0d0fde8ead6a6a78798431cd2606eaedd0a9b69c8
+object rtl-extra/objects.o 10e727f6062158c38b3ff7bf0104e8cadabd349022c285461b39b9549940f30f
 object rtl-extra/printer.o 82eeeee1e3af81670a8b0f446ffe23351b85a3375eda7284f4c31a1b4b8e36d4
 object rtl-extra/real48utils.o 17682ea5a01a560f1c01c907bbb05b540f599f6e5a71bb4fec443dfaefd3a38d
 object rtl-extra/serial.o 766e3c9fbd4f5d1e065f974e89383b473af4d410eb68c367cf72daeb0c16914a
@@ -133,15 +157,15 @@ object rtl-generics/generics.memoryexpanders.o ee697054c5e633b05248e67797c71faba
 object rtl-generics/generics.strings.o 7d33ba510be77cd65d3900f56fe620c02fa921bd96df4ccc8c33b8b6990d41c3
 object rtl-objpas/convutils.o 78ce63ed504f2ed094552f412e5aeff16f92059b9a3cc86ce505b9c3883b0091
 object rtl-objpas/dateutils.o 9a1224c6a61691589cfede23dc2ad72c4ddc1f78f39a864bb22598dac56d15de
-object rtl-objpas/fmtbcd.o cc3cb623ad1a722b8db137341816a25c8a78103c5ec5e5614c92e8005cfb9fc1
-object rtl-objpas/rtti.o fb42cd604041c97b9af8a7c3290a84ae47009b817ca84bc163b349d7efffdcbf
+object rtl-objpas/fmtbcd.o 68044d94012421a550028f4fb01cd37228394bd96ea8eba50e9a13166bfd0da9
+object rtl-objpas/rtti.o 92158df646971e853183d9f36442ef08c27b1da369b1258c446d1d8f43ec7f49
 object rtl-objpas/stdconvs.o 283436dccc5cd9e08fc6a2cdbd7b0affff5933f88221e7fa22ab821b06b71394
 object rtl-objpas/strutils.o 9f4778f593838113fc24e169e7eebdbd66cd5c219f93359ce44fe3b93688eb5c
 object rtl-objpas/system.timespan.o e2ed8153af3e19935593f09dc04809f4c8ea9734d04f7fa8ca721b9e3d678a5f
 object rtl-objpas/system.uiconsts.o 5646f413f341d771f173d000c363bad311f8936db781b2eefe5f720c06ad7016
 object rtl-objpas/system.uitypes.o 96377fe40e93f7c7be31f82baba979832dd588f7a44e67dfe60e1c98aa5c20cc
-object rtl-objpas/variants.o fff07fe944aef543a5f160dc592549b24158330b42e3032d7f0446c86a64d54b
-object rtl-objpas/varutils.o 8d95c0455a31ddf48456829f2a3c4024981af5520b85ab21e60763699b5ff988
+object rtl-objpas/variants.o b061a7ae0df181a0be3bfb4cc53e1cc535b06186369fb106b3574142b2abc461
+object rtl-objpas/varutils.o a0fbb82ed95e1b48fbbf66644565bf8f155d3c1e3cd7dc49384e3b7a33ef9626
 object rtl-objpas/widestrutils.o eeb4ea45657c515d519675e379c0a07f777bd15d2b8da9b71063f998404a83c4
 object rtl-unicode/collation_de.o 66fd6b160235a4234a0bd0359020eddf2fcec3627a1747737595631106f85e78
 object rtl-unicode/collation_es.o ff0c3b164871f0b406300498c3e35ff00d8abedd8647ce788143352221cda897
@@ -159,7 +183,7 @@ object rtl-unicode/cp950.o a46852224e8780b9554631a47033ca1a0661afcda47e73926703f
 object rtl-unicode/unicodeducet.o 40e4831cb687c1fd303c884e35307566e483cf65bd94e0d8b56b0840b14d0398
 object rtl/character.o 81c56f223dad7c6731a03217148e1c9d7987227e7898cbad18086c69b0f93ce7
 object rtl/charset.o bbdb96e4b6882585bc07042c2fa916d6f54a910391f523983a8db7840a7e285c
-object rtl/classes.o 4336ba81769e3833a48f251b727aa5cfc88c6957417207682c5e778a4a785d3c
+object rtl/classes.o 2fb9a82e9f7d8f7431c7965568465a1e79270b7166d1bd6bb98018d30b97f03c
 object rtl/cmem.o 97d554215ad29a709044d64467bc0506db7cdddc7db320b2d642bef94fc7fb54
 object rtl/cp1250.o 2444509a7b60a8328348f48a5bd6954a18d12a555323167d5303c556e8801ec9
 object rtl/cp1251.o ac3022c607cb71d7c510ffc25fb19ec184492ade671702963f7f66c3b6f92904
@@ -212,7 +236,7 @@ object rtl/dos.o 2ccc3b2020cb0a85ccd17283e2e0646d91d3fede3e7c566d949d81c9965e197
 object rtl/dynlibs.o 7c0623326ea7a412efa187d9f0c2b1d700188afb97c5d1572ab80262937ec7ef
 object rtl/exeinfo.o d2325a6a4d8a981f6789d0dd59bd885b411553a3bde996777893f6bbd070637c
 object rtl/extpas.o 69a0cdb1546f28308afdcb89ca923fe5a6801461b05daeea426fb2acd9ece9a6
-object rtl/fgl.o e3792570d592df6f373f5938025b64ee8483daa9f7954d4bfa23fac2c09fb8fb
+object rtl/fgl.o eba9ceb356fffe7bfe76bac228fd9496804f48265f0206cc47190d550c09272b
 object rtl/fpintres.o 1000dc0ebc4feb1fce5241b8a9addad7375fd80adc857fec0541d638fc55c954
 object rtl/fpwidestring.o 6aa764a778cc2965a991937df6c4ab455aa1a6917dcde356deb598940b20fa9f
 object rtl/getopts.o 0952928472af7a32fa7cc473301823bdc14771be4a7b848de595d5fceaffe557
@@ -238,8 +262,8 @@ object rtl/sysconst.o 9ecb10b522de31b9c93920bf7f43959cedab4e6fccb97525b653bc3e1d
 object rtl/sysinitcyg.o c0239ecef761219ae0a58b64a41853c3e65bf00dfadc632854105310f0e02950
 object rtl/sysinitgprof.o 4b730dbca446bd903daddec3c34a58854bcc0ef38bcc57dc3d3384a96afc4e95
 required-object rtl/sysinitpas.o 0fbdb28b434cce8092116270b24d56787896bfb767a967fde492ef63cc5e5f56
-required-object rtl/system.o cfb2204abfc71c39805fa68658e1d7f17222afe4127961d0854ad4d52dbebccc
-object rtl/sysutils.o ff7ad9b3254ef17f15826f066b78d073006c97082aff53ed21b363c79639f6e2
+required-object rtl/system.o 9b095b45b1725379849d5adb916c864b4e9589fbeb7e37603a62a6a9e2fcc7bd
+object rtl/sysutils.o 3e61aeb11c899f22f9d8aaac218a7da3ab5b04f1e53b0498ab920d231514362c
 object rtl/types.o 79f3851a8b7129bd79314c4870707e5e24a96ef6003b2a1e1624b35d35325f40
 object rtl/typinfo.o 4912514f0a46f0a24ce87548003ce12138368b75452606cee31048deb58339c6
 object rtl/ufloat128.o fc451db6dc298ede5243fc6ee88c91f2f778c400700fb6f10a4ac44a341f9551

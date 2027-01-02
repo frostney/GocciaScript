@@ -1397,8 +1397,9 @@ begin
     Box.At := 0;
     Box.MaxMemory := 16 * MB;
     Box.MakesAtEnd := 6 * MB;
+    { (the last array that fits can leave too little room for console.log, so the script lets go of two) }
     Box.Write('/fills.js', 'const held = []; try { while (true) held.push(new Array(10000).fill(1)); } ' +
-      'catch { console.log(held.length > 100); }');
+      'catch { const made = held.length; held.length = made - 2; console.log(made > 100); }');
     Expect(Box, NEST + 'globalThis.spin = (n) => new ArrayBuffer(n).byteLength; ' +
       'console.log(runScript("/fills.js").stdout.trim());', 'true', 'a run that fills the limit');
     Check(Box.MadeAtEnd = IntToStr(6 * MB), 'the memory of a run that ended: ' + Box.MadeAtEnd);
@@ -1629,6 +1630,64 @@ begin
     Check(R.Ok and ((TrimRight(R.Output) = 'true 2') or (TrimRight(R.Output) = 'RangeError 2')),
       'a run after the least stack was out: ' + R.Output + R.ErrorMessage);
     Box.Released('a run after the least stack was out');
+  finally
+    Box.Free;
+  end;
+end;
+
+{ the shell's commands that go down a folder tree, an expression or a pattern, from as deep in a script as one runs: a
+  command that a simple one had room for is refused with a RangeError at worst, and runs further up. How many are
+  refused depends on the processor and the system }
+var
+  ShellRefusals: Boolean;
+
+procedure CheckShellStack;
+const
+  FOLDERS = 120;
+  NESTING = 60;
+  STARS = 150;
+  EVERY_ONE_RAN = 'true,true,true,true,true,true,true,true,true,true ';
+var
+  Box: TBox;
+  R: TGocciaSandboxRunResult;
+begin
+  Box := TBox.Create;
+  try
+    R := Box.Run(Format('import { $ } from "goccia"; import fs from "fs"; const path = "/t" + "/a".repeat(%d); ' +
+      'fs.mkdirSync(path, { recursive: true }); fs.writeFileSync(path + "/x.txt", "x".repeat(100)); fs.mkdirSync("/empty"); ' +
+      'const nested = (open, inner, close) => (open + " ").repeat(%d) + inner + (" " + close).repeat(%1:d); ' +
+      'const commands = ["echo x", "ls -R /t", "tree /t", "echo /t/**/x.txt", "find /t", "grep -r x /t", ' +
+      '"find /t " + nested("''(''", "-type f", "'')''"), "test " + nested("''(''", "x", "'')''"), ' +
+      '"grep ''" + "x*".repeat(250) + "'' /t" + "/a".repeat(%0:d) + "/x.txt", "echo /empty/" + "**/".repeat(%2:d) + "x"]; ' +
+      'const results = []; let refused = false; for (const command of commands) { let ran = false; let other = ""; ' +
+      'const caught = (e) => { if (e.name !== "RangeError") other = e.name; }; const exec = (line) => { ' +
+      '$(line).nothrow().run().then((r) => { if (!r.ok) other = r.stderr; }, caught); }; ' +
+      'const start = () => { exec("echo x > /room"); if (!fs.existsSync("/room")) return; fs.rmSync("/room"); ' +
+      'exec(command + " > /out && echo x > /ran"); ran = fs.existsSync("/ran"); if (!ran) refused = true; }; ' +
+      'const deeper = () => { try { [1].map(deeper); } catch (e) { caught(e); } ' +
+      'if (!ran) try { start(); } catch (e) { caught(e); } }; deeper(); await 0; ' +
+      'if (ran) fs.rmSync("/ran"); results.push(other || ran); } console.log(results.join(), refused);',
+      [FOLDERS, NESTING, STARS]));
+    Check(R.Ok and (Pos(EVERY_ONE_RAN, R.Output) = 1), 'shell commands at the end of the stack: ' + R.Output + R.ErrorMessage);
+    Box.Released('shell commands at the end of the stack');
+    ShellRefusals := ShellRefusals or (TrimRight(R.Output) = EVERY_ONE_RAN + 'true');
+  finally
+    Box.Free;
+  end;
+end;
+
+{ a tree as deep as a path allows, copied into a nested run's own files and deleted }
+procedure CheckDeepFolders;
+var
+  Box: TBox;
+begin
+  Box := TBox.Create;
+  try
+    Box.Write('/there.js', 'import fs from "fs"; fs.existsSync("/t" + "/a".repeat(4000));');
+    Expect(Box, 'import { runScript } from "goccia"; import fs from "fs"; fs.mkdirSync("/t" + "/a".repeat(4000), ' +
+      '{ recursive: true }); const { result } = runScript("/there.js", { sandbox: true, copy: ["/there.js", "/t"] }); ' +
+      'fs.rmSync("/t", { recursive: true }); console.log(result, fs.existsSync("/t"));', 'true false',
+      'a deep folder for a nested run');
   finally
     Box.Free;
   end;
@@ -2252,8 +2311,12 @@ end;
 
 procedure SmallStacks;
 begin
+  OnThread(CheckShellStack, 192 * 1024, '192 KB');
   OnThread(CheckLeastStack, 256 * 1024, '256 KB');
+  OnThread(CheckShellStack, 256 * 1024, '256 KB');
+  Check(ShellRefusals, 'the shell refused no command on a small stack');
   OnThread(CheckStack, 512 * 1024, '512 KB');
+  OnThread(CheckDeepFolders, 512 * 1024, '512 KB');
   OnThread(CheckStack, 1024 * 1024, '1 MB');
   OnThread(CheckStack, 2 * 1024 * 1024, '2 MB');
   OnThread(CheckStack, 8 * 1024 * 1024, '8 MB');

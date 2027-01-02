@@ -47,22 +47,11 @@ function ParseCommandLine(const AOptions: TOptionArray;
 implementation
 
 uses
-  SysUtils
-  {$IFDEF MSWINDOWS},
-  Windows{$ENDIF},
+  SysUtils,
 
   Goccia.CLI.OptionTraits,
   Goccia.FileUtils,
   Goccia.ProcessEncoding;
-
-{$IFDEF MSWINDOWS}
-type
-  PWideCharPointer = ^PWideChar;
-
-function CommandLineToArgvW(ACommandLine: PWideChar;
-  AArgumentCount: PInteger): PWideCharPointer; stdcall;
-  external 'shell32' name 'CommandLineToArgvW';
-{$ENDIF}
 
 const
   NAME_VALUE_SEPARATOR = '=';
@@ -296,40 +285,15 @@ begin
 end;
 
 function GetCommandLineArguments: TCommandLineArguments;
-{$IFDEF MSWINDOWS}
 var
-  ArgumentCount, I: Integer;
-  ArgumentList, ArgumentPointer: PWideCharPointer;
-begin
-  ArgumentList := CommandLineToArgvW(GetCommandLineW, @ArgumentCount);
-  if not Assigned(ArgumentList) then
-    RaiseLastOSError;
-  try
-    if ArgumentCount <= 1 then
-      Exit;
-
-    SetLength(Result, ArgumentCount - 1);
-    ArgumentPointer := ArgumentList;
-    Inc(ArgumentPointer);
-    for I := 0 to High(Result) do
-    begin
-      Result[I] := string(string(ArgumentPointer^));
-      Inc(ArgumentPointer);
-    end;
-  finally
-    LocalFree(HLOCAL(ArgumentList));
-  end;
-end;
-{$ELSE}
-var
+  Params: TLocaleParams;
   I: Integer;
 begin
-  { the arguments are bytes in the locale's code page }
-  SetLength(Result, ParamCount);
+  Params := LocaleParams;
+  SetLength(Result, High(Params));
   for I := 0 to High(Result) do
-    Result[I] := TextFromLocaleBytes(RawByteString(argv[I + 1]));
+    Result[I] := Params[I + 1];
 end;
-{$ENDIF}
 
 function ParseCommandLine(const AOptions: TOptionArray;
   const APositionalPaths: Boolean): TStringList;
@@ -339,7 +303,7 @@ var
   I: Integer;
 begin
   Arguments := nil;
-  SetLength(Arguments, ParamCount);
+  SetLength(Arguments, LocaleParamCount);
   for I := 0 to High(Arguments) do
     Arguments[I] := ParamBytes(I + 1);
   Result := ParseArgumentBytes(Arguments, AOptions, APositionalPaths);
