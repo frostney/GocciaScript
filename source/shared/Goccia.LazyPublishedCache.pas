@@ -30,7 +30,9 @@ type
     implementation instead of re-asserting the ordering per call site.
 
     Load failure is memoized as well (Loaded = True, Available = False), so an
-    absent or corrupt resource is not re-attempted on every call. Bundling
+    absent or corrupt resource is not re-attempted on every call. A loader that
+    raises, as for lack of memory, leaves the value to be loaded at the next
+    call. Bundling
     Data, the flags and the Lock into one record makes a mismatched
     (data, flag, lock) pairing a compile-time error rather than a latent
     convention. Callers that read hot tables in place pass Data as a const
@@ -39,7 +41,8 @@ type
   public type
     { Cold-load callback. Receives the entry/property/resource key the cache
       was created for, fills AData, and returns whether the load produced a
-      usable value. Invoked at most once, under the cache lock. }
+      usable value. Invoked under the cache lock, until it returns once: when
+      it raises, the next Ensure invokes it again. }
     TLoader = function(const AKey: string; out AData: T): Boolean;
   var
     Data: T;
