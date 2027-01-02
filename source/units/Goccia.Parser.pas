@@ -1237,6 +1237,9 @@ type
     FFunctionScopeDepth: Integer;
     FVarPlaces: TGocciaVarPlaces;
     FOwnVarNames: TUnicodeStringList;
+    { The statement that ends here had a label: LabeledStatement returns the
+      one after the label itself (Statement). }
+    FLabelJustRead: Boolean;
     FActiveLabels: TUnicodeStringList;
     FActiveIterationLabels: TUnicodeStringList;
     FDirectLabelStart: Integer;
@@ -10320,7 +10323,10 @@ begin
   else
   begin
     Result := UnguardedStatement;
-    if not FEarlyErrorsChecked then
+    // A statement after a label was checked there, as the statement it is.
+    if FLabelJustRead then
+      FLabelJustRead := False
+    else if not FEarlyErrorsChecked then
     begin
       ValidateScopedStatementBindings(Result, CurrentVarPlaces, FFileName,
         GetSourceLinesLazily);
@@ -10961,6 +10967,7 @@ begin
     FActiveLabels.Delete(FActiveLabels.Count - 1);
     FDirectLabelStart := SavedDirectLabelStart;
   end;
+  FLabelJustRead := True;
 end;
 
 // TypeScript definite assignment assertion: `let x!: number;` tells the type

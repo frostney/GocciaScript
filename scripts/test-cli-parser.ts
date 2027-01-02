@@ -8941,13 +8941,14 @@ console.log("Nested blocks around var declarations...");
   // of 25; collecting them at every level, it took 6.0 to 7.1 times. Not
   // measured on the macOS Intel runner.
   const tmp = mkdtemp("goccia-var-names-");
-  // Each level declares a name of its own, which no var repeats.
+  // Each level declares a name of its own, which no var repeats. A "#" stands
+  // for the number of the level.
   const work = (open: string, close: string) => ({
     source: `import { parse } from "goccia:ast";
 const names = (count) => Array.from({ length: count }, (_, i) => "v" + i).join(", ");
-const prepare = (levels) => ${JSON.stringify(open)}.repeat(levels) + "var " + names(levels * 40) + ";" +
-  ${JSON.stringify(close)}.repeat(levels);
-const work = (text) => parse(text, { fileName: "t.js", compat: ["var", "traditional-for-loop", "for-in-loop"] });`,
+const opened = (levels) => Array.from({ length: levels }, (_, i) => ${JSON.stringify(open)}.replace("#", i)).join("");
+const prepare = (levels) => opened(levels) + "var " + names(levels * 40) + ";" + ${JSON.stringify(close)}.repeat(levels);
+const work = (text) => parse(text, { fileName: "t.js", compat: ["var", "traditional-for-loop", "for-in-loop", "label"] });`,
     unit: "levels",
     run: "read",
     runs: "reads",
@@ -8962,6 +8963,7 @@ const work = (text) => parse(text, { fileName: "t.js", compat: ["var", "traditio
       ["for-in loops", "for (const { a } in {}) { ", " }"],
       ["for loops", "for (let a = 1; ; ) { ", " }"],
       ["catch clauses", "try {} catch ({ a }) { ", " }"],
+      ["labels", "label#: ", ""],
     ])
       expectGrowsLinearly(`nested ${label} around var declarations`, tmp, work(open, close), 25,
         { bound: 2.6, timeout: 180_000 });
@@ -17781,7 +17783,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       args: ["--compat-var"],
       messageIncludes: "Identifier 'a' has already been declared",
       line: 1,
-      column: 17,
+      column: 21,
     },
     {
       desc: "let after a var of its name two blocks below",
