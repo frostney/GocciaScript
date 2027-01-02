@@ -1462,7 +1462,7 @@ begin
     for I := 0 to APropertyOrder.Count - 1 do
       FPropertyInsertionOrder.Add(APropertyOrder[I]);
 
-  // The maps are the caller's until nothing here can raise any more.
+  // The maps last: when the lines above find no memory, they stay the caller's
   FProperties := AProperties;
   FComputedProperties := nil; // No computed properties in this constructor
   FGetters := nil; // No getters in this constructor
@@ -1485,7 +1485,7 @@ begin
     for I := 0 to APropertyOrder.Count - 1 do
       FPropertyInsertionOrder.Add(APropertyOrder[I]);
 
-  // The maps are the caller's until nothing here can raise any more.
+  // The maps last: when the lines above find no memory, they stay the caller's
   FProperties := AProperties;
   FComputedProperties := AComputedProperties;
   FGetters := nil; // No getters in this constructor
@@ -1510,7 +1510,7 @@ begin
     for I := 0 to APropertyOrder.Count - 1 do
       FPropertyInsertionOrder.Add(APropertyOrder[I]);
 
-  // The maps are the caller's until nothing here can raise any more.
+  // The maps last: when the lines above find no memory, they stay the caller's
   FProperties := AProperties;
   FComputedProperties := AComputedProperties;
   FGetters := AGetters;
@@ -1537,7 +1537,7 @@ begin
     for I := 0 to APropertyOrder.Count - 1 do
       FPropertyInsertionOrder.Add(APropertyOrder[I]);
 
-  // The maps are the caller's until nothing here can raise any more.
+  // The maps last: when the lines above find no memory, they stay the caller's
   FProperties := AProperties;
   FComputedProperties := AComputedProperties;
   FComputedPropertiesInOrder := AComputedPropertiesInOrder;

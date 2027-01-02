@@ -645,7 +645,7 @@ end;
 procedure TGocciaASTObject.FreeInstance;
 begin
   // Here and not in BeforeDestruction, which an object whose constructor
-  // raised never meets: the arena would free that one a second time.
+  // raised an exception is freed without.
   if Assigned(FArena) then
     FArena.Forget(Self);
   if FInArenaMemory then
@@ -710,16 +710,17 @@ var
   I: Integer;
   AObject: TGocciaASTObject;
 begin
-  // No list: memory ran out in the constructor, which frees the arena.
-  if Assigned(FObjects) then
-    for I := 0 to FObjects.Count - 1 do
-    begin
-      AObject := TGocciaASTObject(FObjects[I]);
-      if not Assigned(AObject) then
-        Continue;
-      AObject.FArena := nil;
-      AObject.Free;
-    end;
+  // Create that found no memory for the list
+  if not Assigned(FObjects) then
+    Exit;
+  for I := 0 to FObjects.Count - 1 do
+  begin
+    AObject := TGocciaASTObject(FObjects[I]);
+    if not Assigned(AObject) then
+      Continue;
+    AObject.FArena := nil;
+    AObject.Free;
+  end;
   FObjects.Free;
   // Every object placed in a chunk has been freed above, or earlier.
   for I := 0 to FChunkCount - 1 do

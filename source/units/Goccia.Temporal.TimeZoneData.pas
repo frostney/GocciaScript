@@ -62,6 +62,9 @@ begin
       if IsEngineFault(E) then
         raise;
       Stream.Free;
+      // Without memory for it the resource is not absent: the next use loads it.
+      if E is EOutOfMemory then
+        raise;
     end;
   end;
 end;

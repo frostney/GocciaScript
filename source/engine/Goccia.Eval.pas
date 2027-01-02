@@ -661,6 +661,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         RecordCompileFailure(E, Err, ErrName, Map);
       end;
     end;
@@ -746,6 +748,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         RecordCompileFailure(E, Err, ErrName);
       end;
     end;
@@ -827,6 +831,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         if (E is EEarlySyntaxError) or (E is EHeapExternalMemoryLimit) then CompileFailKind := 1;
         RecordCompileFailure(E, Err, ErrName);
       end;
@@ -915,6 +921,7 @@ var St: PLazyStub; LS, PrevSrc: TLazySource; R: ^TLazyRec; L: TGocciaLexer; P: T
   NT: PFuncTemplate; SaveUp: array of TUpvalDesc; SaveUpNames: array of PStr; SaveName: PStr; SaveRange: TGocciaLazySourceText;
   Finder: TBodyFinder; IsMethod: Boolean; PrevModule: Integer;
   Arena, PrevArena: TGocciaASTArena; Msg, ErrorName: UnicodeString; TS0, TS1, TSa, TSb: Int64; RStart, RStop: Integer;
+  Head: TFuncTemplate; Mark: Integer;
   Failed, Stopped: Boolean;
 begin
   St := PLazyStub(T^.Lazy);
@@ -938,6 +945,8 @@ begin
   ErrorName := 'SyntaxError';
   Failed := False;
   IsMethod := R^.CStart >= 0;
+  Head := T^;
+  Mark := TemplateMark;
   Arena := TGocciaASTArena.Create;
   try
     try
@@ -1023,6 +1032,11 @@ begin
       on Ex: Exception do
       begin
         if IsEngineFault(Ex) then raise;
+        { nothing of what was compiled stays: the function waits for its next call as before }
+        T^ := Head;
+        FreeTemplatesFrom(Mark);
+        { the system had no memory for it: the run ends, as it does everywhere }
+        if Ex is EOutOfMemory then raise;
         Failed := True;
         Msg := UnicodeString(Ex.Message);
         if Ex is EHeapExternalMemoryLimit then ErrorName := 'RangeError';
@@ -1056,7 +1070,7 @@ begin
   finally
     Finder.Free;
     P.Free;
-    if L = LS.Lexer then
+    if (L <> nil) and (L = LS.Lexer) then
     begin
       LS.LexerBusy := False;
       L.Tokens.Reset;
@@ -1136,6 +1150,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         RecordCompileFailure(E, Err, ErrName, Map);
       end;
     end;
@@ -1202,6 +1218,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         if (E is EEarlySyntaxError) or (E is EHeapExternalMemoryLimit) then CompileFailKind := 1;
         RecordCompileFailure(E, Err, ErrName, Map);
       end;

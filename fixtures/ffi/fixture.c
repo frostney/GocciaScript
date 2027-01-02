@@ -9,6 +9,7 @@
 #endif
 
 #include <string.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1267,6 +1268,10 @@ __attribute__((destructor)) static void ffi_library_unloading(void) {
     ffi_announce("fixture: unloaded\n");
 }
 
+// Prints a line the way most C code does: C keeps it in a buffer, and writes it
+// to a file or a pipe when the buffer is full or the process ends.
+bool ffi_print_line(const char* line) { return puts(line) >= 0; }
+
 // -- Callbacks that remove their own arguments ------------------------------
 
 // The callbacks that the Windows API takes are stdcall too. Here C calls such
@@ -1488,11 +1493,11 @@ static bool ffi_run_on_another_stack(ffi_stack_call* call, int32_t size, bool gu
 #if defined(__APPLE__)
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #endif
-// makecontext passes ints only.
-static __thread ffi_stack_call* ffi_starting_call;
-
-static void ffi_run_stack_call(void) {
-  ffi_stack_call* call = ffi_starting_call;
+// makecontext passes ints only, so the call's address comes in two halves. A
+// thread-local variable would do too, but macOS never unloads a library that
+// has one, and scripts/test-cli-ffi-library-unload.ts checks that this one goes.
+static void ffi_run_stack_call(uint32_t high, uint32_t low) {
+  ffi_stack_call* call = (ffi_stack_call*)(uintptr_t)((uint64_t)high << 32 | low);
   ffi_make_stack_call(call);
   swapcontext(&call->here, &call->back);
 }
@@ -1511,8 +1516,8 @@ static bool ffi_run_on_another_stack(ffi_stack_call* call, int32_t size, bool gu
   call->here.uc_stack.ss_sp = memory + 2 * BELOW;
   call->here.uc_stack.ss_size = (size_t)size;
   call->here.uc_link = NULL;
-  makecontext(&call->here, ffi_run_stack_call, 0);
-  ffi_starting_call = call;
+  makecontext(&call->here, (void (*)(void))ffi_run_stack_call, 2,
+    (uint32_t)((uint64_t)(uintptr_t)call >> 32), (uint32_t)(uintptr_t)call);
   swapcontext(&call->back, &call->here);
   munmap(memory, BELOW + mapped);
   return true;

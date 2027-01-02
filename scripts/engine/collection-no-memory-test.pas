@@ -254,8 +254,6 @@ begin
     R := AEngine.Run(AFileName, ASource);
     if R.Ok then Result := R.ResultText
     else Result := '<' + R.ErrorMessage + '>';
-    { the parser's and the compiler's report of it }
-    if Result = '<Out of memory>' then Result := '<out of memory>';
   except
     on E: EOutOfMemory do Result := '<out of memory>';
   end;

@@ -24,6 +24,7 @@ type
   private
     procedure TestAThreadsBoundsHoldItsWholeStack;
     procedure TestAThreadCanUseItsStackDownToTheLimit;
+    procedure TestAStackAboveDoesNotHoldTheCaller;
     {$IFDEF LINUX}
     procedure TestTheMainThreadsBoundsWithoutTheMemoryMap;
     {$ENDIF}
@@ -117,6 +118,16 @@ begin
   end;
 end;
 
+{ the distance to a stack further up wraps, which a development build must not take for an error }
+procedure TNativeStackBoundsTests.TestAStackAboveDoesNotHoldTheCaller;
+var
+  Here: TNativeStack;
+begin
+  Here := FindNativeStack;
+  Expect<Boolean>(RunsOffNativeStack(Here.Low, Here.High)).ToBe(False);
+  Expect<Boolean>(RunsOffNativeStack(Here.High, Here.High + SMALLEST_NATIVE_STACK)).ToBe(True);
+end;
+
 {$IFDEF LINUX}
 { A program that may open no file cannot read /proc/self/maps, as where there is no /proc. The runtime library's bounds
   would not do: it takes the top of the stack from the first frame it saw. }
@@ -149,6 +160,7 @@ begin
   Test('The bounds of a thread hold its whole stack, or what the build checks of it',
     TestAThreadsBoundsHoldItsWholeStack);
   Test('A thread can use its stack down to its limit', TestAThreadCanUseItsStackDownToTheLimit);
+  Test('A stack further up does not hold the caller', TestAStackAboveDoesNotHoldTheCaller);
   {$IFDEF LINUX}
   Test('The bounds of the main thread are the same without the memory map', TestTheMainThreadsBoundsWithoutTheMemoryMap);
   {$ENDIF}
