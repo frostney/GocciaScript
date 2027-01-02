@@ -162,11 +162,10 @@ var
   { the first refusal is the memory limit's, one more than LimitRefusals, or it is another limit that ends the run }
   LimitFirst: Boolean;
   LimitRefusals: Int64;
-  { an exception of the host's came before the first refusal (Breaks) }
-  Broke: Boolean;
   { the thread whose allocations count: an engine's timer thread allocates too }
   TestThread: TThreadID;
-  Remaining, RefuseAt: Integer;
+  RefuseAt: Integer;
+  Remaining: Int64;
   OldManager, NewManager: TMemoryManager;
   Failures: Integer = 0;
   { a refused run may finish (MayFinish), and how many of a case's did }
@@ -187,7 +186,8 @@ begin
   RefusedScanning := False;
   SecondRefused := False;
   Followed := 0;
-  Broke := False;
+  { which Breaks turns off }
+  RaiseMaxFrameCount := 16;
 end;
 
 procedure Fail(const AMessage: UnicodeString);
@@ -353,10 +353,9 @@ begin
   WriteLn;
 end;
 
-{ an allocation of any kind: refused when its turn has come. Once one was, or the host raised an exception, those that
-  the run-time library makes to raise an exception (ARaises) do not count: refused one of them, it ends the process
-  (#4103) }
-procedure MeetAllocation(ARaises: Boolean);
+{ an allocation of any kind: refused when its turn has come, one that the run-time library makes to raise an exception
+  too, which raises it all the same (#4103) }
+procedure MeetAllocation;
 var
   E: EOutOfMemory;
 begin
@@ -366,7 +365,6 @@ begin
     Refused := True;
     Followed := 0;
   end;
-  if ARaises and (Refused or Broke) then Exit;
   if Refused then
   begin
     Inc(Followed);
@@ -389,23 +387,19 @@ end;
 
 function CountedGetMem(ASize: PtrUInt): Pointer;
 begin
-  MeetAllocation(False);
+  MeetAllocation;
   Result := OldManager.GetMem(ASize);
 end;
 
 function CountedAllocMem(ASize: PtrUInt): Pointer;
 begin
-  { the record of a raised exception }
-  MeetAllocation(ASize = SizeOf(TExceptObject));
+  MeetAllocation;
   Result := OldManager.AllocMem(ASize);
 end;
 
 function CountedReallocMem(var AMemory: Pointer; ASize: PtrUInt): Pointer;
 begin
-  { its stack frames, which the newest record gets last }
-  if ASize > 0 then
-    MeetAllocation((AMemory = nil) and (RaiseList <> nil) and (RaiseList^.Frames = nil) and
-      (ASize = 16 * SizeOf(CodePointer)));
+  if ASize > 0 then MeetAllocation;
   Result := OldManager.ReallocMem(AMemory, ASize);
 end;
 
@@ -832,8 +826,11 @@ var
   E: EAbort;
 begin
   E := EAbort.Create(THE_HOSTS_OWN);
-  Broke := True;
+  { the allocation after this is the record of E, which asks for no list of stack frames. It does not count: an exception
+    raised for it here takes the place of E, where System's heap raises none }
+  RaiseMaxFrameCount := 0;
   ArmNow;
+  Inc(Remaining);
   raise E;
 end;
 
