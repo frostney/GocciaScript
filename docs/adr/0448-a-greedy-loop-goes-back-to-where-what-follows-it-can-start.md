@@ -36,7 +36,10 @@ never give a character back and for lazy loops.
   steps take about 65 ms to reach it. The scan back looks at the deadline and the host's abort every 1,048,576 code
   units, and a lazy loop's scan at the matcher's next look, which is now at most as far. The scan over a greedy run has
   no look, as the loop it replaces had none. Each time a greedy loop goes back counts one step more, so that many short
-  loops in a row, none with a place left to go back to, look at the limits too.
+  loops in a row, none with a place left to go back to, look at the limits too. A character that such a loop takes one
+  at a time counts two steps and not three, so with the way back it costs no more than before. Where the text that the
+  exit starts with is compared and does not stand, that counts a step, and one more per four code units that did stand:
+  such comparisons are work, and with a long text the limit would otherwise come only after seconds.
 
 ## Consequences
 
@@ -45,8 +48,8 @@ never give a character back and for lazy loops.
 - `/^(?:(?:a.*?c)?a)*$/` on 10,000 characters returns after 11 ms (Node: 20). The work still grows with the square of
   the text there, so the step limit ends it from about 17,800 characters on, and that of
   `/^(?:(?:a.*c)?a)*$/`, which reads its run twice, from about 12,600.
-- In instructions against the build before: `^.*options.*$` 0.16, `\([^)]*options` 0.19, `\w*\d` 0.35, `".*"` 0.45,
-  `^.*\b(\w+)$` 0.84. Patterns that gain nothing cost at most 1.1% more: `\w+`, an identifier, `[ \t]+$`,
+- In instructions against the build before: `^.*options.*$` 0.16, `\([^)]*options` 0.19, `\w*\d` 0.36, `".*"` 0.45,
+  `^.*\b(\w+)$` 0.86. Patterns that gain nothing cost at most 1.6% more: `\w+`, an identifier, `[ \t]+$`,
   `[a-z]*[a-z]x`.
 - The analysis keeps two entries of about 340 bytes for such a loop. They count toward `--max-memory`, like a lazy
   loop's.

@@ -115,6 +115,7 @@ type
       on from it, so the lookarounds of a search, and the matches of a loop such as split's, share one countdown
       however short each is }
     FPollLeft: Int64;
+    FBackSteps: Int64;               { the steps that the last LastExit counts }
     FErr: Integer;                   { 0, or why the last Exec stopped (step limit, backtrack cap, stack, bytecode) }
     FGrowthWanted: Int64;            { the bytes a growth the last Exec was refused asked for (FErr 6) }
     { ^(?:lit|lit|...)$ (no capture, no m flag, literal code units only): a match is the whole subject equal to
@@ -2221,30 +2222,41 @@ begin
 end;
 
 { the last position from P down to Low where ALoop's exit can begin; Low - 1 when there is none, or when the thread's
-  Interrupt stopped the scan (FErr). It looks at that every SCAN_POLL_UNITS code units }
+  Interrupt stopped the scan (FErr). It looks at that every SCAN_POLL_UNITS code units. FBackSteps: the steps it counts,
+  one per 16 code units that it goes back, and where the exit's text does not stand, one, and one more per four code
+  units of it that do }
 function TRegexMatcher.LastExit(const ALoop: TLoopExit; P, Low: Integer): Integer;
-var Limit: Integer;
+var From, Limit, Same, Count: Integer; Steps: Int64;
 begin
+  From := P;
+  Steps := 0;
+  Count := Length(ALoop.ExitText);
   Limit := Max(Low, P - SCAN_POLL_UNITS);
   while True do
   begin
     P := ScanBackFor(FIn, P, Limit, ALoop.Stop);
     if P >= Limit then
     begin
+      Same := 0;
+      while (Same < Count) and (P + Same < FLen) and (FIn[P + Same] = ALoop.ExitText[Same + 1]) do Inc(Same);
       { no character begins inside a surrogate pair }
-      if ((ALoop.ExitText = '') or StartsWith(ALoop.ExitText, P)) and
-         not (FUnicode and (P > Low) and IsLow(Ord(FIn[P])) and IsHigh(Ord(FIn[P - 1]))) then Exit(P);
+      if (Same = Count) and not (FUnicode and (P > Low) and IsLow(Ord(FIn[P])) and IsHigh(Ord(FIn[P - 1]))) then Break;
+      if Same < Count then Inc(Steps, 1 + Same shr 2);
       Dec(P);
       if P >= Limit then Continue;
     end;
-    if Limit <= Low then Exit(Low - 1);
+    { P is Limit - 1 }
+    if Limit <= Low then Break;
     if InterruptPending then
     begin
       FErr := 5;
-      Exit(Low - 1);
+      P := Low - 1;
+      Break;
     end;
     Limit := Max(Low, Limit - SCAN_POLL_UNITS);
   end;
+  FBackSteps := Steps + (From - P) shr SCAN_STEP_SHIFT;
+  Result := P;
 end;
 
 { Candidate's scan. It looks at the thread's Interrupt every SCAN_POLL_UNITS code units }
@@ -2485,7 +2497,8 @@ LAttempt:
             end;
             if not FSimpleTail[Bx] then
             begin
-              Inc(StepCount, 3 * Int64(Iterations));
+              { going back to a character counts a step where the run knows where to, so taking it counts one less }
+              Inc(StepCount, (3 - Ord(GiveBack <= GIVES_BACK)) * Int64(Iterations));
               if StepCount > StepLimit then begin FErr := 1; Exit(False); end;
               if GiveBack <= GIVES_BACK then
               begin
@@ -2494,7 +2507,7 @@ LAttempt:
                 if InputPos < Len then J := LastExit(FLoopExits[K], InputPos, RunStart)
                 else J := LastExit(FLoopExits[K], InputPos - 1, RunStart);
                 if FErr <> 0 then Exit(False);
-                Inc(StepCount, (InputPos - J) shr SCAN_STEP_SHIFT);
+                Inc(StepCount, FBackSteps);
                 if StepCount > StepLimit then begin FErr := 1; Exit(False); end;
                 InputPos := J;
                 if J < RunStart then
@@ -2903,7 +2916,7 @@ LAttempt:
         if FErr <> 0 then Exit(False);
         { this can go from frame to frame without an instruction between, so each frame counts a step, and it looks at
           the limits itself }
-        Inc(StepCount, 1 + (J - InputPos) shr SCAN_STEP_SHIFT);
+        Inc(StepCount, 1 + FBackSteps);
         if StepCount > StepLimit then begin FErr := 1; Exit(False); end;
         if StepCount >= NextPoll then
         begin
