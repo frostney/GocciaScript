@@ -1644,6 +1644,13 @@ jobs:
         if: runner.os != 'Windows'
         run: .github/scripts/add-hosts-file-fixtures.sh
 
+      # The desktop app in examples/ opens a window with it, on xvfb's screen.
+      - name: Install GTK 4
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb xauth
+
       # The checks are independent processes, so they run three at a time;
       # scripts/run-cli-checks.ts lists them.
       - name: Run CLI behaviour checks
@@ -1652,7 +1659,7 @@ jobs:
           GOCCIA_FETCH_IPV6_HOST: goccia-hosts-ipv6.test
           # What test-cli-ffi-libraries.ts builds has to fit the runner: the gcc on PATH is the 64-bit one
           CC: ${{ matrix.target == 'i386-win32' && format('{0}\mingw32\bin\gcc.exe', steps.msys2.outputs.msys2-location) || '' }}
-        run: bun run scripts/run-cli-checks.ts
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} bun run scripts/run-cli-checks.ts
 
       - name: Check es-toolkit validation runner
         if: matrix.target == 'x86_64-linux'

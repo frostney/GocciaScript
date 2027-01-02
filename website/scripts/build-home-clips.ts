@@ -27,6 +27,7 @@ const CLIPS: Record<string, { seconds: number; poster: number; crf?: number }> =
     // Moving pictures take far more room than drawn ones.
     doom: { seconds: 8.6, poster: 5, crf: 33 },
     lockstep: { seconds: 9, poster: 4.2 },
+    clibrary: { seconds: 11, poster: 5 },
     takt: { seconds: 7.8, poster: 2.4 },
     durable: { seconds: 9.6, poster: 8.7 },
     requests: { seconds: 7.5, poster: 7 },

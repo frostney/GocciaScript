@@ -415,6 +415,34 @@ describe.skipIf(!WASM_MODULES_AVAILABLE)("in a page", () => {
     expect(failures).toEqual([]);
   }, 60_000);
 
+  test("gui-app does what its buttons and its field say", async () => {
+    const { replay, printed, failures } = start("gui-app");
+    const html = () =>
+      (printed.at(-1)?.messages.at(-1) as { html: string }).html;
+    /** What the page sends for the control that has `text` or is a field. */
+    const eventOf = (control: RegExp) => {
+      const [, json] = html().match(control) as string[];
+      return JSON.parse(json.replaceAll("&#34;", '"'));
+    };
+    await replay.send();
+    // The engine has currencies only with ICU's data.
+    expect(html()).toContain(
+      `>${ICU_DATA ? "€46.48" : "46.475"} each, with 10% tip<`,
+    );
+    await replay.send(eventOf(/data-event="([^"]*)">\+</));
+    await replay.send(eventOf(/data-event="([^"]*)">20% tip</));
+    const field = eventOf(/<input [^>]*data-event="([^"]*)"/);
+    await replay.send({ ...field, value: "100.25" });
+    expect(html()).toContain(">3 to pay<");
+    expect(html()).toContain(
+      `>${ICU_DATA ? "€40.10" : "40.1"} each, with 20% tip<`,
+    );
+    await replay.send({ ...field, value: "<b>" });
+    expect(html()).toContain(">The bill is not a number<");
+    expect(html()).not.toContain("<b>");
+    expect(failures).toEqual([]);
+  }, 60_000);
+
   test("websocket-chat has the two visitors talk", async () => {
     const { connections, failures } = start("websocket-chat");
     const page = await connections.request("GET", "/");

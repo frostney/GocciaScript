@@ -286,7 +286,7 @@ console.log(fibonacci(20));`,
     id: "clock",
     label: "Clock and randomness",
     flags: ["--deterministic", "--host-environment"],
-    text: "By default, a script gets the machine's time and random numbers. You can fix both, so every run gets the same ones, or supply your own.",
+    text: "By default, a script gets the machine's time and random numbers. You can fix both, so every run gets the same ones. A seed gives you other random numbers, which come back each time you use it. You can also supply your own.",
     script: "inn.js",
     code: `const now = Temporal.Now.plainDateTimeISO();
 const roll = 1 + Math.floor(Math.random() * 20);
@@ -305,6 +305,13 @@ console.log(String(now).slice(0, 16), "roll:", roll);`,
         label: "Fixed",
         options: "--deterministic",
         output: { text: "1970-01-01T00:00 roll: 18", tone: "passed" },
+      },
+      // This one ran on 0.25.0, the first release with seeds.
+      {
+        id: "seeded",
+        label: "With a seed",
+        options: "--deterministic=42",
+        output: { text: "1970-01-01T00:00 roll: 15", tone: "passed" },
       },
       {
         id: "yours",
@@ -361,6 +368,12 @@ export const USE_GROUPS: readonly UseGroup[] = [
         title: "Game scripting with hot reload",
         text: "Save a script and the running game picks it up on the next frame. If the script has an error, the last working version stays. And yes, it can run DOOM. The clip comes from [the DOOM port](https://github.com/frostney/GocciaScript-Raylib-DOOM).",
         clip: "DOOM runs while its script rules.ts is edited. The pistol fires bullets, the file is saved, and the next shot is five rockets side by side.",
+      },
+      {
+        id: "clibrary",
+        title: "C libraries, from their headers",
+        text: `A script can call the functions of a C library, including the ones that take or return structs, and you don't write any C. [This game](${PROGRAMS}/c-library) gets its physics from Box2D and its window from raylib, and [this script](${PROGRAMS}/llama-cpp) runs a language model with llama.cpp. Both use clang to read the libraries' own headers, so there are no bindings to write. A script can only open a library when you allow it.`,
+        clip: "A script loads raylib and Box2D from their headers, and a ball knocks over a wall of boxes. Another loads llama.cpp, and a small model writes a story about a robot named Bobo.",
       },
       {
         id: "lockstep",
