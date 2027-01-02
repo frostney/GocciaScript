@@ -29116,15 +29116,29 @@ const unlimitedMs = (bin: string, args: string[], cwd: string): number => median
 // in every attempt. One that breaks a time bound taken from the runs before can still pass an attempt whose limited
 // run happened to be that much faster than they were, and three attempts give it three such chances: a bound taken
 // from the limited run itself, as the loop case's is, gives it none. `attempt` gets its number, 1 to 3.
-function expectInOneOfThreeAttempts(label: string, attempt: (n: number) => string | undefined): void {
+//
+// The machine can also become so much faster that the limited run ends by itself before its limit, which shows
+// nothing of whether the limit stops it. `attempt` then returns `unstopped`, and is made again with the same number,
+// six times at most in one case.
+function expectInOneOfThreeAttempts(label: string, attempt: (n: number) => string | { unstopped: string } | undefined): void {
   const failures: string[] = [];
+  let repeats = 0;
   for (let n = 1; n <= 3; n++) {
-    const failure = attempt(n);
+    let failure = attempt(n);
+    while (typeof failure === "object" && repeats < 6) {
+      repeats++;
+      failures.push(`attempt ${n}, made again: ${failure.unstopped}`);
+      failure = attempt(n);
+    }
     if (failure === undefined) return;
-    failures.push(`attempt ${n}: ${failure}`);
+    failures.push(`attempt ${n}: ${typeof failure === "object" ? failure.unstopped : failure}`);
   }
   throw new Error(`${label}:\n${failures.join("\n")}`);
 }
+
+// What an attempt returns whose limited run did not stop as it should: `unstopped` when it ended before its limit.
+const notStopped = (run: { exitCode: number | null; ms: number }, limitMs: number, failure: string) =>
+  run.exitCode === 0 && run.ms < limitMs ? { unstopped: failure } : failure;
 
 // The conditions of an attempt that do not hold, as one clause, or undefined when every one holds.
 function conditionsMissed(conditions: [holds: boolean, missed: string][]): string | undefined {
@@ -29144,7 +29158,8 @@ const msList = (times: number[]): string => times.map((ms) => Math.round(ms)).jo
 // newline normalization and split, which take about a third of a file of one long token. `share` is how far the bound
 // lies from the limit toward the whole run's time, a half unless given: a case that a build without the look stops
 // well before the whole run ends takes a smaller one, so that build still fails it. A stopped run that a busy machine
-// delayed gets two more attempts, each timed anew (expectInOneOfThreeAttempts).
+// delayed gets two more attempts, each timed anew, and one that ended before its limit is made again
+// (expectInOneOfThreeAttempts).
 function expectEarlyStop(label: string, bin: string, args: string[], cwd: string, fraction: number, share = 1 / 2): void {
   expectInOneOfThreeAttempts(`${label}: a front end past its --timeout should stop near the limit`, () => {
     const times = unlimitedTimes(bin, args, cwd);
@@ -29155,7 +29170,7 @@ function expectEarlyStop(label: string, bin: string, args: string[], cwd: string
     if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && !String(stopped.json.stdout ?? "").includes("RAN") &&
         stopped.ms < boundMs)
       return undefined;
-    return `--timeout=${limitMs}ms should stop the run within ${Math.round(boundMs)} ms (the whole run takes ${msList(times)} ms, median ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`;
+    return notStopped(stopped, limitMs, `--timeout=${limitMs}ms should stop the run within ${Math.round(boundMs)} ms (the whole run takes ${msList(times)} ms, median ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`);
   });
 }
 
@@ -29287,7 +29302,7 @@ await section("Runner: a config file's timeout covers the compile as --timeout d
       const stopped = timedRun(RUNNER, ["big.js"], tmp);
       if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && stopped.ms < limitMs + (wholeMs - limitMs) / 2)
         return undefined;
-      return `a config file's timeout of ${limitMs} ms should stop a compile of ${msList(times)} ms (median ${Math.round(wholeMs)} ms) early, got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`;
+      return notStopped(stopped, limitMs, `a config file's timeout of ${limitMs} ms should stop a compile of ${msList(times)} ms (median ${Math.round(wholeMs)} ms) early, got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`);
     });
   } finally {
     clean(tmp);
@@ -29362,7 +29377,7 @@ await section("Runner: a module compiled past --timeout ends the run early, even
         if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && !/MODULE RAN|CAUGHT|FINALLY|RAN/.test(out) &&
             stopped.ms < limitMs + (wholeMs - limitMs) / 2)
           return undefined;
-        return `--timeout=${limitMs}ms (the whole run takes ${msList(times)} ms, median ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)} stdout ${JSON.stringify(out)}`;
+        return notStopped(stopped, limitMs, `--timeout=${limitMs}ms (the whole run takes ${msList(times)} ms, median ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)} stdout ${JSON.stringify(out)}`);
       });
     }
   } finally {
@@ -29515,7 +29530,7 @@ await section("TestRunner: a test file's vi.mock hoisting runs under --timeout, 
       const stopped = report("mocks.test.js", [`--timeout=${limitMs}ms`]);
       if (stopped.entry?.ok === false && stopped.entry?.error?.type === "TimeoutError" && stopped.ms < limitMs + (wholeMs - limitMs) / 2)
         return undefined;
-      return `--timeout=${limitMs}ms (the whole run takes ${msList(times)} ms, median ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms ${JSON.stringify(stopped.entry?.error)}`;
+      return notStopped(stopped, limitMs, `--timeout=${limitMs}ms (the whole run takes ${msList(times)} ms, median ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms ${JSON.stringify(stopped.entry?.error)}`);
     });
   } finally {
     clean(tmp);
