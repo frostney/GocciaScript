@@ -711,6 +711,12 @@ scripts/engine/unit-fpc.sh runner \
 timeout 120 build/wide-objects-limit-test
 STEP
 
+step "A shape with no room for one more transition gives its objects shapes that go with them" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/transitions-without-room-test scripts/engine/transitions-without-room-test.pas
+timeout 120 build/transitions-without-room-test
+STEP
+
 step "A chain of values holds what a plain list of the same operations holds, while the heap collects" <<'STEP'
 scripts/engine/unit-fpc.sh engine -obuild/value-chain-test scripts/engine/value-chain-test.pas
 timeout 120 build/value-chain-test

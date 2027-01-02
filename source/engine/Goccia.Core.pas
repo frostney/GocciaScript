@@ -753,6 +753,8 @@ function HasBuiltinSlot(O: PObj): Boolean;
 const
   { an object that gets a property beside this many has a shape of its own (a dictionary), which grows in place }
   WIDE_SHAPE_KEYS = 64;
+{ the shape of S's keys and Key. A dictionary when S is one or is wide, or when there is no room to record a transition
+  from S (#4161): one object's alone, so a caller that keeps the shape for further objects looks at IsDict first }
 function ShapeAdd(S: PShape; Key: PStr; Flags: Byte): PShape;
 procedure ScanShapesForGC;
 { S was retired by a major collection: its prototype died, so no object has it or can get it again }
@@ -5208,14 +5210,36 @@ begin
   Result := Integer(Key^.Hash xor (UInt32(Flags) * 2654435761));
 end;
 
+{ the places in the hash made for Count edges }
+function EdgeHashCap(Count: Integer): Integer;
+begin
+  Result := 32;
+  while Result < Count * 4 do Result := Result * 2;
+end;
+
+const
+  { below this many edges neither their list nor their hash grows by NURSERY_MIN_ROOM }
+  EDGES_ASK = 2048;
+
+{ whether there is room for what one more edge makes S's list of edges and their hash grow by, for a shape of EDGES_ASK
+  edges or more. A growth smaller than NURSERY_MIN_ROOM always fits }
+function EdgeFits(S: PShape): Boolean; noinline;
+var Need: Int64;
+begin
+  Need := 0;
+  if S^.EdgeCount >= Length(S^.Edges) then Need := (Int64(S^.EdgeCount) + 2) * SizeOf(TShapeEdge);
+  if Length(S^.EdgeHash) < (S^.EdgeCount + 1) * 2 then
+    Inc(Need, Int64(EdgeHashCap(S^.EdgeCount + 1) - Length(S^.EdgeHash)) * SizeOf(Integer));
+  Result := (Need < NURSERY_MIN_ROOM) or HeapHasRoom(Need);
+end;
+
 { index edge E of S in its hash, rebuilding the table when it fills past half }
 procedure EdgeIndexAdd(S: PShape; E: Integer);
 var N, I, J: Integer;
 begin
   if Length(S^.EdgeHash) < S^.EdgeCount * 2 then
   begin
-    N := 32;
-    while N < S^.EdgeCount * 4 do N := N * 2;
+    N := EdgeHashCap(S^.EdgeCount);
     SetLength(S^.EdgeHash, N);
     FillChar(S^.EdgeHash[0], N * SizeOf(Integer), 0);
     S^.EdgeMask := N - 1;
@@ -5252,6 +5276,10 @@ begin
   end
   else
   begin
+    { Nothing can refuse a property its shape, and an edge is only how the next object with it finds the shape again.
+      While the larger list or hash does not fit under the memory limit, the object gets a dictionary, which goes when
+      the object does: a shape without an edge would stay as long as its prototype, one for each object (#4161) }
+    if (S^.EdgeCount >= EDGES_ASK) and not EdgeFits(S) then MakeDict := True;
     N := NewShape(S, S^.Proto);
     N^.Count := S^.Count;
     if not MakeDict and not S^.KeysLent then

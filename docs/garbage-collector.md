@@ -406,7 +406,11 @@ pass 64 properties, or at the next growth after that.
 
 Nothing can refuse a name its place in the table of all names, so that table doubles only once the larger one fits
 under the limit beside the old one (`AtomGrowsNow`). Until then it fills up further, and the names themselves use up the
-rest of the limit first.
+rest of the limit first. In the same way nothing can refuse a property its shape. Objects that each start with another
+name make the transitions of the shape they start with grow. While a larger table does not fit, that shape records no
+further transition (`EdgeFits`), and an object that would need one gets a dictionary: a shape of its own, which a major
+collection frees once the object is gone. Once there is room, the next such object records its transition again
+([#4161](https://github.com/frostney/GocciaScript/issues/4161)).
 
 A concatenation's string buffer is reserved first
 (below), and when twice the result does not fit, before any collection or after the one that reserving the result runs,
