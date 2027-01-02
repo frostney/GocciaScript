@@ -53,7 +53,7 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "delivery-wait/SKILL.md",
-      "computedHash": "fd9919bf522dd02818ac768ecd327f77e41c3c9e291708fd49642ec67ffc395a"
+      "computedHash": "fccbb1c077dcd676ace9d38548c1e0d190243be1876541627c012ee26eee4e01"
     },
     "documentation-writer": {
       "source": "github/awesome-copilot",
@@ -65,13 +65,13 @@
       "source": "mattpocock/skills",
       "sourceType": "github",
       "skillPath": "skills/engineering/domain-modeling/SKILL.md",
-      "computedHash": "5eee729e76933b1d8c6d6fcab9a9fd5f9a78b7187c5e29adb7787a0ce38f03a4"
+      "computedHash": "ca1009324ead283f7fcfe12404c1ca19f4e078f9b8c2d8e4baf5a6004a3b2217"
     },
     "git-workflow": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "git-workflow/SKILL.md",
-      "computedHash": "b54a8e0b12a7c1e913473bef3782578d7a811385f6798a338f99e84bf82bb3d1"
+      "computedHash": "e1b7909ca7c9d0f1c8d7d06d11289c5297e8dc656ce6bae0f592ca660f0aa5fd"
     },
     "grill-with-docs": {
       "source": "mattpocock/skills",
@@ -101,7 +101,7 @@
       "source": "mattpocock/skills",
       "sourceType": "github",
       "skillPath": "skills/engineering/improve-codebase-architecture/SKILL.md",
-      "computedHash": "1ac5b135905bc07e321c91befe1067a7bf258627c4b446c366a2c456d1de236f"
+      "computedHash": "842724ad80b26177f5f13178d515d26e81c1a336728ff604c54e70215a69d853"
     },
     "milestone-rush": {
       "source": "frostney/known-good-route",

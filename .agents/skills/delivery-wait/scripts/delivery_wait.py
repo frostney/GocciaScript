@@ -6,8 +6,11 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -34,6 +37,7 @@ from kgr_github import (  # noqa: E402
     commit_sha,
     default_state_path,
     emit,
+    git_environment,
     held_result,
     load_state,
     not_found,
@@ -41,6 +45,7 @@ from kgr_github import (  # noqa: E402
     parse_time,
     positive_interval,
     result_envelope,
+    run_present,
     stable_digest,
     timestamp,
     wait_for_transition,
@@ -216,7 +221,8 @@ def pr_snapshot(
         if pull.get("mergeStateStatus") is not None:
             snapshot["mergeStateStatus"] = pull["mergeStateStatus"]
         if landing and snapshot["state"] == "OPEN" and not snapshot["merged"]:
-            snapshot.update(landed_change(pull, number))
+            snapshot.update(landed_change(
+                pull, number, lambda base, tip, head: local_test_merge(repo, number, base, tip, head, gh.deadline)))
         return snapshot
     except RateLimited:
         gh.metrics.rate_limit_fallbacks += 1
@@ -247,7 +253,90 @@ def pr_snapshot(
         return snapshot
 
 
-def landed_change(pull: dict[str, Any], number: int) -> dict[str, Any]:
+# How many seconds a local test merge may take, its fetch included.
+LOCAL_MERGE_TIMEOUT = 60
+
+
+def local_test_merge(
+    repo: str, number: int, base: str, tip: str, head: str, deadline: float | None = None,
+) -> tuple[str | None, str]:
+    """The tree of merging HEAD into TIP, computed from this checkout of REPO, or None and why it cannot be.
+
+    When either commit is missing it fetches the base branch and the pull
+    request's head, which adds objects to the checkout and changes nothing
+    else. It then reads both by their full SHA, so another repository's
+    checkout can only leave the answer unknown. It ends by DEADLINE, as the
+    `gh` requests of the same observation do, and by LOCAL_MERGE_TIMEOUT.
+
+    The merge runs in an empty repository that borrows the checkout's objects:
+    a setting such as merge.directoryRenames=false, or an attribute such as
+    merge=ours, would otherwise give another tree than GitHub's merge, and so
+    a wrong answer either way.
+    """
+    until = time.time() + LOCAL_MERGE_TIMEOUT
+    until = until if deadline is None else min(until, deadline)
+
+    def git(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        # In a session of its own, ssh has no terminal to ask for a passphrase on.
+        return run_present(["git", *args], halt=lambda: time.time() >= until, capture_output=True, text=True,
+                           errors="replace", env=env or git_environment(), stdin=subprocess.DEVNULL,
+                           timeout=max(1, until - time.time()), start_new_session=True)
+
+    def missing() -> list[str]:
+        return [commit for commit in (tip, head) if git("cat-file", "-e", f"{commit}^{{commit}}").returncode != 0]
+
+    def said(result: subprocess.CompletedProcess[str]) -> str:
+        return next(iter(result.stderr.strip().splitlines()), f"exit {result.returncode}")
+
+    try:
+        shallow = git("rev-parse", "--is-shallow-repository")
+        if shallow.returncode != 0:
+            return None, f"the current directory is not in a checkout of {repo} ({said(shallow)})"
+        if shallow.stdout.strip() != "false":
+            # Cut-off history can hide the merge base, and with it what each side changed.
+            return None, "this checkout is a shallow clone"
+        if missing():
+            urls = git("config", "--get-regexp", r"^remote\..*\.url$").stdout.splitlines()
+            remote = next((
+                key[len("remote."):-len(".url")] for key, _, url in (line.partition(" ") for line in urls)
+                if re.search(rf"[/:]{re.escape(repo)}(\.git)?/?$", url, re.IGNORECASE)
+            ), None)
+            if remote is None:
+                return None, f"the current directory is not in a checkout of {repo}"
+            fetch = git("-c", "credential.interactive=false", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
+                        "--no-recurse-submodules", "--refmap=", remote,
+                        f"refs/heads/{base}", f"refs/pull/{number}/head")
+            absent = missing()
+            if absent:
+                why = f" ({said(fetch)})" if fetch.returncode != 0 else ""
+                return None, f"commit {absent[0]} could not be fetched from {remote}{why}"
+        objects = Path(git("rev-parse", "--git-path", "objects").stdout.rstrip("\n")).resolve()
+        with tempfile.TemporaryDirectory(prefix="delivery-wait-") as scratch:
+            # No system, user or caller configuration and attributes: only Git's defaults.
+            bare = {key: value for key, value in git_environment().items() if not key.startswith("GIT_")}
+            bare.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1",
+                         "XDG_CONFIG_HOME": scratch})
+            created = git("init", "--quiet", "--bare", "--template=", scratch, env=bare)
+            if created.returncode != 0:
+                return None, f"no empty repository to merge in could be made ({said(created)})"
+            (Path(scratch) / "objects" / "info").mkdir(exist_ok=True)
+            (Path(scratch) / "objects" / "info" / "alternates").write_bytes(os.fsencode(objects) + b"\n")
+            merge = git("--git-dir", scratch, "merge-tree", "--write-tree", tip, head, env=bare)
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, f"Git did not finish: {error}"
+    if merge.returncode == 1:
+        return None, "it conflicts"
+    tree = merge.stdout.split("\n", 1)[0].strip()
+    if merge.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", tree):
+        # An older Git answers that it knows no such option or revision.
+        older = "; it needs Git 2.38 or newer" if "write-tree" in merge.stderr else ""
+        return None, f"git merge-tree failed ({said(merge)}){older}"
+    return tree, ""
+
+
+def landed_change(
+    pull: dict[str, Any], number: int, test_merge: Callable[[str, str, str], tuple[str | None, str]],
+) -> dict[str, Any]:
     """Whether open pull request NUMBER's change already is on its base, read from PULL's LANDED_FIELDS, though GitHub has not recorded a merge.
 
     A squash merge can answer an error, such as "Base branch was modified",
@@ -256,11 +345,13 @@ def landed_change(pull: dict[str, Any], number: int) -> dict[str, Any]:
     merge of the pull request's current head into the base's current tip
     changes nothing: the merge has the tip's tree. That gives `landed`, whose
     commit is the latest of the base's last 50 whose subject ends with the
-    pull request's `(#N)`, when one does. A test merge GitHub has not computed
-    for the current tip and head, or not at all, says nothing either way: that
-    gives `testMergeStale`, so a merge is not tried again on a guess. An empty
-    result means the current test merge changes the tip: the change is not
-    there. GraphQL alone answers this; while its budget is spent, it is not asked.
+    pull request's `(#N)`, when one does. GitHub can leave its test merge on an
+    older tip for as long as nothing renews it (seen on 22 Dec 2026), so when it
+    is not one of the current tip and head, TEST_MERGE computes that merge
+    here. When it cannot, nothing says either way: that gives `testMergeStale`
+    with the reason, so a merge is not tried again on a guess. A result without
+    either means the current test merge changes the tip: the change is not
+    there. GraphQL alone gives the tip; while its budget is spent, it is not asked.
     """
     merge = pull.get("potentialMergeCommit") or {}
     tip = ((pull.get("baseRef") or {}).get("target")) or {}
@@ -273,12 +364,22 @@ def landed_change(pull: dict[str, Any], number: int) -> dict[str, Any]:
     ) or {}
     found = {"base": pull.get("baseRefName"), "tip": tip.get("oid"), "commit": named.get("oid"),
              "headline": named.get("messageHeadline")}
-    # A test merge GitHub computed before the base or the head last moved says nothing.
-    if not tip.get("oid") or not tree or parents != [tip["oid"], pull.get("headRefOid")]:
+    if not tip.get("oid") or not tree:
         return {"testMergeStale": found}
-    if (merge.get("tree") or {}).get("oid") != tree:
-        return {}
-    return {"landed": found}
+    merged = (merge.get("tree") or {}).get("oid")
+    local = {}
+    # A test merge GitHub computed before the base or the head last moved says nothing.
+    if parents != [tip["oid"], pull.get("headRefOid")]:
+        # GitHub computes none for a conflicting pull request, whose way out is resolving the conflict.
+        if pull.get("mergeable") == "CONFLICTING":
+            return {"testMergeStale": found}
+        merged, why = test_merge(str(pull.get("baseRefName")), tip["oid"], str(pull.get("headRefOid")))
+        if merged is None:
+            return {"testMergeStale": {**found, "localTestMerge": why}}
+        local = {"localTestMerge": merged}
+    if merged != tree:
+        return local
+    return {"landed": found, **local}
 
 
 def rollup_checks(gh: Gh, repo: str, oid: Any, rollup: Any) -> list[dict[str, Any]]:
@@ -698,11 +799,15 @@ def classify_pr(
                 f"; its commit {stale['commit']} ({stale['headline']}) names it"
                 if stale.get("commit") else ""
             )
+            local = (
+                f"; no test merge could be computed here either: {stale['localTestMerge']}"
+                if stale.get("localTestMerge") else ""
+            )
             return "waiting", (
                 f"pull request remains open; GitHub has not computed its test merge of this head into "
-                f"{base} current tip yet, so whether its change is already there is unknown{named}: "
+                f"{base} current tip yet{local}, so whether its change is already there is unknown{named}: "
                 "do not merge it while this says so, as a merge that already landed would add an empty commit; "
-                "read it again in a minute"
+                "read it again in a minute, from a full checkout of the repository"
             )
         if observation.get("landedUnknown"):
             return "waiting", (
@@ -2377,6 +2482,9 @@ KINDS_HELP = """kinds and the flags each needs besides --repo:
                      request is open but its change is already on its base,
                      as after a merge call that answered an error: do not
                      merge again; its reason says whether to close it.
+                     Run it from a full checkout of the repository: where
+                     GitHub left its test merge on an older base, this
+                     computes one there, fetching what it needs.
   workflow-terminal  --run-id ID; --head SHA also checks the run's commit
   tag-target         --tag NAME and --head SHA
   release-assets     --tag NAME, --head SHA and one --asset NAME per asset
