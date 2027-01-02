@@ -2,9 +2,10 @@ program TransitionsWithoutRoomTest;
 
 { A shape that has no room to record one more transition (#4161).
 
-  Many objects that each start with a name of their own fill the table of the transitions that lead out of the shape
-  they start with. While the memory limit leaves no room for a larger one, an object that needs a new transition gets a
-  dictionary, a shape of its own. Shown here, for plain objects, arrays and regular expressions:
+  Many objects that each start with a name of their own fill the list of the transitions that lead out of the shape
+  they start with, or the hash that finds one in it. While the memory limit leaves no room for a larger one, an object
+  that needs a new transition gets a dictionary, a shape of its own. Shown here, for a full list with plain objects,
+  arrays and regular expressions, and for a full hash:
   - the same few names on object after object stay within the limit for as long as the script lets the objects go, and
     leave no shape behind;
   - what the engine keeps of the shapes it makes itself is none of those: a property that an arguments object or a match
@@ -24,17 +25,22 @@ uses
 
 const
   LIMIT = 64 * 1024 * 1024;
-  { the list of transitions is full at this many, and doubling it takes 16,384 entries of 24 bytes }
-  FULL_AT = 16382;
-  { less than that: no room for the larger list, and more than what the script's objects need }
-  ROOM = 300000;
+  { the list of transitions is full at this many: the larger one takes 16,384 entries of 24 bytes more }
+  FULL_LIST = 16382;
+  { the hash is full at this many, when the list is not: the larger one takes 49,152 entries of 4 bytes more }
+  FULL_HASH = 8192;
+  { less than both, and more than what the script's objects need }
+  ROOM = 190000;
 
-{ the shape of Args[1] has a full list of FULL_AT transitions or more }
+{ one more transition of the shape of Args[1] makes the list grow, or the hash if Args[2] is true, and only that }
 function Full(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PShape;
+var S: PShape; List, Hash: Boolean;
 begin
   S := ObjOf(Args[1])^.Shape;
-  Res := MkBool((S^.EdgeCount >= FULL_AT) and (S^.EdgeCount = Length(S^.Edges)));
+  List := S^.EdgeCount = Length(S^.Edges);
+  Hash := (S^.EdgeCount + 1) * 2 > Length(S^.EdgeHash);
+  if Args[2] = VTrue then Res := MkBool((S^.EdgeCount >= FULL_HASH) and Hash and not List)
+  else Res := MkBool((S^.EdgeCount >= FULL_LIST) and List and not Hash);
   Result := True;
 end;
 
@@ -71,19 +77,21 @@ end;
 const
   SOURCE: UnicodeString =
     'const check = (ok, what) => { if (!ok) throw new Error(what); };' +
+    'const base = {};' +
     'const kinds = [' +
     '  { name: "plain object", make: () => ({}) },' +
     '  { name: "array", make: () => [] },' +
     '  { name: "regular expression", make: () => Object.setPrototypeOf({}, RegExp.prototype) },' +
     { the shape an arguments object has before its callee }
     '  { name: "object with a hidden iterator", make: () => Object.defineProperty({}, Symbol.iterator,' +
-    '    { value: undefined, writable: true, configurable: true }) }];' +
+    '    { value: undefined, writable: true, configurable: true }) },' +
+    '  { name: "object whose shape has a full hash", hash: true, make: () => Object.create(base) }];' +
     'let n = 0;' +
-    'for (const { make } of kinds) { const first = make(); while (!full(first)) make()["k" + n++] = 1; }' +
+    'for (const { make, hash } of kinds) { const first = make(); while (!full(first, hash === true)) make()["k" + n++] = 1; }' +
     'const names = ["a1", "a2", "a3", "a4", "a5"];' +
     { the names exist, and what the loops below compile to, before the room is measured }
     'const held = [];' +
-    'while (hasRoom()) for (let i = 0; i < 20; i++) held.push(new Array(400).fill(0));' +
+    'while (hasRoom()) for (let i = 0; i < 10; i++) held.push(new Array(400).fill(0));' +
     'for (const { name, make } of kinds) {' +
     '  const first = make(), before = transitions(first);' +
     '  const one = make(), two = make(); one.b1 = 1; two.b1 = 2;' +
@@ -136,7 +144,7 @@ begin
       WriteLn(ErrOutput, 'no host: ', ErrorText);
       Halt(1);
     end;
-    DefineNative(GlobalObj, 'full', @Full, 1);
+    DefineNative(GlobalObj, 'full', @Full, 2);
     DefineNative(GlobalObj, 'transitions', @Transitions, 1);
     DefineNative(GlobalObj, 'hasRoom', @HasRoom, 0);
     DefineNative(GlobalObj, 'sameShape', @SameShape, 2);
