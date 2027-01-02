@@ -19484,6 +19484,10 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       writeFileSync(path, `for (q = async k => { for (x y [ c ? (x) : y => { k: ${word}\n`);
       assertSyntaxError("", `a 'for' head that nothing closes in another, around ${word}`, [path], { message: 'Expected "of" or "in" after the left-hand side of a for loop', line: 1, column: 8, timeout: 60_000 });
     }
+    // Here such a place named a token of the outer list, the wrong one. The outer
+    // head's ';' was not found, and its target was refused at 1:8 for no `of`.
+    writeFileSync(path, "for (q = () => { for (x y [ c ? async (x) : y => { k: { k: )  await / 2 ; } } ] } ; ) {}\n");
+    assertSyntaxError("", "a 'for' head with a ';' of its own around a broken one", [path], { message: "Traditional 'for(;;)' loops are not supported by default in GocciaScript", line: 1, column: 1, timeout: 60_000 });
     // An index signature is read in a list wherever TypeScript's parser reads
     // one, also where its checker refuses it (TS1096, TS1018, TS1019, TS1017).
     // As a computed key each of these but the first would be refused.
