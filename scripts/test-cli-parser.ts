@@ -19574,7 +19574,7 @@ const work = (text) => {
       // #4174: whether a group holds a function type's parameters is found out
       // once, not once for each such group around it. One read of the larger
       // size takes 1.0 times as many instructions as eight of the smaller on
-      // x86_64 Linux; before, the rows took 7 to 8 times as long.
+      // x86_64 Linux; before, the rows took 6 to 8 times as long.
       ["defaults in the function types that arrow functions return", 100, false, { before: `${names}const g = `, open: "(b): (p = ", inner: "1", close: ") => 1 => 1", after: ";\n" }],
       ["defaults in the function types that async arrow functions return", 100, false, { before: `${names}const g = `, open: "async (b): (p = ", inner: "1", close: ") => 1 => 1", after: ";\n" }],
       ["defaults in object patterns in the function types that arrow functions return", 100, false, { before: `${names}const g = `, open: "(b): ({ q = ", inner: "1", close: " }) => 1 => 1", after: ";\n" }],
