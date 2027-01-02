@@ -15,6 +15,8 @@
  *
  * test-cli-permissions.ts reads GOCCIA_HOSTS_FILE_FIXTURE and fetch-e2e.sh
  * reads GOCCIA_FETCH_IPV6_HOST from the environment, so the caller sets them.
+ * On Windows test-cli-ffi-libraries.ts builds libraries with CC, or the gcc on
+ * PATH, which has to build for the runner's processor.
  */
 
 import { existsSync } from "node:fs";

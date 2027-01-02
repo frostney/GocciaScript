@@ -1620,6 +1620,7 @@ jobs:
 
       - name: Set up MSYS2 (MINGW32)
         if: matrix.target == 'i386-win32'
+        id: msys2
         uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # v2
         with:
           msystem: MINGW32
@@ -1649,6 +1650,8 @@ jobs:
         env:
           GOCCIA_HOSTS_FILE_FIXTURE: ${{ runner.os != 'Windows' && 'goccia-hosts-file.test' || '' }}
           GOCCIA_FETCH_IPV6_HOST: goccia-hosts-ipv6.test
+          # What test-cli-ffi-libraries.ts builds has to fit the runner: the gcc on PATH is the 64-bit one
+          CC: ${{ matrix.target == 'i386-win32' && format('{0}\mingw32\bin\gcc.exe', steps.msys2.outputs.msys2-location) || '' }}
         run: bun run scripts/run-cli-checks.ts
 
       - name: Check es-toolkit validation runner
