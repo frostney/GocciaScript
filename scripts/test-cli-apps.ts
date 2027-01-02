@@ -39,7 +39,7 @@ import {
   unlinkSync,
   utimesSync,
 } from "fs";
-import { dirname, join, resolve, sep } from "path";
+import { basename, dirname, join, resolve, sep } from "path";
 import { fileURLToPath } from "url";
 import { isDeepStrictEqual } from "util";
 import {
@@ -7640,7 +7640,7 @@ await section("Runner sandbox mode: under --virtual-timers a nested run shares i
   }
 });
 
-await section("Runner: under --virtual-timers a failed hook's timers move no clock, and captured contexts keep their timers...", async () => {
+await section("Runner: under --virtual-timers a failed hook's timers move no clock, early or late, and captured contexts keep their timers...", async () => {
   const tmp = makeTmp();
   try {
     const run = (name: string, lines: string[]): { exitCode: number | null; output: string; stderr: string } => {
@@ -7708,6 +7708,86 @@ await section("Runner: under --virtual-timers a failed hook's timers move no clo
       'test("next", async () => { await sleep(4000); at("next"); });',
       ...end,
     ], "tick@2000 tick@4000 ready@5000 teardown@5000 next@9000 1 1 10000");
+
+    // Code that a failed hook or cleanup left behind goes on once a later test lets it, and a timer it starts then is
+    // given up as those before (#4121). The code of a hook that passed starts its timer.
+    const late = (fails: boolean): string =>
+      `{ gate.then(() => { at("on"); setTimeout(() => at("late"), 5); });${fails ? ' throw new Error("broken");' : ""} }`;
+    const leftBehind: Record<string, [suite: string[], expected: string]> = {
+      "beforeAll": [[`  beforeAll(() => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 1 1 1100"],
+      "beforeAll, with a teardown": [[`  beforeAll(() => ${late(true)});`, "  afterAll(() => {});", '  test("a", () => {});'],
+        "on@0 later@100 1 1 1100"],
+      "beforeAll's cleanup": [[`  beforeAll(() => () => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 2 1 1100"],
+      "afterAll": [[`  afterAll(() => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 2 1 1100"],
+      "beforeEach": [[`  beforeEach(() => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 1 0 1100"],
+      "beforeEach, with a teardown": [[`  beforeEach(() => ${late(true)});`, "  afterEach(() => {});", '  test("a", () => {});'],
+        "on@0 later@100 1 0 1100"],
+      "afterEach": [[`  afterEach(() => ${late(true)});`, '  test("a", () => {});'], "on@0 later@100 1 0 1100"],
+      "onTestFinished": [[`  test("a", () => { onTestFinished(() => ${late(true)}); });`], "on@0 later@100 1 0 1100"],
+      "a beforeAll that passed": [[`  beforeAll(() => ${late(false)});`, '  test("a", () => {});'],
+        "on@0 late@5 later@100 2 0 1100"],
+      // what the hooks left behind failed them, and it may be any one's
+      "a beforeAll that passed beside one that left a rejection": [[`  beforeAll(() => ${late(false)});`,
+        '  beforeAll(() => { Promise.reject(new Error("left")); });', '  test("a", () => {});'], "on@0 later@100 1 1 1100"],
+    };
+    for (const [label, [suite, expected]] of Object.entries(leftBehind)) {
+      expectOutput(`a timer that ${label} left behind for later`, "late.mjs", [
+        'import { afterAll, afterEach, beforeAll, beforeEach, describe, onTestFinished, runTests, test } from "goccia:test";',
+        ...start.slice(1),
+        "let open;",
+        "const gate = new Promise((resolve) => { open = resolve; });",
+        'describe("suite", () => {',
+        ...suite,
+        "});",
+        'test("later", async () => { open(); await sleep(100); at("later"); });',
+        ...end,
+      ], expected);
+    }
+    // The fake clock of a later test is no way around that.
+    expectOutput("a timer that a failed hook left behind for a later test's fake clock", "late-fake.mjs", [
+      ...start,
+      'import { useFakeTimers, useRealTimers, getTimerCount, runAllTimers } from "goccia:timers";',
+      "let open;",
+      "const gate = new Promise((resolve) => { open = resolve; });",
+      `describe("fails", () => { beforeAll(() => ${late(true)}); test("a", () => {}); });`,
+      'test("later", async () => {',
+      "  useFakeTimers(0);",
+      '  setTimeout(() => at("own"), 1);',
+      "  open();",
+      "  await null; await null;",
+      "  at(getTimerCount());",
+      "  runAllTimers();",
+      "  useRealTimers();",
+      "});",
+      ...end,
+    ], "on@0 1@0 own@1 1 1 1000");
+    // A run that such code starts is a run of its own: its describe bodies' timers fire. The code is no other's after it,
+    // also when a describe body entered an AsyncLocalStorage's store.
+    expectOutput("a run that a failed hook left behind for later", "late-run.mjs", [
+      ...start,
+      "let open, done;",
+      "const gate = new Promise((resolve) => { open = resolve; });",
+      "const ended = new Promise((resolve) => { done = resolve; });",
+      'import { AsyncLocalStorage } from "node:async_hooks";',
+      "const store = new AsyncLocalStorage();",
+      'describe("fails", () => {',
+      "  beforeAll(() => {",
+      "    gate.then(() => {",
+      '      describe("again", () => { store.enterWith(1); setTimeout(() => at("body"), 5); test("b", () => at("b")); });',
+      "      at(runTests({ showTestResults: false }).passed);",
+      '      ended.then(() => { at("on"); setTimeout(() => at("late"), 5); });',
+      "      done();",
+      "    });",
+      '    throw new Error("broken");',
+      "  });",
+      '  test("a", () => {});',
+      "});",
+      "const { passed, suiteErrors } = runTests({ showTestResults: false });",
+      "open();",
+      "await ended;",
+      "await sleep(100);",
+      'console.log(log.join(" "), passed, suiteErrors);',
+    ], "body@5 b@5 1@5 on@5 0 1");
 
     // A program without tests: a timer started in a captured context keeps that context and its place in the order,
     // and goccia:timers mocks the clock on top of the one the timers moved.
@@ -7951,7 +8031,7 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
     if (!jsonCov.includes('"path":')) throw new Error('JSON coverage should contain "path":');
 
     // Coverage follows Istanbul's definitions (istanbul-lib-instrument's visitor, istanbul-lib-coverage and the
-    // lcovonly reporter): docs/testing.md#coverage. Every expectation below follows from them, by hand, for the
+    // lcovonly reporter): docs/coverage.md. Every expectation below follows from them, by hand, for the
     // source it sits beside: a statement counter runs each time execution reaches the statement, a line's count is
     // the most among the statements that start on it, a branch has a counter per path, a function counts calls.
     const coverageFlags = [
@@ -8179,6 +8259,18 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
       expectEqual("branch types", Object.keys(report.file.branchMap).map((k) => report.file.branchMap[k].type), [
         "default-arg", "default-arg", "default-arg", "cond-expr",
       ]);
+    }
+
+    console.log("Loader: coverage starts a destructuring default at the ( around its target...");
+    {
+      const report = await runCoverage("parenthesized-targets", [
+        "let q; const o = {};",
+        "[(q) = 1] = [];",
+        "({ a: ((q)) = 2 } = {});",
+        "[(o.x) = 3] = [];",
+      ]);
+      expectEqual("default start columns",
+        Object.keys(report.file.branchMap).map((k) => report.file.branchMap[k].loc.start.column), [1, 6, 1]);
     }
 
     console.log("Loader: coverage names functions as Istanbul does...");
@@ -8961,6 +9053,201 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
 // ============================================================================
 // GocciaTestRunner
 // ============================================================================
+
+// Every expectation is what nyc 17.1.0 (istanbul-lib-instrument 6.0.3) reports for the same source.
+await section("Coverage: Istanbul's ignore comments...", async () => {
+  const tmp = makeTmp();
+  try {
+    const flags = ["--compat-function", "--compat-var", "--compat-label", "--coverage", "--coverage-format=json"];
+    const at = (loc: any) =>
+      loc.start.line === undefined ? "-" : `${loc.start.line}:${loc.start.column}-${loc.end.line}:${loc.end.column}`;
+    const shape = (file: any) => ({
+      statements: Object.keys(file.statementMap).map((key) => `${at(file.statementMap[key])} x${file.s[key]}`),
+      functions: Object.keys(file.fnMap).map((key) => `${file.fnMap[key].name} ${at(file.fnMap[key].decl)} x${file.f[key]}`),
+      branches: Object.keys(file.branchMap).map((key) =>
+        `${file.branchMap[key].type} ${file.branchMap[key].locations.map((loc: any, path: number) => `${at(loc)} x${file.b[key][path]}`).join(", ")}`),
+    });
+    const report = async (name: string, lines: string[], ...modes: string[]) => {
+      const sourcePath = join(tmp, name);
+      writeFileSync(sourcePath, lines.join("\n") + "\n");
+      const jsonPath = join(tmp, `${name}.json`);
+      await $`${RUNNER} ${flags} ${modes} --coverage-output=${jsonPath} ${sourcePath}`.quiet();
+      return shape(coverageEntryFor(jsonPath, sourcePath));
+    };
+    const expectShape = (what: string, actual: unknown, expected: unknown) => {
+      if (JSON.stringify(actual) !== JSON.stringify(expected))
+        throw new Error(`${what}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+    };
+
+    console.log("Loader: coverage leaves out what the comments name...");
+    expectShape("The ignore comments", await report("hints.js", [
+      "const on = 1;",                                                                            //  1
+      "/* istanbul ignore next */",                                                               //  2
+      "function skipped(a = 1) { return a ? 1 : 2; }",                                            //  3
+      "/* istanbul ignore if: never here */",                                                     //  4
+      "if (!on) { on.x; }",                                                                       //  5
+      "/* istanbul ignore else */",                                                               //  6
+      "if (on) { on.y; } else { on.z; }",                                                         //  7
+      "// istanbul ignore else",                                                                  //  8
+      "if (on) on.w;",                                                                            //  9
+      "const picked = on || /* istanbul ignore next */ on.a || on.b;",                            // 10
+      "const chosen = on ? /* istanbul ignore next */ on.c : on.d;",                              // 11
+      "switch (on) { case 0: on.e; /* istanbul ignore next */ case 1: on.f; default: on.g; }",    // 12
+      "class Box { /* istanbul ignore next */ hidden() { return 1; } shown() { return 2; } }",    // 13
+      "const /* istanbul ignore next */ left = on && 1, right = on && 2;",                        // 14
+      "const bare = (/* istanbul ignore next */ p = on && 1, q = 2) => p + q;",                   // 15
+      "bare(1);",                                                                                 // 16
+      "const later = /* istanbul ignore next */ () => on;",                                       // 17
+      "for (const /* istanbul ignore next */ [item = on && 1] of [[]]) item;",                    // 18
+      "for (/* istanbul ignore next */ const { item = on && 1 } of [{}]) item;",                  // 19
+    ]), {
+      statements: ["1:11-1:12 x1", "5:0-5:18 x1", "7:0-7:32 x1", "7:10-7:15 x1", "9:0-9:13 x1", "9:8-9:13 x1",
+        "10:15-10:60 x1", "11:15-11:58 x1", "12:0-12:85 x1", "12:22-12:27 x0", "12:78-12:83 x1", "13:72-13:81 x0",
+        "14:57-14:64 x1", "15:13-15:69 x1", "15:64-15:69 x1", "16:0-16:8 x1", "17:41-17:49 x1", "18:0-18:69 x1",
+        "18:64-18:69 x1", "19:0-19:71 x1", "19:66-19:71 x1"],
+      functions: ["(anonymous_0) 13:62-13:63 x0", "(anonymous_1) 15:13-15:14 x1"],
+      branches: ["if - x1", "if 7:0-7:32 x1", "if 9:0-9:13 x1", "binary-expr 10:15-10:17 x1, 10:56-10:60 x0",
+        "cond-expr 11:54-11:58 x0", "switch 12:14-12:27 x0, 12:69-12:83 x1",
+        "binary-expr 14:57-14:59 x1, 14:63-14:64 x1", "default-arg 15:58-15:59 x1"],
+    });
+
+    // A comment goes to the outermost node that starts right after it. It counts for nothing when the instrumenter
+    // does not visit nodes of that type, or when it has put a counter around the node first.
+    console.log("Loader: coverage gives an ignore comment to the node Istanbul gives it to...");
+    expectShape("The comments without effect", await report("without-effect.js", [
+      "const on = 1, id = (v) => v;",
+      "id(/* istanbul ignore next */ id(on || 2));",
+      "const value = /* istanbul ignore next */ on || 2;",
+      "const { /* istanbul ignore next */ short = on || 2, key: /* istanbul ignore next */ long = on || 2 } = {};",
+      "/* istanbul ignore next: two comments, the last one counts */ /* istanbul ignore else */",
+      "if (on) value;",
+      "/* istanbul ignore nextly */",
+      "value;",
+      "named: var later = /* istanbul ignore next */ () => on;",
+      "`${(() => { named: // istanbul ignore if: this is no if statement",
+      "  for (const item of [on]) item; return 1; })()}`;",
+      "`${({ get // istanbul ignore if: this is no if statement",
+      "  half() { return on / 2; } }).half}`;",
+    ]), {
+      statements: ["1:11-1:12 x1", "1:19-1:27 x1", "1:26-1:27 x2", "2:0-2:43 x1", "3:41-3:48 x1", "4:103-4:105 x1",
+        "6:0-6:14 x1", "6:8-6:14 x1", "8:0-8:6 x1", "9:0-9:55 x1", "9:46-9:54 x1", "9:52-9:54 x0", "10:0-11:50 x1",
+        "10:12-11:32 x1", "11:2-11:32 x1", "11:27-11:32 x1", "11:33-11:42 x1",
+        "12:0-13:38 x1", "13:11-13:25 x1"],
+      functions: ["(anonymous_0) 1:19-1:20 x2", "(anonymous_1) 9:46-9:47 x0", "(anonymous_2) 10:4-10:5 x1",
+        "(anonymous_3) 12:6-12:7 x1"],
+      branches: ["binary-expr 2:33-2:35 x1, 2:39-2:40 x0", "binary-expr 3:41-3:43 x1, 3:47-3:48 x0",
+        "default-arg 4:43-4:50 x1", "binary-expr 4:43-4:45 x1, 4:49-4:50 x0", "if 6:0-6:14 x1"],
+    });
+
+    expectShape("The comment before an exported class's superclass", await report("exported-class.js", [
+      "const on = 0;",
+      "export default class extends (/* istanbul ignore next */ on || Object) {}",
+    ]), {
+      statements: ["1:11-1:12 x1"],
+      functions: [],
+      branches: ["binary-expr 2:57-2:59 x1, 2:63-2:69 x1"],
+    });
+
+    // To see whether `match (...)` starts a match expression, the parser first reads `/ /` as a regular expression.
+    console.log("Loader: coverage takes no part of a regular expression for an ignore comment...");
+    expectShape("The comments in regular expressions", await report("in-regexp.js", [
+      "const match = (value) => value;",
+      "const lengths = [",
+      "  match(1 / /[/* istanbul ignore file */]/.source.length),",
+      "  match(1 / /[// istanbul ignore file]/.source.length), /* istanbul ignore next */ match(() => 1),",
+      "  match(`${1 / /[/* istanbul ignore file */]/.source.length}`),",
+      "];",
+    ]), {
+      statements: ["1:14-1:30 x1", "1:25-1:30 x4", "2:16-6:1 x1", "4:95-4:96 x0"],
+      functions: ["(anonymous_0) 1:14-1:15 x4", "(anonymous_1) 4:89-4:90 x0"],
+      branches: [],
+    });
+
+    // A Script runs the declaration without its `export`.
+    for (const sourceType of ["module", "script"]) {
+      console.log(`Loader: coverage reads an ignore comment at an export of a ${sourceType}...`);
+      expectShape(`The comments at the exports of a ${sourceType}`, await report(`exports-${sourceType}.js`, [
+        "/* istanbul ignore next */ export const value = (() => 1)();",
+        "export /* istanbul ignore next */ const own = (() => 2)();",
+        "/* istanbul ignore next */ export const { part = (() => 3)() } = {};",
+        "/* istanbul ignore next */ export function skipped() { return 4; }",
+        "/* istanbul ignore next */ export class Box { size() { return 5; } }",
+        "/* istanbul ignore next */ export /* istanbul ignore if */ const both = (() => 6)();",
+        "/* istanbul ignore if */ export const kept = (() => 7)();",
+        "export const /* istanbul ignore next */ left = (() => 8)(), right = (() => 9)();",
+        "/* istanbul ignore next */ export { kept as other };",
+        "value;",
+      ], `--source-type=${sourceType}`), {
+        statements: ["7:45-7:56 x1", "7:52-7:53 x1", "8:68-8:79 x1", "8:75-8:76 x1", "10:0-10:6 x1"],
+        functions: ["(anonymous_0) 7:46-7:47 x1", "(anonymous_1) 8:69-8:70 x1"],
+        branches: [],
+      });
+    }
+
+    console.log("Loader: coverage reads an ignore comment in an HTML-like comment...");
+    expectShape("The HTML-like ignore comments", await report("html-like.js", [
+      "const on = 1; <!-- istanbul ignore next",
+      "function skipped() { return on; }",
+      "on;",
+      "--> istanbul ignore next: as is this one",
+      "if (on) skipped();",
+      "(function <!-- the name is on the next line",
+      "  named() {})();",
+    ], "--compat-annex-b"), {
+      statements: ["1:11-1:12 x1", "3:0-3:3 x1", "6:0-7:16 x1"],
+      functions: ["named 7:2-7:7 x1"],
+      branches: [],
+    });
+
+    console.log("Loader: coverage finds a function's name after any white space or line end...");
+    expectShape("The functions' names", await report("names.js", [
+      "(function\u00a0a() {})();",
+      "(function // the name is on the next line\u2028b() {})();",
+      "(function <!-- so is this one\u2029c() {})();",
+    ], "--compat-annex-b"), {
+      statements: ["1:0-1:20 x1", "2:0-3:10 x1", "4:0-5:10 x1"],
+      functions: ["a 1:10-1:11 x1", "b 3:0-3:1 x1", "c 5:0-5:1 x1"],
+      branches: [],
+    });
+
+    console.log("Loader: coverage of a JSX file reads its ignore comments...");
+    expectShape("The ignore comments of a JSX file", await report("hints.jsx", [
+      "const createElement = (...parts) => parts, on = 1;",
+      "const view = <p>",
+      "  {/* istanbul ignore next */ on && <b>x</b>}",
+      "  {on && <i>y</i>}",
+      "</p>;",
+    ]), {
+      statements: ["1:22-1:41 x1", "1:36-1:41 x3", "1:48-1:49 x1", "2:13-5:4 x1"],
+      functions: ["(anonymous_0) 1:22-1:23 x3"],
+      branches: ["binary-expr 4:3-4:5 x1, 4:9-4:17 x1"],
+    });
+
+    console.log("Loader and TestRunner: a file with `istanbul ignore file` is in no report...");
+    writeFileSync(join(tmp, "whole.js"), "export const half = (n) => n / 2; // istanbul ignore file: generated\n");
+    const sources = [1, 2, 3].map((n) => {
+      const path = join(tmp, `uses-${n}.js`);
+      writeFileSync(path, `import { half } from "./whole.js";\nhalf(${n});\n`);
+      return path;
+    });
+    const tests = [1, 2, 3].map((n) => {
+      const path = join(tmp, `uses-${n}.test.js`);
+      writeFileSync(path, `import { half } from "./whole.js";\ntest("half", () => { expect(half(2)).toBe(1); });\n`);
+      return path;
+    });
+    for (const [binary, files] of [[RUNNER, sources], [TESTRUNNER, tests]] as [string, string[]][]) {
+      for (const jobs of [1, 3]) {
+        const jsonPath = join(tmp, `whole-${basename(binary)}-${jobs}.json`);
+        // whole.js is named on the command line too: that alone gives a file a record.
+        await $`${binary} ${files} ${join(tmp, "whole.js")} --jobs=${jobs} --coverage --coverage-format=json --coverage-output=${jsonPath}`.quiet();
+        const names = Object.keys(JSON.parse(readFileSync(jsonPath, "utf-8"))).map((key) => basename(key)).sort();
+        expectShape(`The files of ${basename(binary)} --jobs=${jobs}`, names, files.map((file) => basename(file)));
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
 
 await section("TestRunner: human-readable summaries...", () => verifyTestSummary());
 
@@ -12147,6 +12434,21 @@ ${spin}
 test("both", () => { Promise.reject(new Error("left")); spin(); });
 test("next", () => {});
 `, ["--test-timeout=200"]), 1, [1, 1, 0, 0], ['Test "both": TIMEOUT after 200ms']);
+    // (nor does a beforeEach hook that the deadline ended start a timer in a later test, #4121; the one before it does)
+    check("a hook that did not end and goes on later", run("late-hook.test.js", `
+${spin}
+const seen = [];
+let open;
+const gate = new Promise((resolve) => { open = resolve; });
+const late = (by) => { setTimeout(() => { seen.push(by); }, 5); };
+describe("overdue", () => {
+  beforeEach(() => { gate.then(() => late("passed")); });
+  beforeEach(async () => { gate.then(() => late("reaction")); setTimeout(spin, 1); await gate; late("hook"); });
+  test("a", () => {});
+});
+describe("spins", () => { beforeEach(() => { gate.then(() => late("spun")); spin(); }); afterEach(() => {}); test("b", () => {}); });
+test("later", async () => { open(); await new Promise((resolve) => setTimeout(resolve, 100)); expect(seen).toEqual(["passed"]); });
+`, ["--test-timeout=200"]), 1, [1, 2, 0, 0], ["a", "b"].map((name) => `Test "${name}" in suite "${name === "a" ? "overdue" : "spins"}": TIMEOUT after 200ms`));
 
     // onTestFailed runs for a test that only what it left failed
     check("a failure after the test", run("after.test.js", `
