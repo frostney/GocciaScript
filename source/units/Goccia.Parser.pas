@@ -411,10 +411,14 @@ const
   // How far apart the keys of the answers to one ':' are (TGocciaSplitRead).
   SPLIT_READ_STEP = Int64(1) shl 36;
   // How much work (TGocciaParser.FScanWork) goes into further readings of the
-  // ':' up to a source offset, and as much into reading the type argument lists
-  // up to there again: that much, and so much for each code unit.
+  // ':' up to a source offset, as much into reading the type argument lists up
+  // to there again, and as much into reading on past the nesting limit: that
+  // much, and so much for each code unit.
   OTHER_READINGS_BASE = 131072;
   OTHER_READINGS_PER_CODE_UNIT = 8;
+  // How many tokens one meeting with the nesting limit in a template counts as:
+  // it raises several exceptions, of which each costs as much as many tokens.
+  LIMIT_READING_COST = 256;
   // How many levels of nesting a look (TGocciaParser.SplitReturnTypeEnd) reads
   // before it settles every ':' it guesses about at the next template.
   LOOK_NESTING_BASE = 8;
@@ -1072,6 +1076,16 @@ type
     // that were read before.
     FScanWork, FOtherReadings, FOtherReadingStart: Int64;
     FListReadings, FListReadingStart: Int64;
+    // How much there was when something first went past the nesting limit, or -1,
+    // and what the scans did since then that it does not count: the tokens they
+    // stepped over in templates, by their braces, and LIMIT_READING_COST for each
+    // template that went past the limit.
+    FLimitReadingStart, FLimitReadings: Int64;
+    // Where the arrow probe that runs began, or -1, and FNestingDepth there.
+    // FRefusesNest says that it read all that it may past the limit
+    // (MayReadPastLimit), and that the parse refuses this nest (ParseRefusesNest).
+    FProbeStart, FProbeDepth: Integer;
+    FRefusesNest: Boolean;
     // What the arrow probe's reads of a return type found, for the reads
     // after them (CollectTypeAnnotationTokens). FArrowReturnTypeRead asks the
     // next CollectTypeAnnotationTokens to keep and take them; FTypeRead* is
@@ -1541,6 +1555,8 @@ type
       const AErased: Boolean; out AKey: Int64;
       out ARead: TGocciaSplitRead): Boolean;
     function MayReadOtherwise(const AOffset: Integer): Boolean;
+    function MayReadPastLimit(const AOffset: Integer): Boolean;
+    function ParseRefusesNest: Boolean;
     function MayReadListAgain(const AOffset: Integer): Boolean;
     function AskSplit(const AState: TScanLexicalState;
       const ASplit: TScanSplit; const ALevel: Integer): Integer;
@@ -2664,6 +2680,8 @@ begin
   FBareNewEnd := -1;
   FScannedGroupStart := -1;
   FOtherReadingStart := -1;
+  FLimitReadingStart := -1;
+  FProbeStart := -1;
   FListReadingStart := -1;
   FAllowInExpression := True;
   FConditionalConsequentDepth := 0;
@@ -2713,6 +2731,8 @@ begin
   FBareNewEnd := -1;
   FScannedGroupStart := -1;
   FOtherReadingStart := -1;
+  FLimitReadingStart := -1;
+  FProbeStart := -1;
   FListReadingStart := -1;
   FAllowInExpression := True;
   FConditionalConsequentDepth := 0;
@@ -2838,6 +2858,8 @@ procedure TGocciaParser.RaiseNestingLimitExceeded;
 var
   Message: string;
 begin
+  if FLimitReadingStart < 0 then
+    FLimitReadingStart := FScanWork;
   if FScannedGroupStart >= 0 then
     raise EGocciaUnpairedGroup.Create('');
   if FNestingDepth > MAX_NESTING_DEPTH then
@@ -18521,6 +18543,13 @@ var
   TypeQuestions, TypeColons: Integer;
   ParameterStarts, HasTypeSyntax: Boolean;
 begin
+  // The parse refuses this nest, and would scan the rest of it from each level
+  // until it is too deep itself.
+  if FRefusesNest then
+    raise TGocciaSyntaxError.Create(
+      Format(SErrorNestingLimitExceeded, [MAX_NESTING_DEPTH]),
+      Previous.StartLine, Previous.Column, FFileName, FSourceLines,
+      SSuggestNestingLimitExceeded);
   // Probe the parenthesized group for an arrow, then rewind the parser cursor.
   // The tokens scanned here are kept for the real parse to reuse instead of
   // being re-lexed — unless the probe scanned a goal-sensitive token ('/' or a
@@ -18530,6 +18559,8 @@ begin
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
+  FProbeStart := FCurrent;
+  FProbeDepth := FNestingDepth;
   Result := False;
   LexError := False;
   HasReturnType := False;
@@ -18679,6 +18710,7 @@ begin
       end;
     end;
   finally
+    FProbeStart := -1;
     RewindTo(SavedCurrent);
     // Keep the probe's look-ahead tokens cached unless one of them is
     // goal-sensitive (a '/' or template-tail scanned under the probe's Div
@@ -20302,7 +20334,18 @@ var
         end;
         on E: TGocciaSyntaxError do
         begin
-          if EndsOutermostList(E) then
+          // Past the nesting limit the scan goes on after this template, and
+          // reads the rest of the nest again, at each level of it.
+          if E.Suggestion = SSuggestNestingLimitExceeded then
+          begin
+            Inc(FLimitReadings, LIMIT_READING_COST);
+            if (FProbeStart >= 0) and not MayReadPastLimit(StartOffset) then
+            begin
+              FRefusesNest := ParseRefusesNest;
+              FProbeStart := -1;
+            end;
+          end;
+          if FRefusesNest or EndsOutermostList(E) then
             raise;
           Result := False;
         end;
@@ -20845,7 +20888,12 @@ begin
           SavedCurrent := FCurrent;
           SavedOffset := Token.StartOffset;
           try
-            SkipTemplateLiteral(False, @ScanState);
+            try
+              SkipTemplateLiteral(False, @ScanState);
+            finally
+              if FLimitReadingStart >= 0 then
+                Inc(FLimitReadings, FCurrent - SavedCurrent);
+            end;
           except
             on E: TGocciaLexerError do
             begin
@@ -33130,7 +33178,11 @@ begin
         LexError := True;
       end;
       on E: TGocciaSyntaxError do
+      begin
+        if FRefusesNest then
+          raise;
         Accepted := False;
+      end;
       on EGocciaUnpairedGroup do
         Accepted := False;
     end;
@@ -33294,6 +33346,142 @@ begin
     Inc(Work, FScanWork - FOtherReadingStart);
   Result := Work <= OTHER_READINGS_BASE +
     Int64(AOffset) * OTHER_READINGS_PER_CODE_UNIT;
+end;
+
+// Whether the scans may read on after a template at the source offset AOffset
+// that went past the nesting limit.
+function TGocciaParser.MayReadPastLimit(const AOffset: Integer): Boolean;
+begin
+  Result := FLimitReadings + FScanWork - FLimitReadingStart <=
+    OTHER_READINGS_BASE + Int64(AOffset) * OTHER_READINGS_PER_CODE_UNIT;
+end;
+
+// Whether the parse goes past the nesting limit in what the arrow probe has read,
+// whatever each ':' in it stands for. A scan can count more levels than the parse
+// has, so its own count does not say that.
+//
+// This goes over the tokens from the probe's '(' on, for as long as they neither
+// start nor hold a type, in which the parse has no levels, and every reader lexes
+// them alike. It counts the fewest levels that the parse can have at each: one
+// for each open bracket and substitution, for each branch of a conditional and
+// for each '=>' whose body goes on. A ':' ends the last branch that is open, which
+// leaves no more levels than an arrow function's return type after it would.
+function TGocciaParser.ParseRefusesNest: Boolean;
+const
+  PLAIN_TOKENS = [gttNumber, gttString, gttTemplate, gttTemplateHead,
+    gttTemplateMiddle, gttTemplateTail, gttIdentifier, gttQuestion, gttLeftParen,
+    gttRightParen, gttLeftBracket, gttRightBracket, gttComma, gttColon, gttDot,
+    gttArrow];
+  NAMES_AND_VALUES = [gttNumber, gttString, gttTemplate, gttTemplateTail,
+    gttIdentifier, gttRightParen, gttRightBracket];
+var
+  // The levels at each bracket and at each '?' that is open.
+  Open: array of record
+    Levels: Integer;
+    IsBracket: Boolean;
+  end;
+  I, Count, Levels: Integer;
+  Before, Current: TGocciaTokenType;
+  InFirstBranch: Boolean;
+
+  function TypeAt(const AIndex: Integer): TGocciaTokenType;
+  begin
+    Result := gttEOF;
+    if (AIndex >= 0) and (AIndex < FTokens.Count) then
+      Result := FTokens[AIndex].TokenType;
+  end;
+
+  // Goes into a bracket or the first branch of a conditional.
+  procedure OpenLevel(const AIsBracket: Boolean);
+  begin
+    if Count = Length(Open) then
+      SetLength(Open, Count * 2 + 16);
+    Open[Count].Levels := Levels;
+    Open[Count].IsBracket := AIsBracket;
+    Inc(Count);
+    Inc(Levels);
+  end;
+
+  // Goes back to where the innermost bracket opened, and says whether the probe
+  // has seen it.
+  function LeaveBracket: Boolean;
+  begin
+    while (Count > 0) and not Open[Count - 1].IsBracket do
+      Dec(Count);
+    Result := Count > 0;
+    if Result then
+    begin
+      Dec(Count);
+      Levels := Open[Count].Levels;
+    end;
+  end;
+
+begin
+  Result := False;
+  Open := nil;
+  Count := 0;
+  Levels := 0;
+  // The ':' of the conditional whose first branch the parentheses start leads to
+  // a branch at the same level. Of another one around them that is not known.
+  I := FProbeStart - 2;
+  if (TypeAt(I) = gttIdentifier) and (FTokens[I].Lexeme = KEYWORD_ASYNC) then
+    Dec(I);
+  InFirstBranch := TypeAt(I) = gttQuestion;
+  Before := gttEOF;
+  for I := FProbeStart - 1 to FTokens.Count - 1 do
+  begin
+    Current := FTokens[I].TokenType;
+    if not (Current in PLAIN_TOKENS) or
+       (FTokens[I].Lexeme = KEYWORD_SATISFIES) then
+      Exit;
+    case Current of
+      gttLeftParen, gttLeftBracket, gttTemplateHead:
+        OpenLevel(True);
+      gttRightParen, gttRightBracket, gttTemplateTail:
+        if not LeaveBracket then
+          Exit;
+      gttComma, gttTemplateMiddle:
+        begin
+          if not LeaveBracket then
+            Exit;
+          OpenLevel(True);
+        end;
+      gttQuestion:
+        begin
+          // An optional parameter's.
+          if TypeAt(I + 1) in [gttRightParen, gttComma, gttColon] then
+            Exit;
+          OpenLevel(False);
+        end;
+      gttColon:
+        begin
+          if (TypeAt(I + 1) <> gttIdentifier) or (TypeAt(I + 2) <> gttArrow) then
+            Exit;
+          if (Count > 0) and not Open[Count - 1].IsBracket then
+          begin
+            Dec(Count);
+            Levels := Open[Count].Levels + 1;
+          end
+          else if (Count = 0) and InFirstBranch then
+          begin
+            InFirstBranch := False;
+            Levels := 0;
+          end
+          else
+            Exit;
+        end;
+      gttArrow:
+        Inc(Levels);
+      gttNumber, gttString, gttTemplate, gttIdentifier:
+        // Another statement may start here.
+        if Before in NAMES_AND_VALUES then
+          Exit;
+    end;
+    // The parentheses around parameters are no level.
+    if FProbeDepth + Levels - 1 > MAX_NESTING_DEPTH then
+      Exit(True);
+    Before := Current;
+  end;
 end;
 
 // Whether a type argument list that failed at the source offset AOffset may be

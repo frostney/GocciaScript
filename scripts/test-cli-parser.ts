@@ -14252,6 +14252,46 @@ console.log("Nesting limit...");
       throw new Error(`${desc} printed ${JSON.stringify(res.json.output)}`);
   }
 
+  // The key of an arrow function's return type is a type, which the parse reads
+  // without levels of nesting. The arrow probes go past the limit in this one, and
+  // read more than they may there in code whose nesting the parse refuses.
+  {
+    const level = "`${c ? async (a) : x => ";
+    const nest = `${level.repeat(450)}await / 2${"}`".repeat(450)}`;
+    const res = runLoaderJson(
+      `const c = false;\nconst r = async () => ${level}[c ? (a): { [${nest}]: 1 } => 1 : 2]}\`;\nconsole.log(typeof r);\n`,
+      [], { timeout: 60_000 });
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "function\n")
+      throw new Error(`450 async arrow functions in templates in the key of a return type should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+  }
+
+  // A scan at the bottom of these reads on from a ':' at the top, with the levels
+  // it is in itself. So it goes past the limit in nests that the parse accepts.
+  for (const [desc, open, close] of [
+    ["100 async arrow functions around 700 templates", "c ? async (a) : x => ".repeat(100) + "`${".repeat(700), "}`".repeat(700)],
+    ["240 async arrow functions, each around two templates", "c ? async (a) : x => `${`${".repeat(240), "}`}`".repeat(240)],
+  ]) {
+    const res = runLoaderJson(
+      `const c = false;\nconst r = async () => ${open}await / 2${close};\nconsole.log(typeof r);\n`,
+      [], { timeout: 60_000 });
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "function\n")
+      throw new Error(`${desc} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+  }
+
+  // The same in a row of conditionals, where the parse has left the levels that a
+  // scan counts for each ':'. The first statement uses up what the scans may read
+  // past the limit.
+  {
+    const substitutions = (depth: number, inner: string) => `${"`${".repeat(depth)}${inner}${"}`".repeat(depth)}`;
+    const branches = `${"c ? ".repeat(600)}(1)${" : x => (a)".repeat(599)} : x => `;
+    const many = Array(1500).fill(substitutions(2, "1")).join(", ");
+    const res = runLoaderJson(
+      `const c = false, a = 1;\n${branches}${substitutions(420, `[${many}]`)};\n${branches}${substitutions(422, "1")};\nconsole.log("read");\n`,
+      [], { timeout: 60_000 });
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "read\n")
+      throw new Error(`Two rows of 600 conditionals around templates should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+  }
+
   // A regular expression literal compiles its pattern when it is evaluated.
   {
     const { exitCode, json } = runLoaderJson(`/${"(".repeat(deep)}a${")".repeat(deep)}/.test("a");\n`);
@@ -19755,7 +19795,10 @@ const work = (text) => {
         // between show (3.1 to 3.3; 17 to 21 with that walk).
         ["lists in the bodies of async arrow functions in templates, with a long list in each key", 12, 7, { ...alone, open: `c ? (a) : ({ [\`\${c ? async (a) : x => f<{ [[${"1,".repeat(300)}1], `, inner: "1", close: "]: 1 }> /x/}`]: 1 })" }],
         ["templates in defaults in a conditional's other branch, before a division", 25, 16, { before: "const h = async () => ", after: ";\n", open: "c ? (a) : (f<(p = `${", inner: "await / 2", close: "}`) => T>())" }],
-        ["async arrow functions in templates, past the nesting limit", 80, 16, { ...alone, open: "`${c ? async (a) : x => ", inner: "await / 2", close: "}`" }],
+        // 640 levels go past the limit, and each of them scanned the rest of the nest
+        // again (0.1; 8 without the budget that ends this, and up to 18.3 in the
+        // 32-bit Windows build, where an exception costs more).
+        ["async arrow functions in templates, past the nesting limit", 80, 1.8, { ...alone, open: "`${c ? async (a) : x => ", inner: "await / 2", close: "}`" }],
       ] as [string, number, number, NestedText][])
         expectGrowsLinearly(`nested ${label} (${fileName})`, tmp, behindGuesses(fileName, shape), size, { bound, timeout: 180_000 });
   } finally {
