@@ -10,8 +10,8 @@ function shownLines(code: string, highlightMode: "ranges" | "spans") {
       <CodeBlock code={code} language="ts" highlightMode={highlightMode} />,
     ),
   );
-  return [...document.querySelectorAll("[data-line]")].map((line) =>
-    line.querySelector("br") ? "<br>" : line.textContent,
+  return [...document.querySelectorAll("[data-line]")].map(
+    (line) => line.textContent + (line.querySelector("br") ? "<br>" : ""),
   );
 }
 

@@ -1,2 +1,0 @@
-# bun applies a patch byte for byte, so a checkout must not convert its line breaks
-patches/*.patch -text
