@@ -38,15 +38,15 @@ export const WORKED: Queries = [
   ],
   [
     "kill a runaway script",
-    /^(embedding#(execution-limits|timeout|instruction-limit|aborting-a-run-from-another-thread)|permissions#limits-and-units)$/,
+    /^(embedding#(execution-limits|timeout|instruction-limit|aborting-a-run-from-another-thread)|permissions#limits-and-units|libgoccia#limits)$/,
   ],
   [
     "infinite loop",
-    /^(embedding#(execution-limits|timeout|instruction-limit|aborting-a-run-from-another-thread)|permissions#limits-and-units)$/,
+    /^(embedding#(execution-limits|timeout|instruction-limit|aborting-a-run-from-another-thread)|permissions#limits-and-units|libgoccia#limits)$/,
   ],
   [
     "limit cpu",
-    /^(embedding#(execution-limits|timeout|instruction-limit|aborting-a-run-from-another-thread)|permissions#limits-and-units)$/,
+    /^(embedding#(execution-limits|timeout|instruction-limit|aborting-a-run-from-another-thread)|permissions#limits-and-units|libgoccia#limits)$/,
   ],
   [
     "disable fetch",
@@ -61,7 +61,7 @@ export const WORKED: Queries = [
     /^(sandbox(-host)?(#.*)?|embedding#(engine-lifecycle--realm-isolation|sandbox-filesystem|execution-limits)|permissions#sandbox-mode|questions#how-does-the-sandbox-work)$/,
   ],
   ["run scripts in parallel", /^(embedding#threading)$/],
-  ["thread safety", /^(embedding#threading)$/],
+  ["thread safety", /^(embedding#threading|libgoccia#threads)$/],
   [
     "reuse the engine",
     /^(embedding#(long-lived-engine|engine-lifecycle--realm-isolation|engine-templates))$/,
@@ -98,7 +98,7 @@ export const WORKED: Queries = [
   ["event loop", /^(embedding#event-loop)$/],
   [
     "memory leak",
-    /^(embedding#(garbage-collector|holding-and-letting-go|memory-limit)|garbage-collector(#.*)?)$/,
+    /^(embedding#(garbage-collector|holding-and-letting-go|memory-limit)|garbage-collector(#.*)?|libgoccia#who-owns-what)$/,
   ],
   [
     "host object",
@@ -119,7 +119,10 @@ export const WORKED: Queries = [
     "line number of an error",
     /^(embedding#error-handling|errors#stack-traces|errors#error-properties)$/,
   ],
-  ["use from c++", /^(sandbox#call-it-from-your-program|webassembly(#.*)?)$/],
+  [
+    "use from c++",
+    /^(sandbox#call-it-from-your-program|webassembly(#.*)?|libgoccia(-tutorial)?(#.*)?|questions#can-i-use-it-from-c-rust-c-or-another-language)$/,
+  ],
   [
     "callback",
     /^(embedding#injecting-a-native-function|built-ins-ffi#callbacks)$/,
@@ -178,7 +181,7 @@ export const WORKED: Queries = [
   ],
   [
     "stop infinite loop",
-    /^(embedding#timeout|embedding#instruction-limit|embedding#aborting-a-run-from-another-thread)$/,
+    /^(embedding#timeout|embedding#instruction-limit|embedding#aborting-a-run-from-another-thread|libgoccia#limits)$/,
   ],
   [
     "sandbox disable file access",
@@ -226,7 +229,7 @@ export const WORKED: Queries = [
   ],
   [
     "linux arm deployment",
-    /^(installation#what-it-runs-on|questions#what-does-it-need-on-my-machine)$/,
+    /^(installation#what-it-runs-on|questions#what-does-it-need-on-my-machine|libgoccia(-tutorial#linux|#systems))$/,
   ],
   [
     "json parse stringify host",
@@ -287,7 +290,7 @@ export const HELD_OUT: Queries = [
   ["ship single executable", /^(questions#what-does-it-need-on-my-machine)$/],
   [
     "upgrade to new version breaking changes",
-    /^(embedding#upgrading-from-014|questions#is-it-ready-for-production)$/,
+    /^(embedding#upgrading-from-014|questions#is-it-ready-for-production|libgoccia#versions-and-upgrades)$/,
   ],
   [
     "unit test my scripts",
@@ -299,7 +302,7 @@ export const HELD_OUT: Queries = [
   ],
   [
     "error codes list",
-    /^(errors#error-types|errors#sandbox-filesystem-errors|errors#module-loading-errors)$/,
+    /^(errors#error-types|errors#sandbox-filesystem-errors|errors#module-loading-errors|libgoccia(#errors|-reference#goccia_status))$/,
   ],
   [
     "syntax error position",

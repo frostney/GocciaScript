@@ -12,6 +12,7 @@ function GocciaErrorName(AError: TGocciaLibraryError; ALength: PPtrUInt): PAnsiC
 function GocciaErrorMessage(AError: TGocciaLibraryError; ALength: PPtrUInt): PAnsiChar; cdecl; forward;
 function GocciaErrorStack(AError: TGocciaLibraryError; ALength: PPtrUInt): PAnsiChar; cdecl; forward;
 function GocciaErrorFile(AError: TGocciaLibraryError; ALength: PPtrUInt): PAnsiChar; cdecl; forward;
+function GocciaErrorFeature(AError: TGocciaLibraryError; ALength: PPtrUInt): PAnsiChar; cdecl; forward;
 function GocciaErrorLine(AError: TGocciaLibraryError): Int32; cdecl; forward;
 function GocciaErrorColumn(AError: TGocciaLibraryError): Int32; cdecl; forward;
 procedure DoConfigNew(out AConfig: TGocciaLibraryConfig); forward;
@@ -1916,6 +1917,7 @@ exports
   GocciaErrorMessage name '_goccia_error_message',
   GocciaErrorStack name '_goccia_error_stack',
   GocciaErrorFile name '_goccia_error_file',
+  GocciaErrorFeature name '_goccia_error_feature',
   GocciaErrorLine name '_goccia_error_line',
   GocciaErrorColumn name '_goccia_error_column',
   GocciaConfigNew name '_goccia_config_new',
@@ -2024,6 +2026,7 @@ exports
   GocciaErrorMessage name 'goccia_error_message',
   GocciaErrorStack name 'goccia_error_stack',
   GocciaErrorFile name 'goccia_error_file',
+  GocciaErrorFeature name 'goccia_error_feature',
   GocciaErrorLine name 'goccia_error_line',
   GocciaErrorColumn name 'goccia_error_column',
   GocciaConfigNew name 'goccia_config_new',

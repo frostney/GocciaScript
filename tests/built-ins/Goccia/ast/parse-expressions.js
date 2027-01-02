@@ -354,6 +354,24 @@ describe("ast.parse with expressions", () => {
     expect(text(result, args[5].children[0])).toBe("'p-1'");
   });
 
+  test("a non-null assertion in the callee of new is part of the callee", () => {
+    const source = "new ns!.Box!<A>(1); new ns!; new ns()!;\n";
+    const result = parseExpressions(source, { fileName: "callee.ts" });
+    const shape = (node) => [node.kind, text(result, node), text(result, node.children[0])];
+
+    expect(findAll(result.root, "NewExpression").map(shape)).toEqual([
+      ["NewExpression", "new ns!.Box!<A>(1)", "ns!.Box!"],
+      ["NewExpression", "new ns!", "ns!"],
+      ["NewExpression", "new ns()", "ns"],
+    ]);
+    expect(findAll(result.root, "TSNonNullExpression").map((node) => text(result, node))).toEqual([
+      "ns!.Box!",
+      "ns!",
+      "ns!",
+      "new ns()!",
+    ]);
+  });
+
   test("assertions and parentheses nest in the order they are written", () => {
     const source = "f((x as A)!, (x) as A, ((x) as A), x as A as B, a.b!.c);\n";
     const result = parseExpressions(source, { fileName: "nesting.ts" });

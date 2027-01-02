@@ -340,8 +340,8 @@ function verifyStalledTests(binary: string, tmp: string): void {
         `${output}${proc.stderr.toString()}`);
     }
   }
-  // a beforeEach that threw before another stalled, and a timer that threw before the test stalled, are reported
-  // first; an afterAll that stalls still stops the file
+  // a beforeEach that throws ends the beforeEach hooks, so one after it that would stall is not called; a timer that
+  // threw before the test stalled is reported first; an afterAll that stalls fails alone (ADR 0418)
   const hooks = join(tmp, "stalled-hooks.js");
   writeFileSync(hooks, [
     'describe("S", () => {',
@@ -360,7 +360,7 @@ function verifyStalledTests(binary: string, tmp: string): void {
   const never = "Test did not finish: it waits on work that never comes";
   // (the report lists a test's first failure, the console each)
   for (const line of [
-    "    \u274C hooked in S: Callback threw an exception: Error: FIRST", `    \u274C hooked in S: ${never}`,
+    "    \u274C hooked in S: Callback threw an exception: Error: FIRST",
     "    \u274C timer: Uncaught exception in a timer callback: Error: boom", `    \u274C timer: ${never}`,
     'Test Results Failed Tests: Test "hooked" in suite "S": Callback threw an exception: Error: FIRST,' +
       'Test "timer": uncaught exception in a timer callback: Error: boom',
@@ -369,6 +369,8 @@ function verifyStalledTests(binary: string, tmp: string): void {
     if (hooked.exitCode !== 1 || !containsLine(hookedText, line))
       throw new Error(`Stalled hooks and timers mismatch (exit=${hooked.exitCode}, want "${line}"):\n${hookedText}${hooked.stderr.toString()}`);
   }
+  if (containsLine(hookedText, `    \u274C hooked in S: ${never}`))
+    throw new Error(`A beforeEach hook ran after one that threw:\n${hookedText}`);
   // a test whose deadline expired in its beforeEach, and whose hook settles while the next test runs, starts nothing
   // more: the next test still fails alone when it stalls, and the one after it runs. (The wait keeps the event loop
   // busy from A's deadline, at 1 s, to 1.5 s, half way to B's)
@@ -438,7 +440,8 @@ function verifyStalledTests(binary: string, tmp: string): void {
   writeFileSync(afterAllFile, 'afterAll(() => new Promise(() => {}));\ntest("a", () => {});\n');
   const afterAllRun = spawnSync([resolve(binary), "-P", "--no-progress", afterAllFile], { stdout: "pipe", stderr: "pipe" });
   const afterAllText = normalizeLineEndings(afterAllRun.stdout.toString());
-  if (afterAllRun.exitCode !== 1 || !containsLine(afterAllText, `Test Results Failed Tests: ${afterAllFile}: the test suites did not finish`))
+  if (afterAllRun.exitCode !== 1 || !containsLine(afterAllText, "Test Results Passed: 1 (100.00%)") ||
+      !containsLine(afterAllText, 'Test Results Failed Tests: Hook "afterAll" in suite "" failed: Callback threw an exception: Error: Hook did not finish: it waits on work that never comes'))
     throw new Error(`Stalled afterAll mismatch (exit=${afterAllRun.exitCode}):\n${afterAllText}${afterAllRun.stderr.toString()}`);
   const script = join(tmp, "stalled-module.mjs");
   writeFileSync(script, 'import * as g from "goccia:test";\n' + body("g.") +

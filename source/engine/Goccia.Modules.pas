@@ -215,6 +215,11 @@ procedure SupersedeCutShortModules;
   evaluation started after EvalMark and was running then, for those whose evaluation went on in the job it ended, and
   for all that wait for one of them. None of their bodies goes on, and a promise of their evaluation stays pending }
 procedure SupersedeStoppedModules(EvalMark: Int64);
+{ what the system had no memory for in one of these three, which they ask for after a run that ended, possibly because
+  there was none. They do not raise that, so that the run still ends with what ended it. The next entry does it before
+  it takes its marks, or, where the run goes on after an exception of the host's, its next import or evaluation of a
+  module. This one raises it when memory is refused again, with the roots as they were }
+procedure FinishSupersede;
 { the file eligible for a code frame at Path, if a guest module loaded after Mark records came from it }
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
 { the entry's first module record (ModuleCount when the run starts): the records before it are the host's, and a
@@ -226,10 +231,11 @@ procedure SetEntryCompletionWanted(Wanted: Boolean);
 type
   { what a module load failure's error records about it (DescribeLoadFailure) }
   TModuleLoadFailure = record
-    Parse: Boolean;          { an imported module that did not parse: Name, Path, Line, Column and Suggestion are its }
+    Parse: Boolean;          { an imported module that did not parse: Name, Path, Line, Column, Suggestion and Feature
+                               are its }
     Path: UnicodeString;     { otherwise the import declaration that did not load (the innermost importer's) }
     Line, Column: Integer;
-    Name, Suggestion: UnicodeString;
+    Name, Suggestion, Feature: UnicodeString;
     Resolved: UnicodeString; { the path a missing module resolved to, '' when none }
   end;
 { what the module loader recorded on V, the error a module load failed with, for a host's diagnostic: False for any
@@ -401,6 +407,8 @@ type
     CutShort: Boolean;
     { an exception of the engine's own ended the job its evaluation went on in (SupersedeStoppedModules) }
     Stopped: Boolean;
+    { a clean-up that has not come to its end supersedes it, and what hangs on it (SupersedeWithThem) }
+    Cut: Boolean;
     { the next record, in the order they were made, that RecordTable keeps under this one's key (NextByKey) or
       PathTable under this one's path (NextByPath); nil for the last, and for a superseded record }
     NextByKey, NextByPath: TModRec;
@@ -418,6 +426,9 @@ type
     Module: TModRec;
     Slot: Integer;
   end;
+
+  { SupersedeCutShortModules, SupersedeStoppedModules and SupersedeAbortedModules }
+  TSupersedeKind = (skCutShort, skStopped, skAborted);
 
 const
   { the values of a module kept in ModRoots at Id * RS + k }
@@ -443,6 +454,10 @@ threadvar
   EntryStarted: Boolean;
   AsyncEvalCount: Int64;   { IncrementModuleAsyncEvaluationCount }
   EvalStarts: Int64;       { the evaluations InnerModuleEvaluation started (TModRec.EvalStart) }
+  { the clean-ups of an ended run that have not come to their end (FinishSupersede), and their marks }
+  SupersedeDue: set of TSupersedeKind;
+  SupersedeDueRecords: Integer;
+  SupersedeDueEvals: Int64;
   ModRoots: TValue;     { a rooted array: RS slots per module }
   ImportsMade: Int64;       { the import() calls and waiting entries so far (ImportMark) }
   { a rooted chain (Goccia.ValueChain) of a job and its async context per import() or entry that waits for a
@@ -1060,14 +1075,15 @@ end;
 
 { records a load failure for the pending error, when it is an object without one: the innermost failure's stays }
 procedure RecordLoadFailure(Parse: Boolean; const Path: UnicodeString; Line, Column: Integer;
-  const Name, Suggestion: UnicodeString);
+  const Name, Suggestion, Feature: UnicodeString);
 var Resolved, Text: UnicodeString; R: TValue;
 begin
   if not IsObject(LoadFailureTable) or not IsObject(Pending) or (LoadFailureRecord(Pending) <> '') then Exit;
   Resolved := '';
   if not Parse and Assigned(TakeLoadFailureResolved) then Resolved := TakeLoadFailureResolved();
   Text := RecordField(BoolToStr(Parse, '1', '0')) + RecordField(Path) + RecordField(IntToStr(Line)) +
-    RecordField(IntToStr(Column)) + RecordField(Name) + RecordField(Suggestion) + RecordField(Resolved);
+    RecordField(IntToStr(Column)) + RecordField(Name) + RecordField(Suggestion) + RecordField(Feature) +
+    RecordField(Resolved);
   { the text allocated and rooted first: Pending is read after it, so a moving collection cannot leave it stale }
   PushRoot(StrFromUnicode(Text));
   LoadFailureTableCall(@TableSetNative, Pending, RootAt(TempTop - 1), 3, R);
@@ -1083,7 +1099,7 @@ begin
   Result := (Text <> '') and NextRecordField(Text, At, Kind) and NextRecordField(Text, At, Failure.Path) and
     NextRecordField(Text, At, LineText) and NextRecordField(Text, At, ColumnText) and
     NextRecordField(Text, At, Failure.Name) and NextRecordField(Text, At, Failure.Suggestion) and
-    NextRecordField(Text, At, Failure.Resolved);
+    NextRecordField(Text, At, Failure.Feature) and NextRecordField(Text, At, Failure.Resolved);
   if not Result then
   begin
     Failure := Default(TModuleLoadFailure);
@@ -1343,12 +1359,12 @@ begin
 end;
 
 { M superseded (a newer version of its file loaded, or an aborted run's record): no table finds it any more. A
-  RecordTable folded under another code page is left as it is: the next lookup builds it again without M }
+  RecordTable folded under another code page is left as it is: the next lookup builds it again without M. It can be
+  asked for again when the system had no memory for it, so M says last that it is done }
 procedure Supersede(M: TModRec);
 var Key: RawByteString; Prev: TModRec;
 begin
   if M.Superseded then Exit;
-  M.Superseded := True;
   if (RecordTable <> nil) and (RecordCodePage = DefaultSystemCodePage) then
   begin
     Key := RecordKey(M.Realm, M.Address);
@@ -1379,6 +1395,7 @@ begin
     end;
     M.NextByPath := nil;
   end;
+  M.Superseded := True;
 end;
 
 procedure FreeRecordTables;
@@ -1982,7 +1999,7 @@ begin
         Continue;
       end;
       if (I <= High(M.Info.RequestLines)) and (M.Info.RequestLines[I] > 0) then
-        RecordLoadFailure(False, Path, M.Info.RequestLines[I], M.Info.RequestColumns[I], '', '');
+        RecordLoadFailure(False, Path, M.Info.RequestLines[I], M.Info.RequestColumns[I], '', '', '');
       M.RequestsState := 0;
       Exit(False);
     end;
@@ -2439,7 +2456,8 @@ begin
   begin
     ThrowCompileError(ErrName, Err);
     if ParseErrorLine > 0 then
-      RecordLoadFailure(True, DiagnosticSource(M), ParseErrorLine, ParseErrorColumn, ErrName, ParseErrorSuggestion);
+      RecordLoadFailure(True, DiagnosticSource(M), ParseErrorLine, ParseErrorColumn, ErrName, ParseErrorSuggestion,
+        ParseErrorFeature);
     SetRoot(M, rError, Pending);
     M.Errored := True;
     M.LoadEnded := True;
@@ -3513,6 +3531,8 @@ begin
     Exit;
   end;
   if M.Status = msEvaluating then Exit;
+  { an evaluation that an exception of the host's ends is marked without asking for memory (SupersedeCutShort) }
+  if not RootInReach(M, RS - 1) then SetRoot(M, RS - 1, VUndefined);
   M.Status := msEvaluating;
   Inc(EvalStarts);
   M.EvalStart := EvalStarts;
@@ -3588,6 +3608,13 @@ end;
 function EvaluateModule(M: TModRec; P: TValue = VUndefined): TValue;
 var Stack: TList<TModRec>; Index, I: Integer;
 begin
+  if SupersedeDue <> [] then
+  begin
+    PushRoot(P);
+    FinishSupersede;
+    P := RootAt(TempTop - 1);
+    PopRoots(1);
+  end;
   if (M.Status in [msEvaluatingAsync, msEvaluated]) and (M.CycleRoot <> nil) then M := M.CycleRoot;
   if HasCap(M) then Exit(GetRoot(M, rCap));
   Stack := TList<TModRec>.Create;
@@ -4308,16 +4335,53 @@ begin
   if not Result.EarlierEntry then Result := nil;
 end;
 
+{ the import's promise rejects with the pending error, or with the run's end }
+procedure RejectImport(Rec: Integer);
+var R, St: TValue; Text, LinkSource, CallFrames: UnicodeString; LinkLine, LinkColumn: Integer;
+begin
+  R := Pending;
+  Pending := VUndefined;
+  { an error made here has no frames of its own: it takes the import() call's }
+  if IsString(ImportField(Rec, IMPORT_STACK)) then CallFrames := StrToUnicode(StrOf(ImportField(Rec, IMPORT_STACK)))
+  else CallFrames := '';
+  if IsObject(R) and (CallFrames <> '') then
+  begin
+    PushRoot(R);
+    { a link error names its declaration in its one frame: the import() call's frames follow it }
+    if ErrorSourceLocation(RootAt(TempTop - 1), LinkSource, LinkLine, LinkColumn) and
+       ErrorStackProvenance(RootAt(TempTop - 1), Text) then
+      SetEngineErrorStack(RootAt(TempTop - 1), Text + CallFrames, ProfileStackTraces, LinkSource, LinkLine,
+        LinkColumn)
+    else if (not ErrorStackProvenance(RootAt(TempTop - 1), Text) or (Pos(#10'    at ', Text) = 0)) and
+       (not GetV(RootAt(TempTop - 1), AtomStack, St) or not IsString(St) or
+        (Pos(#10'    at ', StrToUnicode(StrOf(St))) = 0)) then
+    begin
+      Pending := VUndefined;
+      if IsString(St) then Text := StrToUnicode(StrOf(St)) else Text := 'Error';
+      SetEngineErrorStack(RootAt(TempTop - 1), Text + CallFrames);
+    end;
+    R := RootAt(TempTop - 1);
+    PopRoots(1);
+  end;
+  SettleImport(Rec, False, R);
+end;
+
 { loads and links a dynamic import's module, then evaluates it (ContinueDynamicImport), or only loads it and what it
   imports (a PreloadModule); its record is rooted at Rec }
 procedure ContinueImport(Rec: Integer);
-var J: Integer; M: TModRec; Ref, Spec, Text, LinkSource, CallFrames: UnicodeString; G: TRecordSet; R, St: TValue;
+var J: Integer; M: TModRec; Ref, Spec: UnicodeString; G: TRecordSet; R: TValue;
   Loaded, ForHost, Waits, FromSource, Preloads, Found: Boolean; A: TLoadAttempt;
-  Address: TModuleAddress; LinkLine, LinkColumn: Integer; Rules: TLoadRules;
+  Address: TModuleAddress; Rules: TLoadRules;
 begin
   if ImportHas(Rec, IMPORT_ENTRY) then
   begin
     ContinueEntry(Rec);
+    Exit;
+  end;
+  { a load meets no call or back edge: a refusal of the memory limit, or a spent limit, stops the import here }
+  if not PollDeadlineLimits then
+  begin
+    RejectImport(Rec);
     Exit;
   end;
   FromSource := ImportHas(Rec, IMPORT_SOURCE);
@@ -4384,31 +4448,7 @@ begin
   end;
   if not Loaded then
   begin
-    R := Pending;
-    Pending := VUndefined;
-    { an error made here has no frames of its own: it takes the import() call's }
-    if IsString(ImportField(Rec, IMPORT_STACK)) then CallFrames := StrToUnicode(StrOf(ImportField(Rec, IMPORT_STACK)))
-    else CallFrames := '';
-    if IsObject(R) and (CallFrames <> '') then
-    begin
-      PushRoot(R);
-      { a link error names its declaration in its one frame: the import() call's frames follow it }
-      if ErrorSourceLocation(RootAt(TempTop - 1), LinkSource, LinkLine, LinkColumn) and
-         ErrorStackProvenance(RootAt(TempTop - 1), Text) then
-        SetEngineErrorStack(RootAt(TempTop - 1), Text + CallFrames, ProfileStackTraces, LinkSource, LinkLine,
-          LinkColumn)
-      else if (not ErrorStackProvenance(RootAt(TempTop - 1), Text) or (Pos(#10'    at ', Text) = 0)) and
-         (not GetV(RootAt(TempTop - 1), AtomStack, St) or not IsString(St) or
-          (Pos(#10'    at ', StrToUnicode(StrOf(St))) = 0)) then
-      begin
-        Pending := VUndefined;
-        if IsString(St) then Text := StrToUnicode(StrOf(St)) else Text := 'Error';
-        SetEngineErrorStack(RootAt(TempTop - 1), Text + CallFrames);
-      end;
-      R := RootAt(TempTop - 1);
-      PopRoots(1);
-    end;
-    SettleImport(Rec, False, R);
+    RejectImport(Rec);
     Exit;
   end;
   if Preloads then
@@ -4592,6 +4632,7 @@ var P, S, W, Keys, V, F: TValue; I, N, Flags, Rec: Integer; R: PValueArray; ATyp
 begin
   PushRoot(Opts);
   PushRoot(Spec);
+  FinishSupersede;
   P := NewPendingPromise;
   Spec := RootAt(TempTop - 1); Opts := RootAt(TempTop - 2);
   PopRoots(2);
@@ -4936,13 +4977,13 @@ begin
   end;
 end;
 
-{ which records are superseded now }
-function SupersededNow: TArray<Boolean>;
-var I: Integer;
+{ ModRoots as long as every record's roots, so that SetRoot asks for no memory }
+procedure ReachAllRoots;
+var M: TModRec;
 begin
-  Result := nil;
-  SetLength(Result, Mods.Count);
-  for I := 0 to Mods.Count - 1 do Result[I] := Mods[I].Superseded;
+  if Mods.Count = 0 then Exit;
+  M := Mods[Mods.Count - 1];
+  if not RootInReach(M, RS - 1) then SetRoot(M, RS - 1, VUndefined);
 end;
 
 { what a superseded record held that evaluated, or that is not linked and needed no longer (ReleaseReplaced): it never
@@ -4950,8 +4991,9 @@ end;
   root went defers to that root. So its environment, its generator, its namespaces and its promise go, and what nothing
   else references, such as the values it exported, is collected. A namespace, a deferred namespace or a closure taken
   from it keeps the cells it reads; the error stays while a deferred namespace may still read it (KeepError), and
-  import.meta while a function of the module may }
-procedure ReleaseEvaluated(M: TModRec; KeepError: Boolean);
+  import.meta while a function of the module may and expects the same object (KeepMeta: NestedMayReadImportMeta). It
+  asks for no memory once ReachAllRoots has }
+procedure ReleaseEvaluated(M: TModRec; KeepError, KeepMeta: Boolean);
 begin
   M.Released := True;
   if not KeepError then SetRoot(M, rError, VUndefined);
@@ -4961,22 +5003,23 @@ begin
   SetRoot(M, rDNS, VUndefined);
   SetRoot(M, rCap, VUndefined);
   SetRoot(M, rBody, VUndefined);
-  { import.meta goes too, unless a function of the module may still read it and expects the same object }
-  if not NestedMayReadImportMeta(M.Tpl) then SetRoot(M, rMeta, VUndefined);
+  if not KeepMeta then SetRoot(M, rMeta, VUndefined);
 end;
 
 { the entries of earlier runs that have ended let go of what they held when nothing but their own run ever asked for
   them. One that was imported stays as it is: what linked with it, or waits to, reads its cells. One that still waited
   when a later run took its address is looked at again at each run after it }
 procedure ReleaseEarlierEntries;
-var M: TModRec;
+var M: TModRec; KeepMeta: Boolean;
 begin
   if Mods = nil then Exit;
+  ReachAllRoots;
   for M in Mods do
     if M.OfRun and not M.Found and M.Superseded and (M.Status = msEvaluated) then
     begin
+      KeepMeta := NestedMayReadImportMeta(M.Tpl);
       M.OfRun := False;
-      ReleaseEvaluated(M, False);
+      ReleaseEvaluated(M, False, KeepMeta);
     end;
 end;
 
@@ -4993,6 +5036,21 @@ begin
       Result[M.Id] := True;
       if M.CycleRoot <> nil then Result[M.CycleRoot.Id] := True;
     end;
+end;
+
+{ the records Which says let go of what they held (ReleaseEvaluated): all of them, or none when the system has no memory
+  for it. What one still keeps depends on the others, and so has to be known before the first goes }
+procedure ReleaseAllOf(const Which: TArray<Boolean>);
+var I: Integer; KeepError, KeepMeta: TArray<Boolean>;
+begin
+  KeepError := DeferredErrors;
+  KeepMeta := nil;
+  SetLength(KeepMeta, Mods.Count);
+  for I := 0 to Mods.Count - 1 do
+    if Which[I] then KeepMeta[I] := NestedMayReadImportMeta(Mods[I].Tpl);
+  ReachAllRoots;
+  for I := 0 to Mods.Count - 1 do
+    if Which[I] then ReleaseEvaluated(Mods[I], KeepError[I], KeepMeta[I]);
 end;
 
 { the records that newer files superseded let go of what they held once nothing needs them, so that a program that loads
@@ -5015,7 +5073,7 @@ procedure ReleaseReplaced;
     end;
   end;
 
-var M, D: TModRec; Needed: TList<TModRec>; IsNeeded, KeepError: TArray<Boolean>; I: Integer;
+var M, D: TModRec; Needed: TList<TModRec>; IsNeeded, Goes: TArray<Boolean>; I: Integer;
 begin
   IsNeeded := nil;
   SetLength(IsNeeded, Mods.Count);
@@ -5041,94 +5099,75 @@ begin
   finally
     Needed.Free;
   end;
-  KeepError := DeferredErrors;
-  for M in Mods do
-    if not M.Released and not IsNeeded[M.Id] then ReleaseEvaluated(M, KeepError[M.Id]);
+  Goes := nil;
+  SetLength(Goes, Mods.Count);
+  for M in Mods do Goes[M.Id] := not M.Released and not IsNeeded[M.Id];
+  ReleaseAllOf(Goes);
 end;
 
-{ the records that go with those superseded since WasSuperseded, and what all of them held }
-procedure SupersedeWithThem(const WasSuperseded: TArray<Boolean>);
-var I: Integer; M, D: TModRec; Changed: Boolean; Fresh: TList<TModRec>; KeepError: TArray<Boolean>;
+{ the records that SupersedeCut marked are superseded, with those that go with them, and let go of what all of them held.
+  The marks stay until all of it is done: when the system has no memory for it, FinishSupersede goes on from them }
+procedure SupersedeWithThem;
+var I: Integer; M, D: TModRec; Changed: Boolean; Goes: TArray<Boolean>;
+
+  procedure Take(R: TModRec);
+  begin
+    R.Cut := True;
+    Supersede(R);
+    Changed := True;
+  end;
+
 begin
-  { what the caller superseded, and what follows from it until neither rule adds a record: a record only loaded (a
+  { what the caller marked, and what follows from it until neither rule adds a record: a record only loaded (a
     source phase import's) or linked and never started ran nothing, so it stays, and with it the identity of its
     source, unless a record it links went; a cycle member that finished but waits on a cycle root that went (an async
     cycle the abort left) goes too.
     A root superseded before, by a file that changed (ADR 0139), keeps its members. }
-  Fresh := TList<TModRec>.Create;
-  try
+  for I := 0 to Mods.Count - 1 do
+    if Mods[I].Cut then Supersede(Mods[I]);
+  repeat
+    Changed := False;
     for I := 0 to Mods.Count - 1 do
-      if Mods[I].Superseded and not WasSuperseded[I] then Fresh.Add(Mods[I]);
-    repeat
-      Changed := False;
-      for I := 0 to Mods.Count - 1 do
-      begin
-        M := Mods[I];
-        if M.Superseded then Continue;
-        if (M.CycleRoot <> nil) and Fresh.Contains(M.CycleRoot) then Supersede(M)
-        else if M.Status in [msNew, msLinked] then
-          { a record this recovery superseded: one an ordinary reload superseded before (a changed file) is not the
-            abort's. An older record counts too: the aborted run may have linked its requests anew (a source phase
-            import that failed earlier for a missing dependency) }
-          for D in M.Deps do
-            if (D <> nil) and Fresh.Contains(D) then
-            begin
-              Supersede(M);
-              Break;
-            end;
-        if M.Superseded then
-        begin
-          Fresh.Add(M);
-          Changed := True;
-        end;
-      end;
-    until not Changed;
-    { an evaluated record lets go of what it held (ReleaseEvaluated), but for an error that is still read
-      (DeferredErrors). One that never started keeps all of it: a deferred namespace may still start it }
-    KeepError := DeferredErrors;
-    for M in Fresh do
-      if M.Status = msEvaluated then ReleaseEvaluated(M, KeepError[M.Id]);
-  finally
-    Fresh.Free;
-  end;
+    begin
+      M := Mods[I];
+      if M.Superseded then Continue;
+      if (M.CycleRoot <> nil) and M.CycleRoot.Cut then Take(M)
+      else if M.Status in [msNew, msLinked] then
+        { a record this recovery superseded: one an ordinary reload superseded before (a changed file) is not the
+          abort's. An older record counts too: the aborted run may have linked its requests anew (a source phase
+          import that failed earlier for a missing dependency) }
+        for D in M.Deps do
+          if (D <> nil) and D.Cut then
+          begin
+            Take(M);
+            Break;
+          end;
+    end;
+  until not Changed;
+  { an evaluated record lets go of what it held, but for an error that is still read (DeferredErrors). One that never
+    started keeps all of it: a deferred namespace may still start it }
+  Goes := nil;
+  SetLength(Goes, Mods.Count);
+  for I := 0 to Mods.Count - 1 do Goes[I] := Mods[I].Cut and (Mods[I].Status = msEvaluated);
+  ReleaseAllOf(Goes);
+  for I := 0 to Mods.Count - 1 do Mods[I].Cut := False;
 end;
 
-{ M goes, as an abort cut it short. An earlier run's entry had gone already, but goes only now for its importers, which
-  kept it, and for SupersedeWithThem }
-procedure SupersedeCut(M: TModRec; var WasSuperseded: TArray<Boolean>);
+{ M goes, as an abort cut it short: SupersedeWithThem supersedes it. An earlier run's entry had gone already, but goes
+  only now for its importers, which kept it }
+procedure SupersedeCut(M: TModRec);
 begin
   M.EarlierEntry := False;
-  WasSuperseded[M.Id] := False;
-  Supersede(M);
+  M.Cut := True;
 end;
 
-procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
-var I: Integer; M: TModRec; WasSuperseded: TArray<Boolean>;
+{ whether SupersedeCut marked a record that SupersedeWithThem has not come to its end with }
+function AnyCut: Boolean;
+var M: TModRec;
 begin
-  if Mods = nil then Exit;
-  SupersedeStoppedModules(EvalMark);
-  if RecordMark < 0 then RecordMark := 0;
-  if RecordMark > Mods.Count then RecordMark := Mods.Count;
-  WasSuperseded := SupersededNow;
-  for I := 0 to Mods.Count - 1 do
-  begin
-    M := Mods[I];
-    if M.Superseded and not M.EarlierEntry then Continue;
-    { what the aborted work made: msLinked is linked but never started (an import.defer namespace nobody read), so it
-      stays as a loaded one does }
-    if I >= RecordMark then
-    begin
-      if M.Errored or not (M.Status in [msNew, msLinked, msEvaluated]) or ((M.Status = msNew) and (M.RequestsState = 1))
-      then SupersedeCut(M, WasSuperseded);
-    end
-    { an earlier run's record: a link the aborted work left halfway (no finished operation leaves these states), or an
-      evaluation it started (a deferred namespace's, a record an earlier run linked) that did not finish, which the
-      abort ended with its error or left waiting. One an earlier run left waiting is not this abort's. }
-    else if (M.Status = msLinking) or ((M.Status = msNew) and (M.RequestsState = 1)) or ((M.EvalStart > EvalMark) and
-      ((M.Status in [msEvaluating, msEvaluatingAsync]) or (M.Errored and (M.Status = msEvaluated)))) then
-      SupersedeCut(M, WasSuperseded);
-  end;
-  SupersedeWithThem(WasSuperseded);
+  for M in Mods do
+    if M.Cut then Exit(True);
+  Result := False;
 end;
 
 { (ReactionStopped) the record whose evaluation the job was to go on with, if any }
@@ -5161,8 +5200,8 @@ begin
   Result := RootInReach(M, rCap) and HasCap(M) and (PromiseStatus(GetRoot(M, rCap), V) = 0);
 end;
 
-procedure SupersedeStoppedModules(EvalMark: Int64);
-var I, Next: Integer; M: TModRec; L: TRecordSet; WasSuperseded: TArray<Boolean>;
+procedure SupersedeStopped(EvalMark: Int64);
+var I, Next: Integer; M: TModRec; L: TRecordSet;
 
   { the records that wait for those of L from Next on }
   procedure AddWaiting;
@@ -5177,7 +5216,6 @@ var I, Next: Integer; M: TModRec; L: TRecordSet; WasSuperseded: TArray<Boolean>;
   end;
 
 begin
-  if Mods = nil then Exit;
   L := TRecordSet.Create;
   try
     for I := 0 to Mods.Count - 1 do
@@ -5187,7 +5225,12 @@ begin
       if M.Stopped or ((M.Status = msEvaluating) and (M.EvalStart > EvalMark)) or
         ((M.Status = msEvaluated) and CapPending(M)) then L.Add(M);
     end;
-    if L.Items.Count = 0 then Exit;
+    if L.Items.Count = 0 then
+    begin
+      { a clean-up that was refused memory had marked all of its records: it goes on from there }
+      if AnyCut then SupersedeWithThem;
+      Exit;
+    end;
     Next := 0;
     AddWaiting;
     { an async cycle goes as a whole }
@@ -5197,7 +5240,9 @@ begin
       if (M.Status = msEvaluatingAsync) and (M.CycleRoot <> nil) and L.Contains(M.CycleRoot) then L.Add(M);
     end;
     AddWaiting;
-    WasSuperseded := SupersededNow;
+    { all that asks for memory has to come before the first record changes: what makes one of L shows in the record, and
+      the rest would be left waiting for it }
+    ReachAllRoots;
     { what a deferred namespace that is still held throws from now on }
     PushRoot(MakeError(ErrorProto, SErrorModuleEvaluationStopped));
     for I := 0 to L.Items.Count - 1 do
@@ -5213,38 +5258,127 @@ begin
       { an await of its body may still be queued, or be settled later }
       if M.Info.HasTLA and IsObject(GetRoot(M, rGen)) then SetKindFlags(ObjOf(GetRoot(M, rGen)), GEN_DONE);
       if CapPending(M) then CutPromiseShort(GetRoot(M, rCap));
-      if not M.Superseded or M.EarlierEntry then SupersedeCut(M, WasSuperseded);
+      if not M.Superseded or M.EarlierEntry then SupersedeCut(M);
     end;
     PopRoots(1);
-    SupersedeWithThem(WasSuperseded);
+    SupersedeWithThem;
   finally
     L.Free;
   end;
 end;
 
-procedure SupersedeCutShortModules;
-var I: Integer; M: TModRec; WasSuperseded: TArray<Boolean>; Any: Boolean;
+procedure SupersedeAborted(RecordMark: Integer; EvalMark: Int64);
+var I: Integer; M: TModRec;
 begin
-  if Mods = nil then Exit;
-  { a body with top-level await, whose promise stays pending, and the modules that wait for it }
-  for M in Mods do
-    if (M.Status = msEvaluatingAsync) and RootInReach(M, rBody) and IsObject(GetRoot(M, rBody)) and
-      PromiseCutShort(GetRoot(M, rBody)) then AsyncRejected(M, VUndefined);
-  Any := False;
-  for M in Mods do Any := Any or (M.CutShort and (not M.Superseded or M.EarlierEntry));
+  SupersedeStopped(EvalMark);
+  if RecordMark < 0 then RecordMark := 0;
+  if RecordMark > Mods.Count then RecordMark := Mods.Count;
+  for I := 0 to Mods.Count - 1 do
+  begin
+    M := Mods[I];
+    if M.Superseded and not M.EarlierEntry then Continue;
+    { what the aborted work made: msLinked is linked but never started (an import.defer namespace nobody read), so it
+      stays as a loaded one does }
+    if I >= RecordMark then
+    begin
+      if M.Errored or not (M.Status in [msNew, msLinked, msEvaluated]) or ((M.Status = msNew) and (M.RequestsState = 1))
+      then SupersedeCut(M);
+    end
+    { an earlier run's record: a link the aborted work left halfway (no finished operation leaves these states), or an
+      evaluation it started (a deferred namespace's, a record an earlier run linked) that did not finish, which the
+      abort ended with its error or left waiting. One an earlier run left waiting is not this abort's. }
+    else if (M.Status = msLinking) or ((M.Status = msNew) and (M.RequestsState = 1)) or ((M.EvalStart > EvalMark) and
+      ((M.Status in [msEvaluating, msEvaluatingAsync]) or (M.Errored and (M.Status = msEvaluated)))) then
+      SupersedeCut(M);
+  end;
+  SupersedeWithThem;
+end;
+
+procedure SupersedeCutShort;
+var I: Integer; M: TModRec; Any: Boolean;
+begin
+  { a body with top-level await, whose promise stays pending, and the modules that wait for it. None of this asks for
+    memory (InnerEval), so all of them are marked while the exception is held }
+  for I := 0 to Mods.Count - 1 do
+  begin
+    M := Mods[I];
+    if (M.Status = msEvaluatingAsync) and IsObject(GetRoot(M, rBody)) and PromiseCutShort(GetRoot(M, rBody)) then
+      AsyncRejected(M, VUndefined);
+  end;
+  Any := AnyCut;
+  for I := 0 to Mods.Count - 1 do
+  begin
+    M := Mods[I];
+    Any := Any or (M.CutShort and (not M.Superseded or M.EarlierEntry));
+  end;
   if not Any then Exit;
+  ReachAllRoots;
   { what a deferred namespace that is still held throws from now on }
-  PushRoot(MakeError(ErrorProto, HostAbortMessage));
-  WasSuperseded := SupersededNow;
+  PushRoot(MakeError(ErrorProto, SHostCallbackRaised));
   for I := 0 to Mods.Count - 1 do
   begin
     M := Mods[I];
     if not M.CutShort or (M.Superseded and not M.EarlierEntry) then Continue;
     SetRoot(M, rError, RootAt(TempTop - 1));
-    SupersedeCut(M, WasSuperseded);
+    SupersedeCut(M);
   end;
   PopRoots(1);
-  SupersedeWithThem(WasSuperseded);
+  SupersedeWithThem;
+end;
+
+{ a clean-up with these marks begins, which takes along what one before it left undone }
+procedure BeginSupersede(Kind: TSupersedeKind; RecordMark: Integer; EvalMark: Int64);
+begin
+  if (SupersedeDue = []) or (RecordMark < SupersedeDueRecords) then SupersedeDueRecords := RecordMark;
+  if (SupersedeDue = []) or (EvalMark < SupersedeDueEvals) then SupersedeDueEvals := EvalMark;
+  Include(SupersedeDue, Kind);
+end;
+
+procedure FinishSupersede;
+var Base: Integer;
+begin
+  if SupersedeDue = [] then Exit;
+  Base := TempTop;
+  try
+    if Mods <> nil then
+    begin
+      if skCutShort in SupersedeDue then SupersedeCutShort;
+      Exclude(SupersedeDue, skCutShort);
+      if skAborted in SupersedeDue then SupersedeAborted(SupersedeDueRecords, SupersedeDueEvals)
+      else if skStopped in SupersedeDue then SupersedeStopped(SupersedeDueEvals);
+    end;
+    SupersedeDue := [];
+  finally
+    PopRoots(TempTop - Base);
+  end;
+end;
+
+{ the clean-up of Kind, or what the system has memory for of it: the rest stays due }
+procedure SupersedeNow(Kind: TSupersedeKind; RecordMark: Integer; EvalMark: Int64);
+begin
+  if Mods = nil then Exit;
+  BeginSupersede(Kind, RecordMark, EvalMark);
+  try
+    FinishSupersede;
+  except
+    on EOutOfMemory do;
+  end;
+end;
+
+procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
+begin
+  SupersedeNow(skAborted, RecordMark, EvalMark);
+end;
+
+procedure SupersedeStoppedModules(EvalMark: Int64);
+begin
+  SupersedeNow(skStopped, High(Integer), EvalMark);
+end;
+
+procedure SupersedeCutShortModules;
+begin
+  { the run may go on, and what it evaluates has not stopped }
+  SupersedeNow(skCutShort, High(Integer), High(Int64));
 end;
 
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
@@ -5308,6 +5442,7 @@ begin
   ScriptBases := nil;
   HeldReads := nil;
   HostLoads := 0;
+  SupersedeDue := [];
   EntryStarted := False;
   SetHostModuleHook(nil);
   SetModuleCache(nil, nil);

@@ -4,6 +4,7 @@ program Goccia.NativeStackBounds.Test;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
+  {$IFDEF LINUX}BaseUnix,{$ENDIF}
   Classes,
   SysUtils,
 
@@ -23,6 +24,9 @@ type
   private
     procedure TestAThreadsBoundsHoldItsWholeStack;
     procedure TestAThreadCanUseItsStackDownToTheLimit;
+    {$IFDEF LINUX}
+    procedure TestTheMainThreadsBoundsWithoutTheMemoryMap;
+    {$ENDIF}
   public
     procedure SetupTests; override;
   end;
@@ -113,11 +117,41 @@ begin
   end;
 end;
 
+{$IFDEF LINUX}
+{ A program that may open no file cannot read /proc/self/maps, as where there is no /proc. The runtime library's bounds
+  would not do: it takes the top of the stack from the first frame it saw. }
+procedure TNativeStackBoundsTests.TestTheMainThreadsBoundsWithoutTheMemoryMap;
+const
+  RLIMIT_NOFILE = 7;
+var
+  Listed, Unlisted: TNativeStack;
+  Files, None: TRLimit;
+begin
+  Listed := FindNativeStack;
+  Expect<Integer>(FpGetRLimit(RLIMIT_NOFILE, @Files)).ToBe(0);
+  None := Files;
+  None.rlim_cur := 0;
+  Expect<Integer>(FpSetRLimit(RLIMIT_NOFILE, @None)).ToBe(0);
+  try
+    Unlisted := FindNativeStack;
+  finally
+    FpSetRLimit(RLIMIT_NOFILE, @Files);
+  end;
+  Expect<Boolean>(Listed.Kind = nskThread).ToBe(True);
+  Expect<Boolean>(Unlisted.Kind = nskThread).ToBe(True);
+  Expect<Boolean>(Unlisted.High = Listed.High).ToBe(True);
+  Expect<Boolean>(Unlisted.Low >= Listed.Low).ToBe(True);
+end;
+{$ENDIF}
+
 procedure TNativeStackBoundsTests.SetupTests;
 begin
   Test('The bounds of a thread hold its whole stack, or what the build checks of it',
     TestAThreadsBoundsHoldItsWholeStack);
   Test('A thread can use its stack down to its limit', TestAThreadCanUseItsStackDownToTheLimit);
+  {$IFDEF LINUX}
+  Test('The bounds of the main thread are the same without the memory map', TestTheMainThreadsBoundsWithoutTheMemoryMap);
+  {$ENDIF}
 end;
 
 begin

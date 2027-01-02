@@ -113,9 +113,10 @@ type
     { the error in parts, for a host's diagnostic: its name and message (ErrorIsError: the thrown value was an
       object with a string name or message, or a syntax error; otherwise ErrorMessage is the thrown value as a
       string), where it was made (the link declaration, first engine-recorded stack frame, or where the source
-      was rejected; ErrorLine 0 when unknown) and the parser's suggestion }
+      was rejected; ErrorLine 0 when unknown), the parser's suggestion, and, for a construct that is off by default,
+      ErrorFeature: the name of the language switch that turns it on, as goccia.json has it ('' otherwise) }
     ErrorIsError: Boolean;
-    ErrorName, ErrorText, ErrorFile, ErrorSuggestion: UnicodeString;
+    ErrorName, ErrorText, ErrorFile, ErrorSuggestion, ErrorFeature: UnicodeString;
     ErrorLine, ErrorColumn: Integer;
     { the stack the error was made with, '' without one }
     ErrorStack: UnicodeString;
@@ -535,7 +536,7 @@ type
     { refuses another thread, and an engine that runs an entry or a callback of the host's, before anything is freed }
     procedure BeforeDestruction; override;
     { the engine is the one that code using the engine's own routines and raw values (TValue) works on, until a call on
-      another engine of the thread. Raises while another engine is inside a call }
+      another engine of the thread. Raises while another engine is inside a call, or this one is on another stack }
     procedure MakeCurrent;
     { calls AAction with the engine as the current one, as MakeCurrent makes it, inside another engine's call too: that
       engine gets the thread back as AAction ends, however it ends }
@@ -1005,6 +1006,7 @@ begin
   R.ErrorLine := D.Line;
   R.ErrorColumn := D.Column;
   R.ErrorSuggestion := D.Suggestion;
+  R.ErrorFeature := D.Feature;
 end;
 
 { the report forms of the value at the top of the root stack; False with an exception pending when a conversion threw.
@@ -1069,6 +1071,7 @@ begin
     R.ErrorName := LoadFailed.Name;
     if (EntryKey <> '') and (LoadFailed.Path = EntryKey) then R.ErrorFile := EntryName;
     R.ErrorSuggestion := LoadFailed.Suggestion;
+    R.ErrorFeature := LoadFailed.Feature;
   end
   else
   begin
@@ -2113,7 +2116,7 @@ begin
     inherited Destroy;
     Exit;
   end;
-  if FMade then FState.BeginUse(Use) else Use := FMaking;
+  if FMade then FState.BeginUseAnywhere(Use) else Use := FMaking;
   FEnding := True;
   { what the host's clean-ups and its work source raise, though they must not, keeps nothing from ending. Both may still
     release handles, so the table stays until then }
@@ -2145,7 +2148,8 @@ procedure TGocciaEngine.MakeCurrent;
 begin
   NeedUsable;
   if not FState.MakeCurrent then
-    raise ValueError(gvsRefused, 'The engine cannot be made current inside a call of another engine');
+    raise ValueError(gvsRefused, 'The engine cannot be made current inside a call of another engine, nor inside one ' +
+      'of its own on another stack: Within works there');
 end;
 
 procedure TGocciaEngine.Within(const AAction: TGocciaEngineAction);
@@ -2641,7 +2645,7 @@ end;
 
 procedure TGocciaEngine.CloseScope(var S: TEntryScope);
 begin
-  if not S.Use.Nested then
+  if not S.Use.GivesBack then
   begin
     CloseEntry(S);
     Exit;
@@ -2684,6 +2688,7 @@ begin
   S.DiscardOnError := DiscardOnError;
   S.Scoped := FState.Entries = 0;
   S.Limited := S.Scoped and not FSuiteLimits;
+  if S.Limited then FinishSupersede;
   if Loads then
   begin
     S.Rules := BeginSetUpLoads;
@@ -2872,6 +2877,7 @@ begin
         R.ErrorLine := ParseErrorLine;
         R.ErrorColumn := ParseErrorColumn;
         R.ErrorSuggestion := ParseErrorSuggestion;
+        R.ErrorFeature := ParseErrorFeature;
         R.ErrorText := Err;
         R.ErrorMessage := Err;
         R.ErrorIsError := True;
@@ -3149,6 +3155,7 @@ begin
   R.ErrorLine := 0;
   R.ErrorColumn := 0;
   R.ErrorSuggestion := '';
+  R.ErrorFeature := '';
   R.ErrorStack := '';
   R.ErrorResolvedPath := '';
   R.HasResult := False;
@@ -3756,6 +3763,7 @@ begin
     ReportSetUpFailure(Result, Err);
     Exit;
   end;
+  FinishSupersede;
   FStepEvaluationMark := ModuleEvaluationStartMark;
   TakeMarks;
   { until ReportPending says what the step left, also when an exception keeps it from that }
@@ -3826,6 +3834,7 @@ begin
         Result.ErrorLine := ParseErrorLine;
         Result.ErrorColumn := ParseErrorColumn;
         Result.ErrorSuggestion := ParseErrorSuggestion;
+        Result.ErrorFeature := ParseErrorFeature;
       end;
       { a bytecode file that did not load reports what LoadEntryArtifact wrote }
       ReportSharedCount(Result);
@@ -4098,6 +4107,7 @@ begin
     Exit;
   end;
   FStepReported := False;
+  FinishSupersede;
   FStepEvaluationMark := ModuleEvaluationStartMark;
   TakeMarks;
   if Stepping then FStepsLeft := True;
@@ -4499,6 +4509,7 @@ end;
 function TGocciaEngine.RunTestsEntered(var Json, Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
 var Returned: Boolean;
 begin
+  FinishSupersede;
   Returned := False;
   TakeHostError;
   Aborted := gaNone;
@@ -4576,6 +4587,7 @@ function TGocciaEngine.RunBenchmarksEntered(Deterministic: Boolean; out Entries:
   out Total: Integer; out DurationNanoseconds: Int64; var Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
 var Returned: Boolean;
 begin
+  FinishSupersede;
   Returned := False;
   TakeHostError;
   BenchDescribeThrown := @DescribeBenchThrown;

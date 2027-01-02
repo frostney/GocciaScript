@@ -2,8 +2,8 @@ program UnhandledRejectionListTest;
 
 { Goccia.Promise's FirstUnhandledOf over the rejections a host takes since a mark (RejectionMark, TakeRejections), as
   the test runner does for each test: a promise that was handled since, or whose report was canceled, is passed over,
-  and the first rejected promise without a handler gives its reason; a value that is no such list has none. Prints
-  "Unhandled rejection list: passed". }
+  and the first rejected promise without a handler gives its reason, the next call the next one's; a value that is no
+  such list has none. Prints "Unhandled rejection list: passed". }
 
 {$mode delphiunicode}{$H+}
 
@@ -107,6 +107,10 @@ begin
       'for (const q of p) if (q !== p[3333]) q.catch(() => {});', '3333');
     CheckList(Engine, 'canceled(Promise.reject("canceled"));', 'none');
     CheckList(Engine, '', 'none');
+    { asked again, a list goes on behind the one it gave, over its segments too }
+    CheckSource(Engine, '(() => { const m = mark(); const p = Array.from({ length: 700 }, (_, i) => Promise.reject(i)); ' +
+      'for (const q of p) if (q !== p[1] && q !== p[600]) q.catch(() => {}); const list = takeSince(m); ' +
+      'return [1, 2, 3].map(() => firstUnhandled(list)).join(); })();', '1,600,none');
     { a rejection from before the mark is not of the list }
     CheckSource(Engine, '(() => { const early = Promise.reject("early"); const m = mark(); ' + REJECTED +
       ' early.catch(() => {}); return firstUnhandled(takeSince(m)); })();', 'the reason');

@@ -23,6 +23,17 @@
    value to keep it. When a function that takes `data` or another pointer with a `clean_up` fails, the pointer stays
    yours.
 
+   A call can run on another stack than its thread's own, such as a coroutine's or a fiber's, and the next call on
+   another one again. The library finds where that stack ends, so that endless recursion in a script is an error there
+   too. Give the stack 128 KiB or more, and outside Windows a page directly below it that nobody may access (PROT_NONE).
+   That page is yours to provide, because the library takes the memory down to it for the stack. Where the library finds
+   none, a function that needs the stack returns GOCCIA_REFUSED, and goccia_engine_free works. The library cannot always
+   tell: when other memory lies below the stack and has such a page, a script can write over that memory. Linux tells it
+   in /proc/self/maps, which has to be there. On Windows the stack has to be a fiber's (CreateFiber). Do not put a stack
+   into a part of another one. The calls of one thread have to end in the reverse order of their beginning, on whichever
+   stacks they run: when you suspend a callback, let the calls that you make meanwhile return before it goes on. A
+   callback that returns too early is a defect like those that goccia_on_fault tells of, and ends the process.
+
    A goccia_value names a value of the script and keeps it alive. Each one you are given is held once, by the innermost
    open scope or, without one, by you: call goccia_unref when you are done with it. Copying the struct is no second
    hold; goccia_ref is.
@@ -140,7 +151,7 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_error_status(const goccia_error *err
 /* What the script threw, for GOCCIA_THROWN, or no value. The error holds it: goccia_ref it to keep it longer. */
 GOCCIA_API void GOCCIA_CALL goccia_error_value(const goccia_error *error, goccia_value *value);
 
-/* The error's name, such as "TypeError" or "SyntaxError", or "" when it is no error of the script's. This and the three
+/* The error's name, such as "TypeError" or "SyntaxError", or "" when it is no error of the script's. This and the four
    texts below are never NULL, belong to the error and go with it. `length` may be NULL. */
 GOCCIA_API const char *GOCCIA_CALL goccia_error_name(const goccia_error *error, size_t *length);
 
@@ -152,6 +163,11 @@ GOCCIA_API const char *GOCCIA_CALL goccia_error_stack(const goccia_error *error,
 
 /* The name of the source it was made in, or "". */
 GOCCIA_API const char *GOCCIA_CALL goccia_error_file(const goccia_error *error, size_t *length);
+
+/* When a language feature that is off is why the script failed, and turning it on gets the script past this error, the
+   switch that does, by the name that goccia_config_set_language takes, such as "compat-var". Otherwise "", also for what
+   "compat-annex-b" turns on. */
+GOCCIA_API const char *GOCCIA_CALL goccia_error_feature(const goccia_error *error, size_t *length);
 
 /* Its line there, from 1, or 0 when it is unknown. */
 GOCCIA_API int32_t GOCCIA_CALL goccia_error_line(const goccia_error *error);
@@ -799,6 +815,7 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_file_list(goccia_engine engine, gocc
   X(goccia_error_message) \
   X(goccia_error_stack) \
   X(goccia_error_file) \
+  X(goccia_error_feature) \
   X(goccia_error_line) \
   X(goccia_error_column) \
   X(goccia_config_new) \

@@ -9,6 +9,8 @@ uses
   TestingPascalLibrary,
 
   Goccia.Error,
+  Goccia.Error.OffByDefault,
+  Goccia.NativeLimits,
   Goccia.SourcePipeline,
   Goccia.SourceSpan,
   Goccia.TestSetup,
@@ -47,6 +49,8 @@ type
     procedure TestHTMLLikeCommentsDetection;
     procedure TestHTMLLikeCommentModuleFallback;
     procedure TestCompatibilityModeNames;
+    procedure TestOffByDefaultSwitches;
+    procedure TestFailedLaterReadingKeepsTheError;
     procedure TestStandardIdentifiers;
   public
     procedure SetupTests; override;
@@ -113,6 +117,10 @@ begin
     TestFileLinesAreTheLinesPositionsCount);
   Test('Compatibility mode names map every compat flag and reject unknown names',
     TestCompatibilityModeNames);
+  Test('The errors of what is off by default name a compatibility switch',
+    TestOffByDefaultSwitches);
+  Test('A refused source keeps its error when reading it again fails',
+    TestFailedLaterReadingKeepsTheError);
   Test('Standard identifiers refuse a non-ASCII character that is not ID_Start',
     TestStandardIdentifiers);
 end;
@@ -814,6 +822,92 @@ begin
   Expect<Boolean>(TryParseCompatibilityModeName('compat-function', Parsed)).ToBe(False);
   Expect<Boolean>(TryParseCompatibilityModeName('Function', Parsed)).ToBe(False);
   Expect<Boolean>(TryParseCompatibilityModeName('experimental-js-module-source', Parsed)).ToBe(False);
+end;
+
+// The switch an error names is one a host can turn on.
+procedure TSourcePipelineTests.TestOffByDefaultSwitches;
+var
+  Construct: TGocciaOffByDefault;
+  Flag: TGocciaCompatibility;
+  Switch: string;
+begin
+  for Construct := Low(TGocciaOffByDefault) to High(TGocciaOffByDefault) do
+  begin
+    Switch := OFF_BY_DEFAULT[Construct].Switch;
+    Expect<string>(Copy(Switch, 1, Length(COMPATIBILITY_MODE_PREFIX))).ToBe(
+      COMPATIBILITY_MODE_PREFIX);
+    Expect<Boolean>(TryParseCompatibilityModeName(Copy(Switch,
+      Length(COMPATIBILITY_MODE_PREFIX) + 1, MaxInt), Flag)).ToBe(True);
+  end;
+end;
+
+type
+  TLookFailure = (lfNone, lfOutOfMemory, lfStopped);
+
+var
+  LooksTaken, LooksOfFirstReading: Integer;
+  LookFailure: TLookFailure;
+
+// A stand-in for the engine's look at the run's limits, which a reading takes
+// as it goes: it fails once the first reading has ended.
+function LookAtLimits: Boolean;
+begin
+  Inc(LooksTaken);
+  Result := False;
+  if LooksTaken <= LooksOfFirstReading then
+    Exit;
+  if LookFailure = lfOutOfMemory then
+    raise EOutOfMemory.Create('Out of memory');
+  Result := LookFailure = lfStopped;
+end;
+
+// Reading a refused source again can fail for want of memory, which leaves the
+// error as it was, or because the run's limits stop it, which ends the run.
+procedure TSourcePipelineTests.TestFailedLaterReadingKeepsTheError;
+
+  // The first reading of either source ends at the `f`. One that has no line
+  // break before it is not read again.
+  function ErrorOf(const ABreak: string; const AFailure: TLookFailure): string;
+  var
+    Lines: TStringList;
+    Options: TGocciaSourcePipelineOptions;
+    I: Integer;
+  begin
+    Result := '';
+    LooksTaken := 0;
+    LookFailure := AFailure;
+    Options := TGocciaSourcePipeline.DefaultOptions;
+    Options.SourceType := stModule;
+    Lines := TStringList.Create;
+    try
+      Lines.Text := 'const a = 1' + ABreak + 'f(a);';
+      for I := 1 to COMPILE_LIMIT_STEPS do
+        Lines.Add('f(a);');
+      CompileLimitHook := LookAtLimits;
+      try
+        TGocciaSourcePipeline.Parse(Lines, 'refused.js', Options).Free;
+      except
+        on E: TGocciaSyntaxError do
+          Result := Format('%s [%s]', [E.Message, E.Feature]);
+        on E: ECompileStopped do
+          Result := 'stopped';
+      end;
+    finally
+      CompileLimitHook := nil;
+      Lines.Free;
+    end;
+  end;
+
+const
+  MISSING_SEMICOLON = 'Expected ";" after variable declaration';
+begin
+  Expect<string>(ErrorOf(' ', lfNone)).ToBe(MISSING_SEMICOLON + ' []');
+  LooksOfFirstReading := LooksTaken;
+  Expect<string>(ErrorOf(#10, lfNone)).ToBe(MISSING_SEMICOLON +
+    ' (automatic semicolon insertion is off by default) [compat-asi]');
+  Expect<Boolean>(LooksTaken > LooksOfFirstReading).ToBe(True);
+  Expect<string>(ErrorOf(#10, lfOutOfMemory)).ToBe(MISSING_SEMICOLON + ' []');
+  Expect<string>(ErrorOf(#10, lfStopped)).ToBe('stopped');
 end;
 
 begin

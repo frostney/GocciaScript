@@ -9,7 +9,11 @@
 
   What does not move: the thread-owned and thread-scratch threadvars, and the engine's own memory, whose addresses
   stay what they are. What another thread writes into an engine's threadvars (its deadline, its abort handle) is told
-  where they went (Goccia.VM StopsLeaveThread). Every use of an engine is on the thread that made it. }
+  where they went (Goccia.VM StopsLeaveThread). Every use of an engine is on the thread that made it.
+
+  It need not be on that thread's own stack: a program can call from a coroutine or a fiber, which has a stack of its
+  own. What keeps a script from running past the end of the stack are addresses in the engine's threadvars, so a use on
+  another stack than they are for sets them for that one, and puts them back as it ends (ADR 0445). }
 
 unit Goccia.EngineSwitch;
 
@@ -19,11 +23,20 @@ unit Goccia.EngineSwitch;
 interface
 
 uses
+  SysUtils,
+
+  Goccia.NativeStackBounds,
   Goccia.ThreadState,
   Goccia.VM;
 
 type
   TEngineState = class;
+
+  { a use on a stack that the program made, and nothing tells where it ends }
+  EStackWithoutEnd = class(Exception)
+  public
+    constructor Create;
+  end;
 
   { one use of an engine, from BeginUse to EndUse }
   TEngineUse = record
@@ -34,9 +47,24 @@ type
     FNesting: TNesting;
     { SetNestingFloor's before the use }
     FFloor: Integer;
+    { it runs on another stack than the engine's limits were for, and gets them back }
+    FMoved: Boolean;
+    FWithoutEnd: Boolean;
   public
     { the use is inside another engine's, which gets the thread back }
     function Nested: Boolean; inline;
+    { there is something to put back as it ends }
+    function GivesBack: Boolean; inline;
+    { BeginUse would have refused it: EStackWithoutEnd }
+    property WithoutEnd: Boolean read FWithoutEnd;
+  end;
+
+  { a stack that an engine's use left for another one, and the engine's limits there. High 0: they are for one that the
+    next use does not take for granted (MakeCurrent). HasLimits False: the engine was made on the other one }
+  TLeftStack = record
+    Low, High: NativeUInt;
+    HasLimits: Boolean;
+    Limits: TStackLimits;
   end;
 
   { one engine's place among its thread's. Made before the engine's threadvars are set up, ended after they were torn
@@ -48,10 +76,20 @@ type
     FEntries: Integer;
     { its threadvars while it is not current; nil while it has been its thread's only engine }
     FSaved: PByte;
+    { the stack that its limits are for: the thread's own or, while a use is under way on it, another one. High 0: none
+      yet }
+    FStackLow, FStackHigh: NativeUInt;
+    FLeftStacks: array of TLeftStack;
+    FLeftCount: Integer;
     procedure Save;
     procedure Load;
     procedure Take(out AUse: TEngineUse);
     procedure Use(out AUse: TEngineUse); inline;
+    procedure FollowStack(var AUse: TEngineUse);
+    procedure LeaveStack(AHasLimits: Boolean);
+    procedure ReturnToStack;
+    procedure PutBack(const AUse: TEngineUse);
+    procedure NeedEnd(const AUse: TEngineUse); inline;
     { this engine gets the thread back from AUse, and cannot be freed until then: raw values or a native frame of its
       own can be all that says it is in use }
     procedure WaitFor(var AUse: TEngineUse);
@@ -59,11 +97,18 @@ type
     function InUse: Boolean;
   public
     { the calling thread's next engine: the thread's threadvars are as a new engine finds them, and AUse lasts until
-      the engine is made. Raises when code that made an engine without a TEngineState (EngineInit) has the thread }
+      the engine is made. Raises when code that made an engine without a TEngineState (EngineInit) has the thread, and
+      on a stack without a known end }
     constructor Create(out AUse: TEngineUse);
     destructor Destroy; override;
+    { raises EStackWithoutEnd, and has begun no use then }
     procedure BeginUse(out AUse: TEngineUse);
+    { on such a stack too, for the caller that cannot raise or has to go on: the engine then takes it that the smallest
+      stack it supports is left }
+    procedure BeginUseAnywhere(out AUse: TEngineUse);
     procedure EndUse(const AUse: TEngineUse);
+    { the calling code is on another stack than the engine's limits are for, so it needs a use }
+    function RunsOffItsStack: Boolean; inline;
     { the same for an entry (Goccia.Embed). It ends in two steps, for what is due once no other one is under way, which
       is when EndEntry answers True, and still needs the engine. LeaveEntry then gives the thread back }
     procedure BeginEntry(out AUse: TEngineUse);
@@ -71,7 +116,8 @@ type
     procedure LeaveEntry(const AUse: TEngineUse);
     { in place of EndUse, once the engine's teardown is done: the thread has one engine less }
     procedure EndEngine(const AUse: TEngineUse);
-    { current from now on, until another engine is used; False when another one is in use further up the stack }
+    { current from now on, until another engine is used. False when another one is in use further up the stack, and
+      when this one is on another stack than the calling code: its limits there are to come back as that use ends }
     function MakeCurrent: Boolean;
     { a use is under way further up the stack }
     function Used: Boolean;
@@ -81,6 +127,8 @@ type
 
 { the engine whose threadvars the thread has; nil without one, and for one made without a TEngineState }
 function CurrentEngine: TEngineState; noinline;
+{ why a use on a stack without a known end is refused, and what the host can do }
+function StackWithoutEndText: UnicodeString;
 { the calling thread's engines, the saved ones included }
 function EnginesOnThread: Integer; noinline;
 { the parts of a thread's threadvars that a change of engine saves and loads, for a test (their names are empty) }
@@ -90,7 +138,6 @@ implementation
 
 uses
   Math,
-  SysUtils,
 
   Goccia.Core,
   Goccia.StringIndex,
@@ -276,11 +323,37 @@ begin
   Result := FBack <> nil;
 end;
 
+function TEngineUse.GivesBack: Boolean;
+begin
+  Result := (FBack <> nil) or FMoved;
+end;
+
+function StackWithoutEndText: UnicodeString;
+begin
+  Result :=
+    {$IFDEF MSWINDOWS}
+    'This call runs on a stack that Windows does not know. Make it with CreateFiber'
+    {$ELSE}
+    'This call runs on a stack that the program made, and nothing tells where it ends. Put a page that nobody may ' +
+    'access (PROT_NONE) directly below it'
+    {$IFDEF LINUX} + '. (Linux tells it in /proc/self/maps, which has to be there.)'{$ENDIF}
+    {$ENDIF};
+end;
+
+constructor EStackWithoutEnd.Create;
+begin
+  inherited Create(StackWithoutEndText);
+  { it is about to be raised there (TEngineState.Create says why) }
+  RaiseMaxFrameCount := 0;
+end;
+
 constructor TEngineState.Create(out AUse: TEngineUse);
-var Current: TEngineState;
+var Current: TEngineState; Stack: TNativeStack;
 begin
   inherited Create;
   AUse := Default(TEngineUse);
+  Stack := FindNativeStack;
+  if Stack.Kind = nskWithoutEnd then raise EStackWithoutEnd.Create;
   Current := CurrentState;
   if (Current = nil) and ThreadHasEngine then
     raise Exception.Create('This thread has an engine that was made without a TGocciaEngine: end it first');
@@ -291,6 +364,7 @@ begin
     FSaved := GetMem(SavedBytes);
     if (Current <> nil) and (Current.FSaved = nil) then Current.FSaved := GetMem(SavedBytes);
   end;
+  if Stack.Kind = nskOther then SetLength(FLeftStacks, 1);
   if Current <> nil then
   begin
     if Current.InUse then
@@ -301,6 +375,18 @@ begin
     Current.Save;
     ClearThread;
   end;
+  { the engine's set-up takes its limits from here }
+  UseNativeStack(Stack);
+  if Stack.Kind = nskOther then
+  begin
+    LeaveStack(False);
+    AUse.FMoved := True;
+    { Raising an exception, Free Pascal walks over the frames above, up to the top of the thread's own stack. From a
+      stack below that one it would read past the end }
+    RaiseMaxFrameCount := 0;
+  end;
+  FStackLow := Stack.Low;
+  FStackHigh := Stack.High;
   Inc(EngineCount);
   CurrentState := Self;
   FUses := 1;
@@ -343,7 +429,13 @@ begin
   Current.Save;
   try
     Waiting.Load;
-    HeapCollect;
+    try
+      HeapCollect;
+    except
+      { cells of its stay where they are, and its next collection is due: that is its state now, and the current
+        engine's own limit says whether it goes on }
+      on EOutOfMemory do;
+    end;
     Waiting.Save;
   finally
     Current.Load;
@@ -399,12 +491,91 @@ begin
   AUse.FBack.Load;
 end;
 
+function TEngineState.RunsOffItsStack: Boolean;
+begin
+  Result := RunsOffNativeStack(FStackLow, FStackHigh);
+end;
+
+procedure TEngineState.LeaveStack(AHasLimits: Boolean);
+var Left: ^TLeftStack;
+begin
+  if FLeftCount = Length(FLeftStacks) then SetLength(FLeftStacks, 2 * FLeftCount + 1);
+  Left := @FLeftStacks[FLeftCount];
+  Left^.Low := FStackLow;
+  Left^.High := FStackHigh;
+  Left^.HasLimits := AHasLimits;
+  if AHasLimits then Left^.Limits := StackLimitsNow;
+  Inc(FLeftCount);
+end;
+
+procedure TEngineState.ReturnToStack;
+var Left: ^TLeftStack;
+begin
+  Dec(FLeftCount);
+  Left := @FLeftStacks[FLeftCount];
+  FStackLow := Left^.Low;
+  FStackHigh := Left^.High;
+  { (an engine made on the stack that it leaves finds its thread's at its next use, and until then whatever else checks
+    the stack finds its own) }
+  if Left^.HasLimits then RestoreStackLimits(Left^.Limits) else ForgetNativeStack;
+end;
+
+{ The current engine's limits for the stack that the thread runs on. Those for the thread's own stay, so that it is
+  found once. Another one can be gone once the use has ended, and memory of another size have its addresses }
+procedure TEngineState.FollowStack(var AUse: TEngineUse);
+var Stack: TNativeStack;
+begin
+  try
+    Stack := FindNativeStack;
+    AUse.FWithoutEnd := Stack.Kind = nskWithoutEnd;
+    if InUse or (Stack.Kind in [nskOther, nskWithoutEnd]) then
+    begin
+      LeaveStack(True);
+      AUse.FMoved := True;
+      RaiseMaxFrameCount := 0;
+    end;
+  except
+    if AUse.FBack <> nil then GiveBack(AUse);
+    raise;
+  end;
+  FStackLow := Stack.Low;
+  FStackHigh := Stack.High;
+  FollowNativeStack(Stack);
+end;
+
 procedure TEngineState.Use(out AUse: TEngineUse);
 begin
-  if CurrentState <> Self then Take(AUse) else AUse.FBack := nil;
+  if CurrentState <> Self then Take(AUse)
+  else
+  begin
+    AUse.FBack := nil;
+    AUse.FMoved := False;
+    AUse.FWithoutEnd := False;
+  end;
+  if RunsOffItsStack then FollowStack(AUse);
+end;
+
+procedure TEngineState.PutBack(const AUse: TEngineUse);
+begin
+  if AUse.FMoved then ReturnToStack;
+  if AUse.FBack <> nil then GiveBack(AUse);
+end;
+
+procedure TEngineState.NeedEnd(const AUse: TEngineUse);
+begin
+  if not AUse.FWithoutEnd then Exit;
+  PutBack(AUse);
+  raise EStackWithoutEnd.Create;
 end;
 
 procedure TEngineState.BeginUse(out AUse: TEngineUse);
+begin
+  Use(AUse);
+  NeedEnd(AUse);
+  Inc(FUses);
+end;
+
+procedure TEngineState.BeginUseAnywhere(out AUse: TEngineUse);
 begin
   Use(AUse);
   Inc(FUses);
@@ -413,12 +584,13 @@ end;
 procedure TEngineState.EndUse(const AUse: TEngineUse);
 begin
   Dec(FUses);
-  if AUse.FBack <> nil then GiveBack(AUse);
+  if AUse.GivesBack then PutBack(AUse);
 end;
 
 procedure TEngineState.BeginEntry(out AUse: TEngineUse);
 begin
   Use(AUse);
+  NeedEnd(AUse);
   Inc(FEntries);
 end;
 
@@ -430,7 +602,7 @@ end;
 
 procedure TEngineState.LeaveEntry(const AUse: TEngineUse);
 begin
-  if AUse.FBack <> nil then GiveBack(AUse);
+  if AUse.GivesBack then PutBack(AUse);
 end;
 
 procedure TEngineState.EndEngine(const AUse: TEngineUse);
@@ -445,7 +617,10 @@ begin
         RunThreadvarCleanups;
       finally
         ClearThread;
-      end;
+      end
+    else if AUse.FMoved or RunsOffItsStack then
+      { they are not for the thread's own stack, where what else it runs, such as a parser, goes on }
+      ForgetNativeStack;
   finally
     if AUse.FBack <> nil then
     begin
@@ -457,12 +632,27 @@ begin
 end;
 
 function TEngineState.MakeCurrent: Boolean;
-var Current: TEngineState; Kept: TEngineUse;
+var Current: TEngineState; Kept: TEngineUse; Stack: TNativeStack;
 begin
   Current := CurrentState;
-  if Current = Self then Exit(True);
-  Result := (Current = nil) or not Current.InUse;
-  if Result then Take(Kept);
+  Result := (Current = nil) or not Current.InUse or (Current = Self) and ((FStackHigh = 0) or not RunsOffItsStack);
+  if not Result then Exit;
+  if RunsOffItsStack then
+  begin
+    Stack := FindNativeStack;
+    if Stack.Kind = nskWithoutEnd then raise EStackWithoutEnd.Create;
+  end;
+  if Current <> Self then Take(Kept);
+  if not RunsOffItsStack then Exit;
+  FollowNativeStack(Stack);
+  if Stack.Kind = nskOther then
+  begin
+    RaiseMaxFrameCount := 0;
+    { nothing tells when the host leaves a stack that is not the thread's own: the next use looks again }
+    Stack := Default(TNativeStack);
+  end;
+  FStackLow := Stack.Low;
+  FStackHigh := Stack.High;
 end;
 
 function TEngineState.Used: Boolean;

@@ -104,6 +104,25 @@ const USE: DocsGroup[] = [
     ],
   },
   {
+    id: "libgoccia",
+    title: "Embed from C, Rust and C#",
+    text: "Use the engine as a shared library, from C or a language that calls C.",
+    entries: [
+      {
+        path: "docs/libgoccia-tutorial.md",
+        text: "Go from the download to a first program in C, and see the same in Rust, C# and Nim.",
+      },
+      {
+        path: "docs/libgoccia.md",
+        text: "Manage values, threads, async calls and limits, and choose what a script can reach.",
+      },
+      {
+        path: "docs/libgoccia-reference.md",
+        text: "Look up any call of the library, what it takes and what it returns.",
+      },
+    ],
+  },
+  {
     id: "run",
     title: "Run scripts and sandboxes",
     text: "Run them from the command line, with the limits you set.",
@@ -162,6 +181,10 @@ const USE: DocsGroup[] = [
       {
         path: "docs/testing-custom-matchers.md",
         text: "Add your own checks to `expect`.",
+      },
+      {
+        path: "docs/testing-context.md",
+        text: "Give a test its fixtures, or skip it while it runs.",
       },
       {
         path: "docs/testing.md",
@@ -360,6 +383,10 @@ const WORK: DocsGroup[] = [
       {
         path: "docs/engine/design.md",
         text: "Get a short overview of the values, the heap, the bytecode and the interpreter.",
+      },
+      {
+        path: "docs/engine/limits-in-built-ins.md",
+        text: "See how a built-in that runs for long still stops at a time limit.",
       },
       {
         path: "docs/bytecode-vm.md",

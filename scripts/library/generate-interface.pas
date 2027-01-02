@@ -8,6 +8,7 @@
                                                  whole: each checks and converts its parameters, turns an exception into
                                                  a status, and calls the Do routine of GocciaLibrary.dpr that does its
                                                  work. The others are declared, for GocciaLibrary.dpr to write
+    docs/libgoccia-reference.md                  the same as goccia.h for a reader, with links
 
     ./scripts/library/generate-interface.pas            writes the ones that changed
     ./scripts/library/generate-interface.pas --check    fails when one is out of date
@@ -27,6 +28,7 @@ const
   HEADER_FILE = 'source/library/goccia.h';
   PASCAL_FILE = 'source/generated/Goccia.LibraryInterface.inc';
   EXPORTS_FILE = 'source/generated/Goccia.LibraryExports.inc';
+  REFERENCE_FILE = 'docs/libgoccia-reference.md';
   LINE_WIDTH = 110;
 
 type
@@ -499,7 +501,8 @@ begin
   end;
 end;
 
-procedure AddFunction(const AOutput: TStringList; const AItem: TItem);
+{ AForReader leaves out the two words that only a compiler needs in front of a function's name }
+procedure AddFunction(const AOutput: TStringList; const AItem: TItem; const AForReader: Boolean);
 var
   Parameters: TStringList;
   Row: TTypeRow;
@@ -510,9 +513,28 @@ begin
     if AItem.Kind = ikCallback then
       AddCall(AOutput, 'typedef ' + Row.C + '(GOCCIA_CALL *goccia_' + AItem.Name + ')', ',', ';', Parameters, 4)
     else
-      AddCall(AOutput, 'GOCCIA_API ' + Row.C + 'GOCCIA_CALL ' + AItem.Name, ',', ';', Parameters, 4);
+      AddCall(AOutput, IfThen(AForReader, Row.C, 'GOCCIA_API ' + Row.C + 'GOCCIA_CALL ') + AItem.Name, ',', ';', Parameters,
+        4);
   finally
     Parameters.Free;
+  end;
+end;
+
+procedure AddDeclaration(const AOutput: TStringList; const AItem: TItem; const AForReader: Boolean);
+begin
+  case AItem.Kind of
+    ikConstant: AOutput.Add('#define GOCCIA_' + AItem.Name + ' ' + IfThen(AItem.Value = 'interface', Version,
+        IfThen(AItem.Value = 'level', Level, AItem.Value)));
+    ikEnum: AddEnum(AOutput, AItem);
+    ikHandle: AOutput.Add('typedef uint64_t goccia_' + AItem.Name + ';');
+    ikStruct:
+    begin
+      AOutput.Add('typedef struct goccia_' + AItem.Name + ' {');
+      AOutput.Add('  uint64_t private_a, private_b;');
+      AOutput.Add('} goccia_' + AItem.Name + ';');
+    end;
+    ikOpaque: AOutput.Add('typedef struct goccia_' + AItem.Name + ' goccia_' + AItem.Name + ';');
+    ikCallback, ikFunction: AddFunction(AOutput, AItem, AForReader);
   end;
 end;
 
@@ -563,20 +585,7 @@ begin
         Continue;
       end;
       AddComment(Output, Item.Notes);
-      case Item.Kind of
-        ikConstant: Output.Add('#define GOCCIA_' + Item.Name + ' ' + IfThen(Item.Value = 'interface', Version,
-            IfThen(Item.Value = 'level', Level, Item.Value)));
-        ikEnum: AddEnum(Output, Item);
-        ikHandle: Output.Add('typedef uint64_t goccia_' + Item.Name + ';');
-        ikStruct:
-        begin
-          Output.Add('typedef struct goccia_' + Item.Name + ' {');
-          Output.Add('  uint64_t private_a, private_b;');
-          Output.Add('} goccia_' + Item.Name + ';');
-        end;
-        ikOpaque: Output.Add('typedef struct goccia_' + Item.Name + ' goccia_' + Item.Name + ';');
-        ikCallback, ikFunction: AddFunction(Output, Item);
-      end;
+      AddDeclaration(Output, Item, False);
     end;
     Output.Add('');
     Output.Add('/* Every function the library has, for a program that loads it itself: X(name) for each. A pointer to one is a');
@@ -600,6 +609,228 @@ begin
     Output.Add('#endif');
     Result := Output.Text;
   finally
+    Output.Free;
+  end;
+end;
+
+{ ---- the reference ---- }
+
+{ how a program writes the name of an item; '' for a section }
+function CName(const AItem: TItem): string;
+begin
+  case AItem.Kind of
+    ikSection: Result := '';
+    ikConstant: Result := 'GOCCIA_' + AItem.Name;
+    ikFunction: Result := AItem.Name;
+  else
+    Result := 'goccia_' + AItem.Name;
+  end;
+end;
+
+{ the address of an item's heading. The second of two headings with the same letters gets a number }
+function Anchor(const AItem: TItem): string;
+var
+  I, Before: Integer;
+begin
+  Result := LowerCase(CName(AItem));
+  Before := 0;
+  for I := 0 to Items.IndexOf(AItem) - 1 do
+    if LowerCase(CName(ItemAt(I))) = Result then
+      Inc(Before);
+  if Before > 0 then
+    Result := Result + '-' + IntToStr(Before);
+end;
+
+{ AWord as code, with a link to its heading unless the text already has one or stands under it. '' when no item has the
+  name }
+function CodeFor(const AWord: string; const AOwner: TItem; const ALinked: TStringList): string;
+var
+  Name: string;
+  Item: TItem;
+  Member: TMember;
+  I: Integer;
+begin
+  if AWord = 'GOCCIA_NUL_TERMINATED' then
+    Exit('`' + AWord + '`');
+  Name := StringReplace(AWord, '()', '', []);
+  for I := 0 to Items.Count - 1 do
+  begin
+    Item := ItemAt(I);
+    if CName(Item) = Name then
+    begin
+      Result := '`' + AWord + '`';
+      if (Item <> AOwner) and (ALinked.IndexOf(Anchor(Item)) < 0) then
+      begin
+        ALinked.Add(Anchor(Item));
+        Result := '[' + Result + '](#' + Anchor(Item) + ')';
+      end;
+      Exit;
+    end;
+    for Member in Item.Members do
+      if Item.Prefix + Member.Name = AWord then
+        Exit('`' + AWord + '`');
+  end;
+  Result := '';
+end;
+
+{ a comment's text in Markdown: what is C, an address or a page of the documentation is marked as that }
+function Marked(const AText: string; const AOwner: TItem; const ALinked: TStringList): string;
+var
+  I, Last: Integer;
+  Part, Code: string;
+
+  function EndOf(const AFrom: Integer; const AStop: Char): Integer;
+  begin
+    Result := PosEx(AStop, AText, AFrom + 1);
+    if Result = 0 then
+      Result := Length(AText);
+  end;
+
+begin
+  Result := '';
+  I := 1;
+  while I <= Length(AText) do
+  begin
+    Last := I;
+    case AText[I] of
+      '`': Last := EndOf(I, '`');
+      '"': Last := EndOf(I, '"');
+      '*':
+        while (Last < Length(AText)) and (AText[Last + 1] in ['a'..'z']) do
+          Inc(Last);
+      'A'..'Z', 'a'..'z', '0'..'9', '_':
+        while (Last < Length(AText)) and (AText[Last + 1] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '/', '-', '.']) do
+          Inc(Last);
+    end;
+    if Copy(AText, Last + 1, 2) = '()' then
+      Inc(Last, 2);
+    { the point that ends a sentence }
+    while (Last > I) and (AText[I] <> '"') and (AText[Last] = '.') do
+      Dec(Last);
+    Part := Copy(AText, I, Last - I + 1);
+    I := Last + 1;
+    Code := '';
+    if StartsStr('goccia_', Part) or StartsStr('GOCCIA_', Part) then
+      Code := CodeFor(Part, AOwner, ALinked)
+    else if StartsStr('libgoccia.', Part) or EndsStr('.dll', Part) or (Part[1] = '*') and (Length(Part) > 1) or
+      (Part[1] = '"') and ((Pos('://', Part) > 0) or (Pos('*', Part) > 0)) then
+      Code := '`' + Part + '`'
+    else if StartsStr('docs/', Part) and EndsStr('.md', Part) then
+      Code := '[' + Copy(Part, 6, MaxInt) + '](' + Copy(Part, 6, MaxInt) + ')';
+    Result := Result + IfThen(Code = '', Part, Code);
+  end;
+end;
+
+{ paragraphs and lists' points, each on one line }
+procedure AddProse(const AOutput, ANotes: TStringList; const AOwner: TItem);
+var
+  Linked: TStringList;
+  Line: string;
+  I: Integer;
+begin
+  Linked := TStringList.Create;
+  try
+    Line := '';
+    for I := 0 to ANotes.Count do
+    begin
+      if (I = ANotes.Count) or (ANotes[I] = '') or StartsStr('- ', ANotes[I]) then
+      begin
+        if Line <> '' then
+          AOutput.Add(Marked(Line, AOwner, Linked));
+        Line := '';
+        if I = ANotes.Count then
+          Break;
+        if ANotes[I] = '' then
+          AOutput.Add('');
+      end;
+      Line := Line + IfThen((Line <> '') and (ANotes[I] <> ''), ' ', '') + TrimLeft(ANotes[I]);
+    end;
+  finally
+    Linked.Free;
+  end;
+end;
+
+{ docs/libgoccia-reference.md }
+function ReferenceText: string;
+var
+  Output, Linked: TStringList;
+  Item: TItem;
+  Member: TMember;
+  I: Integer;
+begin
+  Output := TStringList.Create;
+  Linked := TStringList.Create;
+  try
+    Output.LineBreak := #10;
+    Output.Add('<!-- Generated by scripts/library/generate-interface.pas from ' + DEFINITION + ': do not edit. -->');
+    Output.Add('<!-- doc-length-limit: 2000 -->');
+    Output.Add('# libgoccia Reference');
+    Output.Add('');
+    Output.Add('<!-- search: C API, header, goccia.h, status codes -->');
+    Output.Add('*For programs in C and in languages that call C: every type, constant and function of the shared library. ' +
+      '[Embedding with libgoccia](libgoccia.md) explains how they work together.*');
+    Output.Add('');
+    Output.Add('## Executive Summary');
+    Output.Add('');
+    Output.Add('- **The same as the header:** this page and `include/goccia.h` in the download are written from one definition');
+    Output.Add('- **Names:** functions and types begin with `goccia_`, constants with `GOCCIA_`');
+    Output.Add('- **Results:** a function that can fail returns a [`goccia_status`](#goccia_status), and gives what you ' +
+      'asked for through a pointer');
+    Output.Add('- **Version:** this is version ' + Version + ' of the interface, level ' + Level +
+      '. [Versions](libgoccia.md#versions-and-upgrades) says what the numbers mean');
+    Output.Add('');
+    Output.Add('## Rules for Every Call');
+    Output.Add('');
+    AddProse(Output, About, nil);
+    Output.Add('');
+    Output.Add('The header has four more macros. `GOCCIA_CALL` is the calling convention of every function and callback: ' +
+      '`__cdecl` on Windows, which matters in a 32-bit program, and nothing elsewhere. `GOCCIA_API` declares a function ' +
+      'of the library. `GOCCIA_NUL_TERMINATED` is `((size_t)-1)`, the length of text that ends at its first NUL. ' +
+      '`GOCCIA_FUNCTIONS(X)` is `X(name)` for every function, for a program that loads the library itself.');
+    for I := 0 to Items.Count - 1 do
+    begin
+      Item := ItemAt(I);
+      Output.Add('');
+      if Item.Kind = ikSection then
+      begin
+        Output.Add('## ' + Item.Name);
+        Continue;
+      end;
+      Output.Add('### `' + CName(Item) + '`');
+      Output.Add('');
+      if Item.Kind <> ikEnum then
+      begin
+        Output.Add('```c');
+        AddDeclaration(Output, Item, True);
+        Output.Add('```');
+      end;
+      if Item.Notes.Count > 0 then
+      begin
+        if Item.Kind <> ikEnum then
+          Output.Add('');
+        AddProse(Output, Item.Notes, Item);
+      end;
+      if Item.Kind = ikEnum then
+      begin
+        if Item.Notes.Count > 0 then
+          Output.Add('');
+        Output.Add('| Constant | Value | Meaning |');
+        Output.Add('|---|---|---|');
+        Linked.Clear;
+        for Member in Item.Members do
+          Output.Add('| `' + Item.Prefix + Member.Name + '` | ' + Member.Value + ' | ' + Marked(Member.Note, Item, Linked) +
+            ' |');
+      end;
+    end;
+    Output.Add('');
+    Output.Add('## Related documents');
+    Output.Add('');
+    Output.Add('- [Your First Program with libgoccia](libgoccia-tutorial.md): from the download to a script that calls your function');
+    Output.Add('- [Embedding with libgoccia](libgoccia.md): who owns what, threads, limits, modules and the rest');
+    Output.Add('- [The C Interface''s Definition](contributing/library-interface.md): how this page and the header are generated');
+    Result := Output.Text;
+  finally
+    Linked.Free;
     Output.Free;
   end;
 end;
@@ -991,6 +1222,7 @@ begin
       UpToDate := Written(HEADER_FILE, HeaderText, CheckOnly);
       UpToDate := Written(PASCAL_FILE, PascalText, CheckOnly) and UpToDate;
       UpToDate := Written(EXPORTS_FILE, ExportsText, CheckOnly) and UpToDate;
+      UpToDate := Written(REFERENCE_FILE, ReferenceText, CheckOnly) and UpToDate;
     except
       on E: Exception do
       begin

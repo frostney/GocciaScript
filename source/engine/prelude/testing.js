@@ -52,7 +52,7 @@
   const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   const getOwnPropertySymbols = Object.getOwnPropertySymbols;
   const keysOf = Object.keys;
-  const apply = Reflect.apply;
+  const apply = Reflect.apply, ReflectDefineProperty = RealmReflect.defineProperty;
   const isArray = Array.isArray;
   const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
   const brand = (fn) => (v) => { try { apply(fn, v, []); return true; } catch { return false; } };
@@ -250,7 +250,7 @@
     // mode: run, skip, todo or only, as registered; runMode: the mode of the current run (interpretModes)
     function newSuite(name, parent, mode) {
       return { name, parent, mode, runMode: mode, children: [], beforeAll: [], afterAll: [], beforeEach: [], afterEach: [],
-        factory: null, aborted: false, walked: 0 };
+        factory: null, aborted: false, walked: 0, task: null };
     }
     const root = newSuite('', null, 'run');
     let collectionError = null;
@@ -389,9 +389,11 @@
     // promiseState's answer for a promise still pending: [0, undefined]
     function isPending(state) { return state !== undefined && state[0] === 0; }
     // the error the host throws when a run's timers spend its limit (Goccia.HostAPI TimerLimitText)
-    function isTimerLimit(e) {
+    function isTimerLimit(e) { return isHostLimit(e, 'Timer limit reached: '); }
+    // whether e is an error the host makes when a limit ends what runs: its message starts with text
+    function isHostLimit(e, text) {
       if (!isError(e)) return false;
-      try { return typeof e.message === 'string' && StringPrototypeStartsWith(e.message, 'Timer limit reached: '); }
+      try { return typeof e.message === 'string' && StringPrototypeStartsWith(e.message, text); }
       catch { return false; }
     }
     function collectThrew(s, e) {
@@ -904,7 +906,7 @@
     // test.for and describe.for, as Vitest 4.1.10's: each case is passed whole as the one argument, an array row
     // included, and its title is filled from the case's items as test.each's is (an array's elements, any other value
     // as the only item, null and undefined as none). kind: 'test', whose function gets the test's context as its second
-    // argument (testContext), 'suite', or 'todo' (test.todo.for and describe.todo.for), whose function is optional, as
+    // argument (newContext), 'suite', or 'todo' (test.todo.for and describe.todo.for), whose function is optional, as
     // test.each's todo forms take it. register(title, fn) adds the test or suite
     function makeFor(name, register, kind) {
       return (...forArgs) => {
@@ -915,13 +917,69 @@
           tableCall(cases, 'forEach', name, (item, index) => {
             const items = item === null || item === undefined ? [] : isArray(item) ? item : [item];
             register(formatTitle(title, items, index), kind === 'todo' && typeof fn !== 'function' ? undefined
-              : kind === 'test' ? () => apply(fn, undefined, [item, testContext()]) : () => apply(fn, undefined, [item]));
+              : kind === 'test' ? (context) => apply(fn, undefined, [item, context]) : () => apply(fn, undefined, [item]));
           });
         };
       };
     }
-    // a test.for test's context: what of Vitest's test context this library has (docs/testing-api.md, test.for)
-    function testContext() { return { expect, onTestFinished }; }
+    // context.skip's error, as Vitest 4.1.10's PendingError: it ends what threw it, and the test that it ends is skipped
+    class PendingError extends Error {
+      constructor(note) {
+        super('test is skipped; abort execution');
+        put(this, 'code', 'VITEST_PENDING');
+        put(this, 'note', note);
+        work.markNoFailure(this);
+      }
+    }
+    // wherever it ends up, the host reports it nowhere: Vitest 4.1.10 drops one that a timer, a job or an unhandled
+    // rejection left
+    const isPendingError = (e) => work.isNoFailure(e);
+    // a suite as a hook's second argument and task.suite show it: what of Vitest's suite this library has
+    function suiteTask(suite) {
+      if (suite.task === null) {
+        const parent = suite.parent === null || suite.parent === root ? undefined : suiteTask(suite.parent);
+        suite.task = { type: 'suite', name: suite.name, fullTestName: fullName(suite), suite: parent, mode: 'run', meta: {} };
+      }
+      return suite.task;
+    }
+    // what a test threw as task.result.errors lists it: each error of an array or an AggregateError, and an Error with
+    // its text for a value that is no object, as in Vitest 4.1.10 (failTask)
+    function errorsOf(thrown) {
+      const out = [];
+      try {
+        const list = isArray(thrown) ? thrown : [thrown];
+        for (let i = 0; i < list.length; i++) {
+          const e = list[i];
+          const inner = AggregateErrorPrototype !== null && hasPrototype(e, AggregateErrorPrototype) ? e.errors : undefined;
+          if (isArray(inner)) for (let j = 0; j < inner.length; j++) append(out, inner[j]); else append(out, e);
+        }
+      } catch { return [thrown]; }
+      return mapList(out, (e) => isObject(e) ? e : new Error(String(e)));
+    }
+    function refuseTestHook(name) { return () => { throw new Error(`Cannot call "${name}" inside a test hook.`); }; }
+    // object[name] = value, whatever a test made of its context or its task (a frozen object keeps what it has)
+    function setMember(object, name, value) {
+      ReflectDefineProperty(object, name, { __proto__: null, value, writable: true, enumerable: true, configurable: true });
+    }
+    // a test's context: what of Vitest 4.1.10's this library has (docs/testing-context.md). It is a function,
+    // as Vitest's, so that a test written for a done callback fails with a message that says so. run: the test as it
+    // runs, with its onTestFinished and onTestFailed callbacks and whether it is skipped
+    function newContext(item, run, fullTestName) {
+      const context = () => { throw new Error('done() callback is deprecated, use promise instead'); };
+      put(context, 'task', { type: 'test', name: item.name, fullTestName, suite: item.suite === root ? undefined : suiteTask(item.suite),
+        mode: 'run', meta: {}, result: { state: 'run' } });
+      put(context, 'skip', (condition, note) => {
+        if (condition === false) return undefined;
+        run.pending = true;
+        throw new PendingError(typeof condition === 'string' ? condition : note);
+      });
+      run.takesFailed = (...args) => { addTestHook(run.failed, args, 'onTestFailed'); };
+      run.takesFinished = (...args) => { addTestHook(run.finished, args, 'onTestFinished'); };
+      put(context, 'onTestFailed', run.takesFailed);
+      put(context, 'onTestFinished', run.takesFinished);
+      ObjectDefineProperty(context, 'expect', { __proto__: null, value: expect, writable: true, configurable: true });
+      return context;
+    }
 
     function describe(...args) { addSuite(args, 'describe', 'run'); }
     put(describe, 'skip', (...args) => addSuite(args, 'describe.skip', 'skip'));
@@ -990,12 +1048,21 @@
     }
     const beforeAll = hook('beforeAll'), afterAll = hook('afterAll');
     const beforeEach = hook('beforeEach'), afterEach = hook('afterEach');
-    let finishedHooks = null;
-    function onTestFinished(...args) {
-      requireExactly(args, 1, 'onTestFinished');
-      if (typeof arg(args, 0) !== 'function') throw new TypeError('onTestFinished expects a function argument');
-      if (finishedHooks) append(finishedHooks, arg(args, 0));
+    // the running test's record (newContext's run); null outside a test
+    let runningTest = null;
+    // list: null once the callbacks have run, when another is taken and never called, as in Vitest
+    function addTestHook(list, args, name) {
+      requireExactly(args, 1, name);
+      if (typeof arg(args, 0) !== 'function') throw new TypeError(`${name} expects a function argument`);
+      if (list !== null) append(list, arg(args, 0));
     }
+    function testHook(name, kind) {
+      return (...args) => {
+        if (runningTest === null) throw new Error(`Hook ${name}() can only be called inside a test`);
+        addTestHook(runningTest[kind], args, name);
+      };
+    }
+    const onTestFinished = testHook('onTestFinished', 'finished'), onTestFailed = testHook('onTestFailed', 'failed');
 
     // ---------------- display ----------------
     // Goccia.Values.Formatting's display form: strings bare at the top level, quoted when nested, an error at any
@@ -4609,40 +4676,45 @@
       put(f, 'getMockName', () => name || 'mock');
       return f;
     }
-    // a spy has the name of the function it replaces, if that has one, and its mock name is the same
+    // a spy has the name of the function it replaces, if there is one and it has a name, and its mock name is the same
     function spy(orig) {
-      const name = orig.name ? String(orig.name) : 'Mock';
+      const name = orig !== undefined && orig.name ? String(orig.name) : 'Mock';
       return makeMock(orig, name, name);
     }
     function spyOn(...args) {
       if (args.length < 2) requireExactly(args, 2, 'spyOn');
       return spyUnless(undefined, arg(args, 0), arg(args, 1), arg(args, 2));
     }
-    // spyOn, but the function it would wrap stays in place and is the answer when stays(function) says so
+    // spyOn, but the function it would wrap stays in place and is the answer when stays(function) says so. As in
+    // @vitest/spy 4.1.10 the spy is defined, not assigned: it takes the place of the getter, setter or value, or a
+    // method's getter answers it, and the property keeps the rest as it was, its setter too, which is never called
     function spyUnless(stays, obj, key, access) {
       if (!isObject(obj)) throw new TypeError('spyOn expects first argument to be an object');
       if (typeof key !== 'string') throw new TypeError('spyOn expects second argument to be a string (method name)');
       if (!(key in obj)) throw new TypeError(`spyOn: cannot spy on non-existent property "${key}"`);
-      const desc = getOwnPropertyDescriptor(obj, key);
-      if (access === 'get' || access === 'set') {
-        let d = desc;
-        for (let o = ObjectGetPrototypeOf(obj); d === undefined && o !== null; o = ObjectGetPrototypeOf(o))
-          d = getOwnPropertyDescriptor(o, key);
-        // a data property: its value and writable cannot stand beside a getter or setter
-        if (d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value')) d = { __proto__: null, enumerable: d.enumerable };
-        const orig = d !== undefined && ObjectPrototypeHasOwnProperty(d, access) ? d[access] : undefined;
-        if (stays !== undefined && stays(orig)) return orig;
-        const m = orig === undefined ? mock() : spy(orig);
-        ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, d, { [access]: m, configurable: true }));
-        put(m, '__restore', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });
-        return m;
-      }
-      const orig = obj[key];
-      if (typeof orig !== 'function') throw new TypeError(`spyOn: property "${key}" is not a function`);
+      const own = getOwnPropertyDescriptor(obj, key);
+      let found = own;
+      // a prototype is asked for only while the property is not found: that can run a proxy's trap
+      for (let o = obj; found === undefined && (o = ObjectGetPrototypeOf(o)) !== null;)
+        found = getOwnPropertyDescriptor(o, key);
+      // none: a proxy that has the property and describes no such one
+      const desc = ObjectAssign({ __proto__: null }, found === undefined ? { writable: true } : found);
+      const isAccessor = access === 'get' || access === 'set';
+      const orig = isAccessor ? desc[access] : obj[key];
+      if (!isAccessor && typeof orig !== 'function') throw new TypeError(`spyOn: property "${key}" is not a function`);
       if (stays !== undefined && stays(orig)) return orig;
       const m = spy(orig);
-      obj[key] = m;
-      put(m, '__restore', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });
+      if (isAccessor) {
+        // a data property's value and writable cannot stand beside a getter or setter
+        delete desc.value;
+        delete desc.writable;
+        desc[access] = m;
+      } else if (desc.get !== undefined) desc.get = () => m;
+      else desc.value = m;
+      // what the object does not have itself can be removed again, also when the one it inherits is not configurable
+      if (own === undefined) desc.configurable = true;
+      ObjectDefineProperty(obj, key, desc);
+      put(m, '__restore', () => { if (own) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, own)); else delete obj[key]; });
       return m;
     }
 
@@ -4700,15 +4772,68 @@
       }
       if (suite.runMode === 'run' && c.length > 0 && !running) suite.runMode = 'skip';
     }
-    // a suite's beforeAll hooks in the order they were registered, its afterAll hooks (lastFirst) in the reverse order
-    async function runHooks(list, lastFirst) {
+    // hooks one after another; the first that fails ends them. returned gets what each hook that passed gave, and owners
+    // each hook's owner, under which its timers are known. A hook that fails gives up what it left pending, its timers
+    // and, when it threw at once, its jobs, before any of it runs, unless something of its suite or test runs after it
+    // (followed), which may wait for that work: its timers are given up once that has run (ADR 0418). over: a test's
+    // beforeEach hooks, which a hook nothing can settle ends without a failure of its own (the test has one), and so
+    // does a test that ended meanwhile (its deadline expired, and a later test runs now), whether the hook it waited on
+    // fulfilled or rejected
+    // argsOf(i) gives the arguments of the hook at i
+    async function runHooks(list, argsOf, returned, followed, owners, over) {
       for (let i = 0; i < list.length; i++) {
-        const fn = list[lastFirst ? list.length - 1 - i : i];
-        let r;
-        // a hook that throws: what it queued goes with it, before any of it runs
-        try { r = fn(); } catch (e) { discardPendingWork(); throw e; }
-        await r;
+        const owner = { __proto__: null, failed: false };
+        append(owners, owner);
+        const point = work ? work.point() : undefined;
+        let threw = true;
+        try {
+          const r = shared && shared.timers ? shared.timers.callOwned(owner, list[i], argsOf(i)) : apply(list[i], undefined, argsOf(i));
+          threw = false;
+          const waited = untilStalled(r);
+          const v = await waited;
+          if (over !== undefined && over()) return;
+          if (stuckTest) {
+            if (over === undefined) throw stuckHook();
+            owner.failed = true;
+            if (!followed()) abandonFailed();
+            return;
+          }
+          append(returned, waitedValue(r, waited, v));
+        } catch (e) {
+          // (one that skips its test has not failed, and what it started goes on)
+          if (!isPendingError(e) && (over === undefined || !over())) {
+            owner.failed = true;
+            if (!followed()) {
+              // once a hook has waited, its jobs have run, and what is queued may be another's
+              if (threw && point !== undefined) work.discard(point[0], point[1], point[2]);
+              abandonFailed();
+            }
+          }
+          throw e;
+        }
       }
+    }
+    function abandonFailed() { if (shared && shared.timers) shared.timers.abandonFailed(); }
+    // the failure of a hook that waited on what nothing can settle, or whose wait spent the timer limit: the wait ended,
+    // and what follows the hook has a whole limit again. Its timers go as those of a hook that threw do (runHooks), and
+    // those of the hooks that passed stay, though one of them may have spent the limit: each later wait ends at a limit
+    // of its own, so the run still ends
+    function stuckHook() {
+      const reason = stuckReason;
+      stuckTest = false;
+      stuckReason = undefined;
+      if (reason === undefined) return new Error('Hook did not finish: it waits on work that never comes');
+      shared.timers.refill();
+      return reason;
+    }
+    // the teardown that follows a suite or a test: its after hooks, then the functions its before hooks returned, each
+    // the last registered first. One list, so a hook that throws ends what is left of both, as in
+    // Vitest 4.1.10 (runSuite and runTest: callSuiteHook, then callCleanupHooks, in one try)
+    function teardownOf(afterHooks, returned) {
+      const out = [];
+      for (let i = afterHooks.length - 1; i >= 0; i--) append(out, afterHooks[i]);
+      for (let i = returned.length - 1; i >= 0; i--) if (typeof returned[i] === 'function') append(out, returned[i]);
+      return out;
     }
     const NONE = {};
     // the reporter's console lines (GocciaTestRunner's markers), unless the run reports JSON
@@ -4757,32 +4882,6 @@
       try { if (!('name' in cause)) return undefined; } catch { return undefined; }
       return describeRejection(cause);
     }
-    // a test's beforeEach or afterEach hooks: every one runs, a failing one gives up what was pending (its timers and
-    // jobs), and the first failure is the result (NONE when all passed); a beforeEach hook nothing can settle ends
-    // them, and so does a test that ended meanwhile (over: its deadline expired, and a later test runs now), whether
-    // the hook it waited on fulfilled or rejected: what is pending then is the later test's, and stays
-    async function runEachHooks(list, before, over) {
-      let first = NONE;
-      for (let i = 0; i < list.length; i++) {
-        const fn = list[i];
-        try {
-          if (before) {
-            await untilStalled(fn());
-            if (stuckTest || over()) return first;
-          } else await fn();
-        } catch (e) {
-          if (before && over()) return first === NONE ? e : first;
-          discardPendingWork();
-          if (first === NONE) first = e;
-        }
-      }
-      return first;
-    }
-    // what a failed unit left (its queued jobs and real timers) dropped, so none of it runs in the next one
-    function discardPendingWork() {
-      if (work) work.discard();
-      if (shared && shared.timers && shared.timers.discard) shared.timers.discard();
-    }
     // --test-timeout: run() and the work it waits for under a deadline of ms (the native deadline.callWithin), done
     // called with the native's result; a promise settled once done returned. The native runs that work in an event
     // loop of its own, so it is entered as a job of the file's event loop, with no frame of this library live: one
@@ -4797,15 +4896,16 @@
     // script made of Promise.prototype.constructor or Promise[Symbol.species]
     const fulfilled = testTimeoutMs > 0
       ? ObjectDefineProperty(PromiseResolve(), 'constructor', { __proto__: null, value: undefined }) : undefined;
-    // What a test or its beforeEach hook returned, waited on as await waits on it; when the event loop has nothing
-    // left to run while it waits (the host's work.stalled calls stallFired), nothing can settle it, so stuckTest is
-    // set and the wait ends: the test fails alone and the run goes on, where Vitest's ends it at its timeout. Only a
-    // returned object is waited on this way, so a synchronous test or hook costs nothing more. The current wait is
-    // waiter, which each test clears as it starts, so a wait left by a test that timed out ends no later test's. The
-    // native holds stallFired until it calls it, so it is armed again only after that. The value is read only by an
-    // await, which asks a native promise for its constructor and nothing else; the promise returned is settled with
-    // no value, so no then is asked of the result, and has its own constructor, so the caller's await reads nothing a
-    // script made of Promise.prototype.constructor. A host without the native has the value alone
+    // What a test or a hook returned, waited on as await waits on it; when the event loop has nothing left to run while
+    // it waits (the host's work.stalled calls stallFired), nothing can settle it, so stuckTest is set and the wait ends:
+    // the test or hook fails alone and the run goes on, where Vitest's ends it at its timeout. Only a returned object is
+    // waited on this way, so a synchronous test or hook costs nothing more. The current wait is waiter, which each test
+    // clears as it starts, so a wait left by a test that timed out ends no later test's. The native holds stallFired
+    // until it calls it, so it is armed again only after that. The value is read only by an await, which asks a native
+    // promise for its constructor and nothing else; the promise returned is settled with the value in a record without a
+    // prototype ({ value }; undefined when the wait ended without one), so no then is asked of the result, and has its
+    // own constructor, so the caller's await reads nothing a script made of Promise.prototype.constructor. A host
+    // without the native has the value alone
     const stalled = work && typeof work.stalled === 'function' ? work.stalled : undefined;
     // stuckReason: the error the host hands it when the wait spent the timer limit instead (an interval that keeps
     // the event loop busy), which the test fails with (#3694); undefined when nothing was left to run
@@ -4816,15 +4916,18 @@
       waiter = null;
       if (resolve !== null) { stuckTest = true; stuckReason = reason; resolve(); }
     }
+    // what r came to, from what the wait untilStalled(r) gave
+    function waitedValue(r, waited, v) { return waited === r ? v : isObject(v) ? v.value : undefined; }
     function untilStalled(p) {
       if (stalled === undefined || p === null || (typeof p !== 'object' && typeof p !== 'function')) return p;
       const waiting = new PromiseIntrinsic((resolve, reject) => {
         waiter = resolve;
         if (!stallArmed) { stallArmed = true; stalled(stallFired); }
         (async () => {
-          try { await p; } catch (e) { if (waiter === resolve) waiter = null; reject(e); return; }
+          let value;
+          try { value = await p; } catch (e) { if (waiter === resolve) waiter = null; reject(e); return; }
           if (waiter === resolve) waiter = null;
-          resolve();
+          resolve({ __proto__: null, value });
         })();
       });
       return ObjectDefineProperty(waiting, 'constructor', { __proto__: null, value: PromiseIntrinsic });
@@ -4853,15 +4956,16 @@
     async function runUnit(run, drains) {
       const mark = work ? work.mark() : 0;
       if (shared && shared.timers) shared.timers.begin();
-      let error = NONE;
-      try { await run(); } catch (e) { error = e; }
+      // skipped: a hook of a suite called the skip of a context that a test kept, which ends the hooks and fails nothing
+      let error = NONE, skipped = false;
+      try { await run(); } catch (e) { if (isPendingError(e)) skipped = true; else error = e; }
       const threw = shared && shared.timers ? (drains && error === NONE ? await shared.timers.drainTest() : shared.timers.takeError()) : null;
       const timerError = threw !== null ? threw.error : NONE;
-      if (!work) return { error, rejection: NONE, jobError: NONE, timerError };
+      if (!work) return { error, skipped, rejection: NONE, jobError: NONE, timerError };
       if (work.rejectionsPending()) await notifyRejections();
       const left = work.unhandled(work.take(mark));
       const jobError = work.jobError(true);
-      return { error, rejection: left[0] ? left[1] : NONE, jobError: jobError[0] ? jobError[1] : NONE, timerError };
+      return { error, skipped, rejection: left[0] ? left[1] : NONE, jobError: jobError[0] ? jobError[1] : NONE, timerError };
     }
     function chainHooks(suite, kind) {
       const out = [];
@@ -4869,7 +4973,7 @@
       const chain = [];
       for (let s = suite; s; s = s.parent) append(chain, s);
       for (let c = chain.length - 1; c >= 0; c--) { const l = chain[c][kind]; for (let i = 0; i < l.length; i++) append(out, l[i]); }
-      return kind === 'afterEach' ? ArrayPrototypeReverse(out) : out;
+      return out;
     }
     // registration opens again once a run ends: a file's own runTests() call (GocciaTestRunner calls it once more) or
     // the module-only API's, after which what is registered is collected by the next run
@@ -4950,7 +5054,6 @@
         else message = 'Uncaught exception in a timer callback: ' + describeThrown(u.timerError);
         result.suiteErrors++;
         append(result.failedTests, { name: `Hook "${kind}" in suite "${fullName(suite)}" failed: ${message}`, error: '' });
-        discardPendingWork();
       };
       const unitFailed = (u) => u.error !== NONE || u.rejection !== NONE || u.jobError !== NONE || u.timerError !== NONE;
       // what the describe bodies and the file's top level left: suite errors, and the tests still run
@@ -4968,13 +5071,30 @@
       }
       async function runSuite(suite, skipped) {
         // a suite whose mode is not run (interpretModes) runs no hook and no test
-        let skipAll = skipped || suite.runMode !== 'run';
+        const runs = !skipped && suite.runMode === 'run';
+        let skipAll = !runs;
         let runnable = false;
         const items = suite.children;
-        // a failed beforeAll skips the suite's tests and its descendants' tests
-        if (!skipAll) {
-          const u = await runUnit(() => runHooks(suite.beforeAll, false), false);
-          if (unitFailed(u)) { hookFailure('beforeAll', suite, u); skipAll = true; }
+        // a failed beforeAll skips the suite's tests and its descendants, and the suite is torn down all the same; one
+        // that threw ends the beforeAll hooks, and what the earlier ones returned is not called (Vitest 4.1.10 loses it
+        // with the list)
+        const owners = [];
+        // a unit that failed by what it left behind: the timers of all its hooks, the owners since from, are given up
+        const giveUp = (u, from) => { if (u.error === NONE) for (let i = from; i < owners.length; i++) owners[i].failed = true; };
+        let returned = [], teardown = [];
+        // Vitest's arguments: a suite's hooks get what its fixtures made, none here, and the suite; a cleanup gets none
+        const suiteArgs = [{}, suiteTask(suite)];
+        const teardownArgs = (i) => i < suite.afterAll.length ? suiteArgs : [];
+        if (runs) {
+          const u = await runUnit(() => runHooks(suite.beforeAll, () => suiteArgs, returned, () => suite.afterAll.length > 0, owners), false);
+          teardown = teardownOf(suite.afterAll, u.error === NONE && !u.skipped ? returned : []);
+          if (u.skipped) skipAll = true;
+          if (unitFailed(u)) {
+            hookFailure('beforeAll', suite, u);
+            skipAll = true;
+            giveUp(u, 0);
+            if (teardown.length === 0) abandonFailed();
+          }
         }
         for (let ii = 0; ii < items.length; ii++) {
           const item = items[ii];
@@ -4995,7 +5115,13 @@
           runnable = true;
           inTest = true;
           assertionCount = 0; expectedAssertions = null; needAssertions = false; endMessage();
-          finishedHooks = [];
+          const run = { __proto__: null, finished: [], failed: [], pending: false, state: 'run', errors: undefined, takesFinished: null, takesFailed: null };
+          runningTest = run;
+          const context = newContext(item, run, snapshotTestName);
+          // task.result shows the state and the errors; what the runner goes by is run's, which no test reaches
+          const shown = context.task.result;
+          const setState = (state) => { run.state = state; setMember(shown, 'state', state); };
+          const hookArgs = [context];
           const testMark = work ? work.mark() : 0;
           // a test has a whole budget of virtual timers, its beforeEach hooks included (ADR 0347)
           if (shared && shared.timers) { shared.timers.begin(); shared.timers.refill(); }
@@ -5008,81 +5134,119 @@
           // except an assertion's that the test or a soft matcher threw, whose expect call has counted (an assertion a
           // hook throws counts again). expect.assertions reads only the calls of expect (assertionCount), not these
           let otherFailures = 0;
-          // ended: the test's result is written; passedAtEnd: as a pass. A soft matcher's failure can still come after
+          // ended: the test's result is written; passedAtEnd, skippedAtEnd: as a pass or a skip. A soft matcher's failure can still come after
           // that, from an expectation the test made (kept for afterAll or another test, or a rejection that settles
           // later): until the file's result is returned it fails the test there, as Vitest records it on the test
-          let ended = false, passedAtEnd = false;
+          let ended = false, passedAtEnd = false, skippedAtEnd = false;
           // causeText: a line of its own after the console line (causeLine)
-          const fail = (consoleText, detailText, counted, soft, causeText) => {
+          // errors: what failed the test, for task.result.errors (errorsOf what was thrown, undefined being a value too)
+          const fail = (consoleText, detailText, counted, soft, causeText, errors = [new Error(consoleText)]) => {
+            // (what a body that a deadline ended throws later is no failure of its skipped test)
+            if (skippedAtEnd && !soft) return;
             const detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;
             reportLine(`    \u274C ${item.name}${suiteName !== '' ? ' in ' + suiteName : ''}: ${consoleText}`);
             if (causeText !== undefined) reportLine(`      Caused by: ${causeText}`);
             endMessage();
             if (ended) {
               if (passedAtEnd) { result.passed--; result.failed++; passedAtEnd = false; }
+              else if (skippedAtEnd) { result.skipped--; result.failed++; skippedAtEnd = false; }
               append(result.failedTests, { name: detail, error: '' });
               if (!counted) result.assertions++;
               return;
             }
             if (!counted) otherFailures++;
+            setState('fail');
+            if (run.errors === undefined) setMember(shown, 'errors', run.errors = []);
+            for (let i = 0; i < errors.length; i++) setMember(run.errors, run.errors.length, errors[i]);
             if (soft || !hard) append(details, detail);
             if (!soft) hard = true;
+          };
+          // context.skip's error skips the test it ends, whichever test's context threw it
+          const skippedBy = (e) => {
+            if (!isPendingError(e)) return false;
+            run.pending = true;
+            setState('skip');
+            return true;
           };
           // what a test or hook threw, or a soft assertion recorded: an assertion keeps its message, anything else its
           // stack
           const thrownFailure = (e, soft) => {
+            if (skippedBy(e)) return;
             const replaced = isAssertionError(e) ? assertionReads(e) : undefined;
-            if (replaced !== undefined) fail(throwValueDetail(replaced.error), undefined, false, soft);
+            if (replaced !== undefined) fail(throwValueDetail(replaced.error), undefined, false, soft, undefined, errorsOf(e));
             else if (isAssertionError(e)) assertionFailure(e, soft);
-            else fail(throwValueDetail(e), undefined, false, soft);
+            else fail(throwValueDetail(e), undefined, false, soft, undefined, errorsOf(e));
           };
           // an assertion's message, and the line naming its cause (.resolves' rejection reason, which the message cuts
           // at 40 characters)
           const assertionFailure = (e, soft) => {
-            fail(e.message, undefined, true, soft, causeLine(e));
+            fail(e.message, undefined, true, soft, causeLine(e), errorsOf(e));
           };
           softFailure = (e) => {
             if (reported) throw e;
             thrownFailure(e, true);
           };
+          // an exception or rejection that the test left. It fails the test, and the file when the test is skipped, before
+          // it or after it: a skipped test has no failure to add it to
+          const leftBehind = [];
+          const leftFailure = (e, consoleText, detailText) => {
+            append(leftBehind, e);
+            if (!run.pending) fail(consoleText, detailText, false, false, undefined, errorsOf(e));
+          };
           const timerFailure = (timerError) => {
             if (timerError === null) return;
             const reason = describeRejection(timerError.error);
-            fail('Uncaught exception in a timer callback: ' + reason, 'uncaught exception in a timer callback: ' + reason);
+            leftFailure(timerError.error, 'Uncaught exception in a timer callback: ' + reason,
+              'uncaught exception in a timer callback: ' + reason);
           };
           const drainTimers = async () => {
             timerFailure(shared && shared.timers ? await shared.timers.drainTest() : null);
           };
+          const afterHooks = chainHooks(suite, 'afterEach');
+          // what the test's beforeEach hooks returned, once all of them passed
+          let cleanups = [];
+          const owners = [];
+          let hookFailed = false;
+          const hookThrew = (e) => {
+            hookFailed = true;
+            if (!skippedBy(e)) fail('Callback threw an exception: ' + describeThrown(e), undefined, false, false, undefined, errorsOf(e));
+          };
           const body = async () => {
-            // a failed beforeEach skips the body; the timers still pending run all the same
-            const hookError = await runEachHooks(chainHooks(suite, 'beforeEach'), true, () => timedOut);
-            if (hookError !== NONE) fail('Callback threw an exception: ' + describeThrown(hookError));
+            // a failed beforeEach skips the body, and what is pending waits for the test's teardown
+            const given = [];
+            try {
+              await runHooks(chainHooks(suite, 'beforeEach'), () => hookArgs, given,
+                () => afterHooks.length > 0 || run.finished.length > 0 || run.failed.length > 0, owners, () => timedOut);
+            } catch (e) { hookThrew(e); return; }
             // a test whose deadline expired while it waited starts nothing more: the test that runs now owns the
             // stall wait and the timers
-            if (stuckTest || timedOut) return;
-            if (hookError === NONE) {
-              let ret;
-              let threw = false;
-              // --max-stack counts from the test function's frame, not the runner's
-              const callTest = shared && shared.deadline && shared.deadline.callTest;
-              try { ret = callTest ? callTest(item.fn) : item.fn(); } catch (e) { threw = true; thrownFailure(e); }
-              if (!threw && isPromise(ret)) {
-                try { await untilStalled(ret); } catch (rejection) {
-                  const replaced = isAssertionError(rejection) ? assertionReads(rejection) : undefined;
-                  const e = replaced !== undefined ? replaced.error : rejection;
-                  if (isAssertionError(e)) assertionFailure(e);
-                  else {
-                    const reason = describeRejection(e);
-                    fail('Returned Promise rejected: ' + reason, 'Promise rejected: ' + reason);
-                  }
+            if (timedOut) return;
+            if (stuckTest) { hookFailed = true; return; }
+            cleanups = given;
+            let ret;
+            // skippedOut: the test ended where it called context.skip, and has no assertions to count
+            let threw = false, skippedOut = false;
+            // --max-stack counts from the test function's frame, not the runner's
+            const callTest = shared && shared.deadline && shared.deadline.callTest;
+            try { ret = callTest ? callTest(item.fn, context) : apply(item.fn, undefined, [context]); } catch (e) { threw = true; skippedOut = isPendingError(e); thrownFailure(e); }
+            if (!threw && isPromise(ret)) {
+              try { await untilStalled(ret); } catch (rejection) {
+                const replaced = isAssertionError(rejection) ? assertionReads(rejection) : undefined;
+                const e = replaced !== undefined ? replaced.error : rejection;
+                if (isAssertionError(e)) assertionFailure(e);
+                else if (skippedBy(e)) skippedOut = true;
+                else {
+                  const reason = describeRejection(e);
+                  fail('Returned Promise rejected: ' + reason, 'Promise rejected: ' + reason, false, false, undefined, errorsOf(e));
                 }
-                if (stuckTest || timedOut) return;
               }
+              if (stuckTest || timedOut) return;
             }
             // the timers the test scheduled run before it ends; one a callback threw fails it
             await drainTimers();
             // (a soft failure leaves the count to be checked, as in Vitest)
-            if (!hard && expectedAssertions !== null && assertionCount !== expectedAssertions)
+            if (hard || skippedOut) return;
+            if (expectedAssertions !== null && assertionCount !== expectedAssertions)
               fail(`Expected ${expectedAssertions} assertions, got ${assertionCount}`);
             if (!hard && needAssertions && assertionCount === 0) fail('Expected at least one assertion');
           };
@@ -5102,13 +5266,16 @@
                   timedOut = true;
                   // what its body still waits on is no longer this test's to fail
                   waiter = null;
-                  // its timers end with it, as the drain after a body that returned leaves none
+                  // its timers end with it, as the drain after a body that returned leaves none. An exception one threw
+                  // before the deadline is still the test's
+                  const threw = shared.timers ? shared.timers.takeError() : null;
                   if (shared.timers) {
                     shared.timers.interrupted(outer);
                     shared.timers.abandon();
                     shared.timers.refill();
                   }
                   fail(`Test exceeded per-test timeout of ${testTimeoutMs}ms`, `TIMEOUT after ${testTimeoutMs}ms`);
+                  timerFailure(threw);
                 } else if (r[0] === 'threw') {
                   // an exception a timer of the test threw before its timers spent the limit comes first, as a stuck
                   // test reports it (the host kept it for that: Goccia.HostAPI TimerBudgetSpent)
@@ -5126,52 +5293,86 @@
               // timeout; its afterEach hooks and onTestFinished callbacks run, and the next test
               // (an exception a timer of its threw first, as the drain it did not reach reports one). A wait whose
               // timers spent the limit fails with the limit's error, and only the timers the test started go: an
-              // interval the file's own code started is left to the next drain, which drops it as after any test (#3694)
+              // interval the file's own code started is left to the next drain, which drops it as after any test (#3694).
+              // A beforeEach hook that waited so fails as one that threw: its timers go once the test's teardown has run,
+              // and those of the hooks before it stay for that teardown (ADR 0418)
               const reason = stuckReason;
+              stuckTest = false;
               stuckReason = undefined;
               if (shared.timers) {
                 timerFailure(shared.timers.takeError());
-                if (reason !== undefined) shared.timers.abandonOwn(); else shared.timers.abandon();
+                if (!hookFailed) { if (reason !== undefined) shared.timers.abandonOwn(); else shared.timers.abandon(); }
                 shared.timers.refill();
               }
               if (reason !== undefined) thrownFailure(reason);
               else fail('Test did not finish: it waits on work that never comes');
             }
           } catch (e) { thrownFailure(e); }
-          const afterHooks = chainHooks(suite, 'afterEach');
-          const afterError = await runEachHooks(afterHooks);
-          if (afterError !== NONE) fail('Callback threw an exception: ' + describeThrown(afterError));
-          // the last registered first, as the afterEach hooks (chainHooks)
-          const fins = ArrayPrototypeReverse(finishedHooks); finishedHooks = null;
-          for (let fi = 0; fi < fins.length; fi++) {
-            const fn = fins[fi];
-            try { await fn(); } catch (e) {
-              discardPendingWork();
-              fail('Callback threw an exception: ' + describeThrown(e));
+          if (run.state === 'run') setState('pass');
+          const teardown = teardownOf(afterHooks, cleanups);
+          try {
+            await runHooks(teardown, (i) => i < afterHooks.length ? hookArgs : [], [],
+              () => run.finished.length > 0 || run.failed.length > 0, owners);
+          } catch (e) { hookThrew(e); }
+          // the test's own callbacks of a kind, the last registered first, as the afterEach hooks (teardownOf), and each
+          // runs whatever another threw. The context takes no other meanwhile, as in Vitest 4.1.10 (callTestHooks)
+          const runTestHooks = async (kind, followed) => {
+            const list = ArrayPrototypeReverse(run[kind]);
+            run[kind] = null;
+            if (list.length === 0) return false;
+            setMember(context, 'onTestFailed', refuseTestHook('onTestFailed'));
+            setMember(context, 'onTestFinished', refuseTestHook('onTestFinished'));
+            for (let i = 0; i < list.length; i++) {
+              try {
+                await runHooks([list[i]], () => [context], [], () => i < list.length - 1 || followed(), owners);
+              } catch (e) { hookThrew(e); }
             }
-          }
-          // the timers those hooks scheduled are the test's too
-          if (afterHooks.length > 0 || fins.length > 0) await drainTimers();
+            setMember(context, 'onTestFailed', run.takesFailed);
+            setMember(context, 'onTestFinished', run.takesFinished);
+            return true;
+          };
+          let ran = await runTestHooks('finished', () => run.failed.length > 0);
+          if (run.state === 'fail') ran = await runTestHooks('failed', () => false) || ran;
+          // the timers those hooks scheduled are the test's too, and so are those a hook that failed left them
+          if (teardown.length > 0 || ran || hookFailed) await drainTimers();
+          if (hookFailed) abandonFailed();
           // what the test left: a rejection with no handler, or a queued job that threw, fails it
-          if (work) {
+          const takeLeft = async () => {
+            if (!work) return;
             if (work.rejectionsPending()) await notifyRejections();
-            const left = work.unhandled(work.take(testMark));
+            const rejected = work.take(testMark);
+            let left = work.unhandled(rejected);
+            // the error a deadline ended an async function with is the timeout again: the next one is asked for
+            while (timedOut && left[0] && isHostLimit(left[1], 'Execution timed out after ')) left = work.unhandled(rejected);
             const jobError = work.jobError(true);
-            const hadFailure = details.length > 0;
-            // a test that timed out already failed: its body's promise, rejected by the expired deadline, is not
-            // a second failure
-            if (left[0] && !timedOut) {
+            if (left[0]) {
               const reason = describeRejection(left[1]);
-              fail('Unhandled promise rejection: ' + reason, 'unhandled promise rejection: ' + reason);
+              leftFailure(left[1], 'Unhandled promise rejection: ' + reason, 'unhandled promise rejection: ' + reason);
             } else if (jobError[0])
-              fail('Uncaught exception in a queued job: ' + describeThrown(jobError[1]));
-            if (details.length > 0 && !hadFailure && !timedOut) discardPendingWork();
+              leftFailure(jobError[1], 'Uncaught exception in a queued job: ' + describeThrown(jobError[1]));
+          };
+          await takeLeft();
+          // a test that only what it left failed has its onTestFailed callbacks called then, and what they leave is its too
+          if (run.state === 'fail' && run.failed !== null && await runTestHooks('failed', () => false)) {
+            await drainTimers();
+            if (hookFailed) abandonFailed();
+            await takeLeft();
           }
           softFailure = null;
           inTest = false;
+          runningTest = null;
           ended = true;
           result.assertions += assertionCount + otherFailures;
-          if (details.length > 0) {
+          if (run.pending) {
+            // the test's context skipped it: whatever it threw or asserted, before or after that, is no failure, as in
+            // Vitest 4.1.10, which reports what a test left behind for the whole run
+            skippedAtEnd = true;
+            setState('skip');
+            result.skipped++;
+            for (let i = 0; i < leftBehind.length; i++) outsideATest(leftBehind[i]);
+            if (snapshotNatives) snapshotNatives.preserve(snapshotTestName);
+            reportLine(`    \u23F8\uFE0F ${item.name}${suiteName !== '' ? ' in ' + suiteName : ''}: SKIPPED`);
+          } else if (details.length > 0) {
             result.failed++;
             for (let di = 0; di < details.length; di++) append(result.failedTests, { name: details[di], error: '' });
           } else {
@@ -5179,10 +5380,18 @@
             passedAtEnd = true;
           }
         }
-        if (!skipAll) {
+        if (runs) {
+          const passed = [], from = owners.length;
           // what the file's own afterAll leaves runs once the report is done
-          const u = await runUnit(() => runHooks(suite.afterAll, true), suite !== root && suite.afterAll.length > 0);
-          if (unitFailed(u)) hookFailure('afterAll', suite, u);
+          const u = await runUnit(() => runHooks(teardown, teardownArgs, passed, () => false, owners), suite !== root && teardown.length > 0);
+          if (unitFailed(u)) {
+            // the hook or cleanup that threw is named; what the teardown left behind is any's of it
+            const afterAlls = suite.afterAll.length, both = afterAlls > 0 && teardown.length > afterAlls;
+            hookFailure(u.error !== NONE ? (passed.length < afterAlls ? 'afterAll' : 'beforeAll cleanup')
+              : both ? 'afterAll or beforeAll cleanup' : teardown.length > afterAlls ? 'beforeAll cleanup' : 'afterAll', suite, u);
+            giveUp(u, from);
+          }
+          abandonFailed();
         }
         return runnable;
       }
@@ -5207,7 +5416,7 @@
     }
 
     const api = {
-      describe, test, it: test, expect, beforeAll, afterAll, beforeEach, afterEach, onTestFinished, mock, spyOn, runTests,
+      describe, test, it: test, expect, beforeAll, afterAll, beforeEach, afterEach, onTestFinished, onTestFailed, mock, spyOn, runTests,
     };
     // goccia:test outside the test runner (GocciaRunner imports it): no globals, and nothing runs what describe and
     // test register but runTests, which runs it all before it returns (docs/testing-api.md, "Running an imported

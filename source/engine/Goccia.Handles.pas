@@ -78,7 +78,7 @@ type
     FStatus: TGocciaValueStatus;
     FValues: IGocciaValues;
     FThrown: TGocciaHandle;
-    FErrorName, FErrorText, FStack, FFileName: UnicodeString;
+    FErrorName, FErrorText, FStack, FFileName, FErrorFeature: UnicodeString;
     FLine, FColumn: Integer;
     FSandboxLimit: Boolean;
     { AOther's failure in place of its own }
@@ -100,6 +100,8 @@ type
     property FileName: UnicodeString read FFileName;
     property Line: Integer read FLine;
     property Column: Integer read FColumn;
+    { as TGocciaRunResult.ErrorFeature }
+    property ErrorFeature: UnicodeString read FErrorFeature;
   end;
 
   { a host's function (NewFunction). This and Args belong to a scope that closes when it returns, as every handle it
@@ -504,7 +506,7 @@ function HostPromisesOpen: Boolean;
 implementation
 
 uses
-  Math, Goccia.BigIntV, Goccia.JSON, Goccia.ObjModel, Goccia.Promise, Goccia.Thrown, Goccia.Typed,
+  Math, Goccia.BigIntV, Goccia.JSON, Goccia.Modules, Goccia.ObjModel, Goccia.Promise, Goccia.Thrown, Goccia.Typed,
   Goccia.TypedArrays, Goccia.EngineFault, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection, {$ENDIF}Goccia.ThreadState;
 
 const
@@ -557,6 +559,7 @@ begin
   FErrorText := AOther.FErrorText;
   FStack := AOther.FStack;
   FFileName := AOther.FFileName;
+  FErrorFeature := AOther.FErrorFeature;
   FLine := AOther.FLine;
   FColumn := AOther.FColumn;
   FSandboxLimit := AOther.FSandboxLimit;
@@ -794,7 +797,7 @@ end;
 
 { the collector's: every handle's value is a root }
 procedure TGocciaValues.Visit;
-var I: Integer; S: PHandleSlot;
+var I, Kept: Integer; S: PHandleSlot;
 begin
   FreeReleased;
   if GCInMinor then
@@ -811,9 +814,17 @@ begin
       if GCVerify then CheckRoot(S^.Value, 'handle', I);
       GCVisitValue(S^.Value);
     end;
-  { what lives on has left the nursery }
-  for I := 0 to FYoungCount - 1 do SlotAt(FYoung[I])^.Young := False;
-  FYoungCount := 0;
+  { what lives on has left the nursery, unless the system had no memory to move it }
+  Kept := 0;
+  for I := 0 to FYoungCount - 1 do
+  begin
+    S := SlotAt(FYoung[I]);
+    S^.Young := IsPtr(S^.Value) and GCIsYoung(PtrOf(S^.Value));
+    if not S^.Young then Continue;
+    FYoung[Kept] := FYoung[I];
+    Inc(Kept);
+  end;
+  FYoungCount := Kept;
 end;
 
 procedure VisitHandles;
@@ -1006,10 +1017,11 @@ end;
 
 procedure TGocciaValues.BeginUse(out AUse: TValuesUse; ARunsScript: Boolean);
 begin
-  if (ValuesNow <> Self) or FCleaning then BeginOther(AUse, ARunsScript) else StartUse(AUse, ARunsScript);
+  if (ValuesNow <> Self) or FCleaning or FState.RunsOffItsStack then BeginOther(AUse, ARunsScript)
+  else StartUse(AUse, ARunsScript);
 end;
 
-{ a use that makes its engine current }
+{ a use that makes its engine current, or runs on another stack than the engine's limits are for }
 procedure TGocciaValues.BeginOther(out AUse: TValuesUse; ARunsScript: Boolean);
 var Use: TEngineUse;
 begin
@@ -1120,7 +1132,7 @@ begin
 end;
 
 function TGocciaValues.ScriptError: EGocciaValueError;
-var D: TThrownError; Text: UnicodeString;
+var D: TThrownError; LoadFailed: TModuleLoadFailure; Text: UnicodeString;
 begin
   { a spent limit refuses every call: its error is the limit's own, whatever is pending }
   if AbortKind <> 0 then
@@ -1133,7 +1145,16 @@ begin
   Text := ThrownText(RootAt(TempTop - 1));
   if Text = '' then Text := 'uncaught exception';
   D := Default(TThrownError);
-  DescribeThrown(RootAt(TempTop - 1), D);
+  { a module that did not parse, as a run's result describes it }
+  if not DescribeThrown(RootAt(TempTop - 1), D) and DescribeLoadFailure(RootAt(TempTop - 1), LoadFailed) and
+    LoadFailed.Parse then
+  begin
+    D.Name := LoadFailed.Name;
+    D.FileName := LoadFailed.Path;
+    D.Line := LoadFailed.Line;
+    D.Column := LoadFailed.Column;
+    D.Feature := LoadFailed.Feature;
+  end;
   Result := ValueError(gvsThrown, Text);
   Result.FValues := Self;
   Result.FThrown := TakeUnscoped(RootAt(TempTop - 1));
@@ -1141,6 +1162,7 @@ begin
   if D.IsError then Result.FErrorText := D.Text else Result.FErrorText := Text;
   Result.FStack := D.Stack;
   Result.FFileName := D.FileName;
+  Result.FErrorFeature := D.Feature;
   Result.FLine := D.Line;
   Result.FColumn := D.Column;
   PopRoots(1);
@@ -2162,7 +2184,8 @@ begin
     for I := 0 to FYoungFunctionCount - 1 do Look(FYoungFunctions[I])
   else
     for I := 0 to FFunctionCount - 1 do Look(I);
-  FYoungFunctionCount := 0;
+  { an object that stayed in the nursery is looked at again }
+  if not GCYoungKept then FYoungFunctionCount := 0;
 end;
 
 procedure SweepHostFunctions;
@@ -2176,9 +2199,9 @@ procedure TGocciaValues.RunCleanUps;
 var Row: Integer; CleanUp: TGocciaCleanUp; Data: Pointer; U: TEngineUse;
 begin
   if FCleaning then Exit;
+  { a clean-up may use another engine. What it is for has happened, so it runs on any stack }
+  FState.BeginUseAnywhere(U);
   FCleaning := True;
-  { a clean-up may use another engine }
-  FState.BeginUse(U);
   try
     while FDueFunction <> 0 do
     begin
@@ -2204,9 +2227,9 @@ begin
     ACleanUp(AData);
     Exit;
   end;
+  FState.BeginUseAnywhere(U);
   Was := FCleaning;
   FCleaning := True;
-  FState.BeginUse(U);
   try
     ACleanUp(AData);
   finally

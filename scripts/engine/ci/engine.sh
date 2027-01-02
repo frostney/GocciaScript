@@ -40,6 +40,10 @@ scripts/library/install-nim.sh build/nim
 PATH=$PWD/build/nim/bin:$PATH scripts/library/languages-test.sh build/library/package-test/libgoccia-test-linux-x64
 STEP
 
+step "Follow the pages about the shared library, in C, Rust, C# and Nim" <<'STEP'
+PATH=$PWD/build/nim/bin:$PATH scripts/library/guide-test.py build/library/package-test/libgoccia-test-linux-x64
+STEP
+
 step "What a program that uses the shared library is told of an engine fault" <<'STEP'
 lwpt build --mode release goccia-fault-injection
 scripts/library/library-test.sh --faults
@@ -104,6 +108,10 @@ STEP
 
 step "Execution limits" <<'STEP'
 bash scripts/engine/limits-test.sh build/engine/goccia
+STEP
+
+step "The development watchdog prints the frames of the run it ends, and the sampler counts them" <<'STEP'
+bash scripts/engine/watchdog-test.sh build/engine/goccia
 STEP
 
 # it links against the runner's units, as an embedder's sandbox does
@@ -633,20 +641,24 @@ STEP
 step "A first use or a new realm that the system refuses memory for, at any allocation, ends the run and works in the next" <<'STEP'
 scripts/engine/unit-fpc.sh runner \
   -obuild/setup-no-memory-test scripts/engine/setup-no-memory-test.pas
-# with the JIT, where a refused run may also finish, beside the one without it, where none may. Checking the heap changes
-# which allocations there are, so a third run goes without it
-GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test > build/setup-no-memory-jit.log 2>&1 &
-with_jit=$!
-timeout 600 build/setup-no-memory-test > build/setup-no-memory-plain.log 2>&1 &
-plain=$!
-export GOCCIA_JIT=0
-failed=0
-GOCCIA_GC_VERIFY=1 timeout 600 build/setup-no-memory-test || failed=1
+# with the JIT, where a refused run may also finish, and without it, where none may. Checking the heap changes which
+# allocations there are, so another run goes without it. It also takes most of the time, so those runs go in two parts
+runs=()
+start() {
+  local log="build/setup-no-memory-${#runs[@]}.log"
+  env "$1" "$2" timeout 600 build/setup-no-memory-test "${@:3}" > "$log" 2>&1 &
+  runs+=("$!")
+}
+for jit in 1 0; do
+  for part in 1/2 2/2; do start GOCCIA_GC_VERIFY=1 "GOCCIA_JIT=$jit" "$part"; done
+done
+start GOCCIA_GC_VERIFY= GOCCIA_JIT=1
 # all have ended, and every result is in the log, before the step fails
-wait "$with_jit" || failed=1
-wait "$plain" || failed=1
-cat build/setup-no-memory-jit.log build/setup-no-memory-plain.log
+failed=0
+for run in "${runs[@]}"; do wait "$run" || failed=1; done
+cat build/setup-no-memory-*.log
 [ "$failed" = 0 ]
+export GOCCIA_JIT=0
 for case in 'a new realm' Temporal; do
   GOCCIA_NO_SNAPSHOT=1 timeout 300 build/setup-no-memory-test "$case"
 done
@@ -679,10 +691,23 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/fetch-body-copies-test
 STEP
 
+step "The heap check of --gc-verify finds a planted fault in each kind of field and names it" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/heap-verify-test scripts/engine/heap-verify-test.pas
+timeout 120 build/heap-verify-test
+STEP
+
 step "Constructing a class with fields survives a single collection at each of its allocations" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/new-field-init-collection-test scripts/engine/new-field-init-collection-test.pas
 timeout 120 build/new-field-init-collection-test
+STEP
+
+step "Closures over many variables survive a single collection at each of their allocations, interpreted and compiled" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/closure-captures-collection-test scripts/engine/closure-captures-collection-test.pas
+timeout 120 build/closure-captures-collection-test
+GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/closure-captures-collection-test
 STEP
 
 step "Proxy getOwnPropertyDescriptor survives a single collection at each of its allocations" <<'STEP'
@@ -697,15 +722,43 @@ scripts/engine/unit-fpc.sh engine \
 timeout 120 build/charge-cut-nursery-test
 STEP
 
+step "A collection that the system refuses memory leaves every value as it was, in the script and in the host" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/collection-no-memory-test scripts/engine/collection-no-memory-test.pas
+export GOCCIA_NURSERY_KB=64 GOCCIA_GC_VERIFY=1
+# a case each, side by side
+seq 0 9 | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
+# what the JIT keeps outside the heap
+timeout 120 build/collection-no-memory-test 6
+STEP
+
 step "The collection before the memory limit counts what the nursery's cells take in old space" <<'STEP'
 scripts/engine/unit-fpc.sh runner \
   -obuild/promoted-cells-limit-test scripts/engine/promoted-cells-limit-test.pas
 timeout 120 build/promoted-cells-limit-test
 STEP
 
+step "An object of many properties is refused before its tables grow past the memory limit" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/wide-objects-limit-test scripts/engine/wide-objects-limit-test.pas
+timeout 120 build/wide-objects-limit-test
+STEP
+
 step "A chain of values holds what a plain list of the same operations holds, while the heap collects" <<'STEP'
 scripts/engine/unit-fpc.sh engine -obuild/value-chain-test scripts/engine/value-chain-test.pas
 timeout 120 build/value-chain-test
+STEP
+
+step "Heap verification reports a pointer to a moved nursery cell where it is stored, rooted or scanned" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/gc-verify-stale-test scripts/engine/gc-verify-stale-test.pas
+bash scripts/engine/gc-verify-stale-test.sh build/gc-verify-stale-test
+STEP
+
+step "A failed compile gives back its templates and is not repeated" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/failed-compile-templates-test scripts/engine/failed-compile-templates-test.pas
+timeout 300 build/failed-compile-templates-test
 STEP
 
 step "An embedder keeps compiled modules and a hit runs as a compile from source does" <<'STEP'
