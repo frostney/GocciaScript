@@ -11179,9 +11179,13 @@ console.log("A for-in or for-of head whose binding is no name...");
     },
   ] as const;
 
-  for (const { desc, source, message, column } of patterns)
-    for (const { name, flags } of everyProfile)
+  for (const { desc, source, message, column } of patterns) {
+    for (const { name, flags } of strictProfiles)
       assertRejected(source, `${desc} (${name})`, flags, message, 1, column);
+    // Non-strict code takes `let` as a name there, which let and const may not bind.
+    for (const { name, flags } of nonStrictProfiles)
+      assertRejected(source, `${desc} (${name})`, flags, "let is disallowed as a lexically bound name", 1, column);
+  }
 
   // A name the grammar reserves only in some code keeps its own error.
   for (const { name, flags } of strictProfiles)
@@ -16946,6 +16950,67 @@ console.log(new async((x) => 5).x(), new ((() => async)())(2).x);
 `, []);
   if (valid.exitCode !== 0 || normalizeLineEndings(valid.json.output) !== "TypeError\n5 2\n")
     throw new Error(`a parenthesized arrow function after new should parse, got ${JSON.stringify(valid.json)}`);
+}
+
+// -- An arrow function before as, satisfies or is needs parentheses --------------
+
+console.log("An arrow function before as, satisfies or is needs parentheses...");
+{
+  // They are relational operators, and ES2026 §13.10 gives those no arrow
+  // function. TypeScript refuses each of these too.
+  const message = "An arrow function or yield expression must be parenthesized to be an operand";
+  for (const arrow of ["() => {}", "(x) => {}", "async () => {}", "async x => {}", "(x): void => {}", "<T,>(x: T) => {}"])
+    for (const tail of ["as any", "as const", "satisfies Function", "is 1"]) {
+      refused(`${arrow} before ${tail}`, `const h = ${arrow} ${tail};\n`, [], { message, line: 1, column: 11 });
+      refused(`${arrow} before ${tail} in a call`, `f(${arrow} ${tail}, 1);\n`, [], { message, line: 1, column: 3 });
+    }
+  // With a bare parameter the arrow function is no operand to start with.
+  refused("an arrow function with a bare parameter before as", "const h = x => {} as any;\n", [],
+    { message: 'Expected ";" after variable declaration', line: 1, column: 19 });
+  // The assertion is the body's here, and the next line is a statement's.
+  const valid = runLoaderJson(`const f = (x) => x as any, g = (() => {}) as any, as = (x) => console.log(x);
+const h = () => {}
+as(typeof f(g))
+`, ["--compat-asi"]);
+  if (valid.exitCode !== 0 || normalizeLineEndings(valid.json.output) !== "function\n")
+    throw new Error(`an assertion in or around an arrow function should parse, got ${JSON.stringify(valid.json)}`);
+}
+
+// -- A method in a statement's place -----------------------------------------------
+
+console.log("A method in a statement's place is named as one...");
+{
+  const message = "Method definitions are only valid inside object literals or class bodies";
+  // In a parameter's default a scan has read the tokens that follow.
+  const open = "const g = (p = () => {\n";
+  for (const method of ["f(1) {}", "*f() {}", "get x() {}", "set x(v) {}", "get [x]() {}",
+    "get in() {}", "get as() {}", "['a'](b) {}"])
+    for (const flags of [[], ["--compat-asi"]])
+      refused(`${method} as a statement`, `${open}${method}\n}) => p;\n`, flags, { message, line: 2, column: 1 });
+  // Without ASI the line break ends nothing, and the error names that switch.
+  refused("a call before a block on the next line", `${open}f(1)\n{}\n}) => p;\n`, [],
+    { message: 'Expected ";" before this line (automatic semicolon insertion is off by default)', line: 2, column: 1 });
+}
+
+// -- let in a parameter or a pattern -----------------------------------------------
+
+console.log("let in a parameter or a pattern...");
+{
+  // Valid in non-strict code: tests/language/non-strict-mode/let-parameter-names.js.
+  const sloppy = ["--compat-function", "--compat-non-strict-mode", "--compat-var", "--source-type=script"];
+  const lexical = "let is disallowed as a lexically bound name";
+  for (const [pattern, offset] of [["{ let }", 2], ["{ a: let }", 5], ["[let]", 1], ["[...let]", 4], ["{ a: [let = 1] }", 6]] as const) {
+    refused(`let ${pattern}`, `let ${pattern} = {};\n`, sloppy, { message: lexical, line: 1, column: 5 + offset });
+    refused(`const ${pattern}`, `const ${pattern} = {};\n`, sloppy, { message: lexical, line: 1, column: 7 + offset });
+    refused(`for (const ${pattern} of`, `for (const ${pattern} of []);\n`, sloppy, { message: lexical, line: 1, column: 12 + offset });
+  }
+  for (const source of ["((let) => 1);", "(async let => 1);", "(({ let }) => 1);", "(([let]) => 1);", "(({ a: let }) => 1);", "class C { m({ let }) {} }"]) {
+    const strict = runLoaderJson(`"use strict";\n${source}\n`, sloppy);
+    if (strict.exitCode !== 1 || strict.json.error?.type !== "SyntaxError" || strict.json.error?.line !== 2)
+      throw new Error(`${source} should be refused in strict code, got ${JSON.stringify(strict.json)}`);
+  }
+  refused("let in an async arrow function whose body makes it strict", `(async let => { "use strict"; });\n`, sloppy,
+    { message: "Unexpected strict mode reserved word 'let' in parameters", line: 1, column: 2 });
 }
 
 // -- Strict code names no function expression let ---------------------------------

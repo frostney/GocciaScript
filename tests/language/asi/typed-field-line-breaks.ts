@@ -56,6 +56,31 @@ describe("typed fields under ASI", () => {
     expect(Object.keys(new C())).toEqual(["x"]);
   });
 
+  test("a field named extends on the line after a type whose last comma has nothing after it", () => {
+    class C { x: [number,]
+      extends = 1 }
+    class D { x: { a: number, }
+      extends: number = 2 }
+    class E { x: Array<[string,],>
+      extends() { return 3 } }
+    class F { x: [[number,],] | { a: string, }
+      extends }
+    expect(Object.keys(new C())).toEqual(["x", "extends"]);
+    expect(new C().extends).toBe(1);
+    expect(new D().extends).toBe(2);
+    expect(new E().extends()).toBe(3);
+    expect(Object.keys(new F())).toEqual(["x", "extends"]);
+  });
+
+  test("the constraint of a type parameter or an infer on the line after its name", () => {
+    class C { x: <A, B
+      extends A,>(a: A, b: B) => B
+      y: number[] extends [infer U
+      extends string,] ? 1 : 2
+      z = 1 }
+    expect(Object.keys(new C())).toEqual(["x", "y", "z"]);
+  });
+
   test("members named as, in, instanceof, is and satisfies on the lines after typed fields", () => {
     class C { a: number
       as(): number { return 1 }

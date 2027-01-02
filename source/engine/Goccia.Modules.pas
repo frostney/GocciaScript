@@ -4237,16 +4237,53 @@ begin
   if not Result.EarlierEntry then Result := nil;
 end;
 
+{ the import's promise rejects with the pending error, or with the run's end }
+procedure RejectImport(Rec: Integer);
+var R, St: TValue; Text, LinkSource, CallFrames: UnicodeString; LinkLine, LinkColumn: Integer;
+begin
+  R := Pending;
+  Pending := VUndefined;
+  { an error made here has no frames of its own: it takes the import() call's }
+  if IsString(ImportField(Rec, IMPORT_STACK)) then CallFrames := StrToUnicode(StrOf(ImportField(Rec, IMPORT_STACK)))
+  else CallFrames := '';
+  if IsObject(R) and (CallFrames <> '') then
+  begin
+    PushRoot(R);
+    { a link error names its declaration in its one frame: the import() call's frames follow it }
+    if ErrorSourceLocation(RootAt(TempTop - 1), LinkSource, LinkLine, LinkColumn) and
+       ErrorStackProvenance(RootAt(TempTop - 1), Text) then
+      SetEngineErrorStack(RootAt(TempTop - 1), Text + CallFrames, ProfileStackTraces, LinkSource, LinkLine,
+        LinkColumn)
+    else if (not ErrorStackProvenance(RootAt(TempTop - 1), Text) or (Pos(#10'    at ', Text) = 0)) and
+       (not GetV(RootAt(TempTop - 1), AtomStack, St) or not IsString(St) or
+        (Pos(#10'    at ', StrToUnicode(StrOf(St))) = 0)) then
+    begin
+      Pending := VUndefined;
+      if IsString(St) then Text := StrToUnicode(StrOf(St)) else Text := 'Error';
+      SetEngineErrorStack(RootAt(TempTop - 1), Text + CallFrames);
+    end;
+    R := RootAt(TempTop - 1);
+    PopRoots(1);
+  end;
+  SettleImport(Rec, False, R);
+end;
+
 { loads and links a dynamic import's module, then evaluates it (ContinueDynamicImport), or only loads it and what it
   imports (a PreloadModule); its record is rooted at Rec }
 procedure ContinueImport(Rec: Integer);
-var J: Integer; M: TModRec; Ref, Spec, Text, LinkSource, CallFrames: UnicodeString; G: TRecordSet; R, St: TValue;
+var J: Integer; M: TModRec; Ref, Spec: UnicodeString; G: TRecordSet; R: TValue;
   Loaded, ForHost, Waits, FromSource, Preloads, Found: Boolean; A: TLoadAttempt;
-  Address: TModuleAddress; LinkLine, LinkColumn: Integer; Rules: TLoadRules;
+  Address: TModuleAddress; Rules: TLoadRules;
 begin
   if ImportHas(Rec, IMPORT_ENTRY) then
   begin
     ContinueEntry(Rec);
+    Exit;
+  end;
+  { a load meets no call or back edge: a refusal of the memory limit, or a spent limit, stops the import here }
+  if not PollDeadlineLimits then
+  begin
+    RejectImport(Rec);
     Exit;
   end;
   FromSource := ImportHas(Rec, IMPORT_SOURCE);
@@ -4313,31 +4350,7 @@ begin
   end;
   if not Loaded then
   begin
-    R := Pending;
-    Pending := VUndefined;
-    { an error made here has no frames of its own: it takes the import() call's }
-    if IsString(ImportField(Rec, IMPORT_STACK)) then CallFrames := StrToUnicode(StrOf(ImportField(Rec, IMPORT_STACK)))
-    else CallFrames := '';
-    if IsObject(R) and (CallFrames <> '') then
-    begin
-      PushRoot(R);
-      { a link error names its declaration in its one frame: the import() call's frames follow it }
-      if ErrorSourceLocation(RootAt(TempTop - 1), LinkSource, LinkLine, LinkColumn) and
-         ErrorStackProvenance(RootAt(TempTop - 1), Text) then
-        SetEngineErrorStack(RootAt(TempTop - 1), Text + CallFrames, ProfileStackTraces, LinkSource, LinkLine,
-          LinkColumn)
-      else if (not ErrorStackProvenance(RootAt(TempTop - 1), Text) or (Pos(#10'    at ', Text) = 0)) and
-         (not GetV(RootAt(TempTop - 1), AtomStack, St) or not IsString(St) or
-          (Pos(#10'    at ', StrToUnicode(StrOf(St))) = 0)) then
-      begin
-        Pending := VUndefined;
-        if IsString(St) then Text := StrToUnicode(StrOf(St)) else Text := 'Error';
-        SetEngineErrorStack(RootAt(TempTop - 1), Text + CallFrames);
-      end;
-      R := RootAt(TempTop - 1);
-      PopRoots(1);
-    end;
-    SettleImport(Rec, False, R);
+    RejectImport(Rec);
     Exit;
   end;
   if Preloads then

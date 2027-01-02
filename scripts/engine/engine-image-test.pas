@@ -64,6 +64,15 @@ begin
   EngineDone;
 end;
 
+{ a build whose first capture alone leaves a global pointing at memory every build has }
+function BuildAlias(Data: Pointer; var Err: UnicodeString): Boolean;
+begin
+  EngineInit;
+  { the warm-up is call 1, outside every arena }
+  if InterLockedIncrement(PLongInt(Data)^) = 2 then Leaked := NurseryStart;
+  Result := True;
+end;
+
 { a build that fails after the warm-up (the first build of a capture), with a reason made as it fails }
 function BuildFailing(Data: Pointer; var Err: UnicodeString): Boolean;
 var N: LongInt;
@@ -848,6 +857,15 @@ begin
     try
       if Image.Available then Fail('an image whose builds left a global pointing at their memory was taken')
       else if Pos('globals', Image.Reason) = 0 then Fail('leaky image refused for another reason: ' + Image.Reason);
+    finally
+      Image.Free;
+    end;
+    Leaked := nil;
+    Calls := 0;
+    Image := TEngineImage.Create(@BuildAlias, @TeardownBare, @Calls);
+    try
+      if Image.Available then Fail('an image was taken whose first build alone left a global pointing at its memory')
+      else if Pos('globals', Image.Reason) = 0 then Fail('alias image refused for another reason: ' + Image.Reason);
     finally
       Image.Free;
     end;

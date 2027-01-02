@@ -2,7 +2,7 @@
 # Embedding the Engine
 
 <!-- search: run scripts from your own application, host program -->
-*For Pascal developers who want to embed the GocciaScript engine in their own applications. For other languages, there is [a shared library](installation.md#the-shared-library) with a C header.*
+*For Pascal developers who want to embed the GocciaScript engine in their own applications. For other languages, there is [a shared library](libgoccia.md) with a C header.*
 
 ## Executive Summary
 
@@ -959,7 +959,7 @@ Every application in `source/app` embeds the engine through `TGocciaEngine`, exc
 
 ## Application Base Class
 
-`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without the command-line layer of `source/app` (it takes `TCLIUsageError` and its exit code from lwpt's `cli` package, so it needs [`-dCLI_UNICODE_STRINGS`](#building-an-embedding)): `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`).
+`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without the command-line layer of `source/app` (it takes `TCLIUsageError` and its exit code from lwpt's `cli` package, so it needs [`-dCLI_UNICODE_STRINGS`](#building-an-embedding)): `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`). On Windows it first turns the system's error boxes off for the process (`SetErrorMode` with `SEM_FAILCRITICALERRORS`), so that `FFI.open` of a DLL that does not fit throws instead of waiting for somebody to close a box. A host that starts otherwise does that itself.
 
 ```pascal
 type
