@@ -129,7 +129,7 @@ Scalar Fast-Path:
 
 ### Shape Saturation (`--profile=opcodes`)
 
-The report keeps a section for object layouts that could not be fully interned in a shape system, headed `Shape Saturation (degraded property-read caching):` and printed only when one of its counts is non-zero. The engine records no such event: an object past 64 properties gets a private dictionary shape instead ([Engine design — Objects](engine/design.md#objects)). The section is not printed, and the JSON export's `shapeSaturation` counts are 0.
+The report keeps a section for object layouts that could not be fully interned in a shape system, headed `Shape Saturation (degraded property-read caching):` and printed only when one of its counts is non-zero. The engine records no such event: an object that cannot share a shape, such as one past 64 properties, gets a private dictionary shape instead ([Value System — Shapes and Property Storage](value-system.md#shapes-and-property-storage)). The section is not printed, and the JSON export's `shapeSaturation` counts are 0.
 
 ### Function Profile (`--profile=functions`)
 

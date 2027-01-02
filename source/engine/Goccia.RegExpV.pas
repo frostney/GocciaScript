@@ -191,7 +191,7 @@ begin
   O^.Pad := CurRealm;   { [[Realm]] (the legacy RegExp features: compile is per realm) }
   if not Legacy then O^.OFlags := O^.OFlags or ofLegacyOff;
   AddProperty(O, AtomLastIndex, VUndefined, pfWritable);
-  if Proto = RegExpProto then RegExpShape := O^.Shape;
+  if (Proto = RegExpProto) and not O^.Shape^.IsDict then RegExpShape := O^.Shape;
   Result := MkPtr(O);
 end;
 
@@ -680,7 +680,8 @@ begin
   begin
     AddProperty(ObjOf(RootAt(TempTop - 1)), AtomGroups, VUndefined, pfDefault);
     A := ObjOf(RootAt(TempTop - 1));
-    if (MatchShape = nil) and (A^.InlineCap = 0) and (A^.Overflow <> nil) and (A^.Overflow^.Cap >= 3) then
+    if (MatchShape = nil) and not A^.Shape^.IsDict and (A^.InlineCap = 0) and (A^.Overflow <> nil) and
+       (A^.Overflow^.Cap >= 3) then
       MatchShape := A^.Shape;
   end;
   if C^.HasIndices then

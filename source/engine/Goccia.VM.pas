@@ -9128,25 +9128,26 @@ end;
 threadvar
   ArgsShapeMapped, ArgsShapeUnmapped: PShape;
 
-function NewArgumentsObject(Args: PValue; Argc: Integer; Mapped: Boolean): TValue;
-var O: PObj; E: PValueArray; I: Integer; IterKey: PStr;
+{ an arguments object's shape, kept for the next one unless it is this object's alone (a dictionary) }
+function MakeArgumentsShape(Mapped: Boolean): PShape; noinline;
+var IterKey: PStr;
 begin
-  if ArgsShapeMapped = nil then
-  begin
-    IterKey := PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^);
-    O := NewPlainObject(ObjectProto, 2);
-    AddProperty(O, IterKey, VUndefined, pfHidden);
-    AddProperty(O, AtomCallee, VUndefined, pfHidden);
-    ArgsShapeMapped := O^.Shape;
-    O := NewPlainObject(ObjectProto, 2);
-    AddProperty(O, IterKey, VUndefined, pfHidden);
-    AddProperty(O, AtomCallee, VUndefined, pfAccessor);
-    ArgsShapeUnmapped := O^.Shape;
-  end;
+  IterKey := PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^);
+  Result := ShapeAdd(RootShapeFor(ObjectProto), IterKey, pfHidden);
+  if Mapped then Result := ShapeAdd(Result, AtomCallee, pfHidden) else Result := ShapeAdd(Result, AtomCallee, pfAccessor);
+  if Result^.IsDict then Exit;
+  if Mapped then ArgsShapeMapped := Result else ArgsShapeUnmapped := Result;
+end;
+
+function NewArgumentsObject(Args: PValue; Argc: Integer; Mapped: Boolean): TValue;
+var O: PObj; E: PValueArray; I: Integer; S: PShape;
+begin
   E := NewValueArray(Argc);
   PushRoot(MkPtr(E));
-  if Mapped then O := NewObject(ArgsShapeMapped, 2, okArguments)
-  else O := NewObject(ArgsShapeUnmapped, 2, okArguments);
+  if Mapped then S := ArgsShapeMapped else S := ArgsShapeUnmapped;
+  { (only now: a collection before the object has it would free a dictionary another one followed) }
+  if S = nil then S := MakeArgumentsShape(Mapped);
+  O := NewObject(S, 2, okArguments);
   E := PValueArray(PtrOf(RootAt(TempTop - 1)));
   PopRoots(1);
   for I := 0 to Argc - 1 do E^.Data[I] := Args[I];

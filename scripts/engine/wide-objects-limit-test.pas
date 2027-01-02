@@ -5,7 +5,8 @@ program WideObjectsLimitTest;
   Its overflow slots and its shape's names, flags and hash double, and nothing looked at the limit before they did: one
   object with many names took the heap and the charged bytes up to 14 % past it. What a property makes grow is reserved
   first now, in whichever way the property is added, so the script gets a RangeError, and the object is as it was. What
-  only changes an object's shape, such as another prototype, makes no second copy of its names.
+  only changes an object's shape, such as another prototype, makes no second copy of its names. What many small objects
+  make grow, the transitions of the shape they start with, grows only while it fits (#4161).
 
   Each program adds properties until the limit refuses one, or makes an object at once from something as wide. look(),
   a function of the host's, notes after each property how far the heap and the charged bytes are past the limit, and
@@ -32,13 +33,15 @@ type
     { the script lets go of this, and has the quarter of the limit then. Names stay for as long as the engine does, so
       a program that makes most of its heap of them does not ask }
     Drop: UnicodeString;
+    { limits a third as far apart, and three times as many }
+    Finer: Boolean;
   end;
 
 const
   FIRST_LIMIT = 12 * 1024 * 1024;
   { no multiple of a page or of the nursery }
   LIMIT_STEP = 1933 * 1024;
-  LIMITS = 10;
+  LEAST_LIMITS = 10;
   { a cell takes less than twice its size in old space }
   MOST_PAST = 2 * NURSERY_MIN_ROOM;
   { an object with 64 properties and more, read once: what is made from it is as wide }
@@ -59,7 +62,11 @@ const
      Setup: 'let o = {}; class Same { constructor() { return o; } }';
      Step: 'new (class extends Same { %fields })();'; Drop: ''),
     (Name: 'a symbol after symbol'; Setup: 'let all = [];'; Step: 'all.push(Symbol("s" + n));'; Drop: ''),
-    (Name: 'object after object with one name of its own'; Setup: 'let all = [];'; Step: 'all.push({ ["k" + n]: n });'; Drop: ''),
+    (Name: 'object after object with one name of its own'; Setup: 'let all = [];'; Step: 'all.push({ ["k" + n]: n });'; Drop: '';
+     { the list of transitions and their hash grow one after the other, and each growth went too far past the limit in a
+       range of its own: 650 KB and 780 KB wide, with a gap between them. Where the ranges are depends on what the
+       engine's own set-up charges, so the limits are less than the wider one apart }
+     Finer: True),
     (Name: 'spread into object after object'; Setup: WIDE + 'let all = [];'; Step: 'all.push({ ...wide, n });';
      Drop: 'all = wide = null;'),
     (Name: 'the rest of a pattern'; Setup: WIDE + 'let all = [];'; Step: 'const { w1, ...rest } = wide; all.push(rest);';
@@ -169,8 +176,8 @@ begin
 end;
 
 var
-  I, J, Failed, Here: Integer;
-  Most, Limit: Int64;
+  I, J, Failed, Here, Limits: Integer;
+  Most, Limit, LimitStep: Int64;
   Failure, First: UnicodeString;
 begin
   Failed := 0;
@@ -179,9 +186,16 @@ begin
     Most := Low(Int64);
     First := '';
     Here := 0;
-    for J := 0 to LIMITS - 1 do
+    Limits := LEAST_LIMITS;
+    LimitStep := LIMIT_STEP;
+    if PROGRAMS[I].Finer then
     begin
-      Limit := FIRST_LIMIT + Int64(J) * LIMIT_STEP;
+      Limits := Limits * 3;
+      LimitStep := LimitStep div 3;
+    end;
+    for J := 0 to Limits - 1 do
+    begin
+      Limit := FIRST_LIMIT + Int64(J) * LimitStep;
       Failure := RunUnder(PROGRAMS[I], Limit);
       Most := Max(Most, Past);
       if Failure = '' then Continue;
@@ -199,6 +213,6 @@ begin
     WriteLn(ErrOutput, Failed, ' runs failed');
     Halt(1);
   end;
-  WriteLn('ok   ', Length(PROGRAMS), ' programs under ', LIMITS, ' memory limits, none past one by more than ',
+  WriteLn('ok   ', Length(PROGRAMS), ' programs under ', LEAST_LIMITS, ' memory limits or more, none past one by more than ',
     MOST_PAST, ' bytes');
 end.
