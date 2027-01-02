@@ -35,11 +35,14 @@ never give a character back and for lazy loops.
   costs far less, so `/^(?:(?:a.*?c)?a)*$/` on 10,000 characters stopped at the step limit after 5 ms, where ordinary
   steps take about 65 ms to reach it. The scan back looks at the deadline and the host's abort every 1,048,576 code
   units, and a lazy loop's scan at the matcher's next look, which is now at most as far. The scan over a greedy run has
-  no look, as the loop it replaces had none. Each time a greedy loop goes back counts one step more, so that many short
-  loops in a row, none with a place left to go back to, look at the limits too. A character that such a loop takes one
-  at a time counts two steps and not three, so with the way back it costs no more than before. Where the text that the
-  exit starts with is compared and does not stand, that counts a step, and one more per four code units that did stand:
-  such comparisons are work, and with a long text the limit would otherwise come only after seconds.
+  no look, as the loop it replaces had none. Each time a greedy loop goes back counts at least one step, so that many
+  short loops in a row, none with a place left to go back to, look at the limits too. Where the text that the exit
+  starts with is compared and does not stand, that counts one step: such comparisons are work, and with a long text the
+  limit would otherwise come only after seconds.
+- **No search takes more steps than before.** Going back to a character was one of the three steps that taking it
+  counted, whatever came of it. A character that such a loop takes one at a time therefore counts two, and each
+  character that it goes back over at most one, however long the text compared there is. The text's length cannot count:
+  an assertion before it can fail first, and a character whose rest was already tried costs nothing more.
 
 ## Consequences
 

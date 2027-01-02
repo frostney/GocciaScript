@@ -52,6 +52,19 @@ test("a greedy loop that knows where to go back to does not meet the limit soone
   expect(pattern.test("\u0100".repeat(102400))).toBe(false);
 });
 
+test("a text compared in vain on a greedy loop's way back counts no more than going back to that character did", () => {
+  const text = "a".repeat(102400);
+  const pattern = (alternative) => new RegExp("^(?:" + Array(18).fill(alternative).join("|") + ")");
+  // An assertion before the text fails first, so the text was not read. Counted by its length, these passed the limit
+  // of 10,240,000.
+  expect(pattern(".*\\b" + "a".repeat(31) + "b").test(text)).toBe(false);
+  expect(pattern(".*(?!a)" + "a".repeat(31) + "b").test(text)).toBe(false);
+  // Every run ends at the same place, and what follows was already tried at each of its characters.
+  expect(new RegExp("^(?:(?:a.*\\b" + "a".repeat(31) + "b)?a)*$").test("a".repeat(2000))).toBe(true);
+  // A surrogate pair is one character: this takes 9,800,000 of 10,000,000 steps.
+  expect(new RegExp("^(?:(?:\\S*\\u0101x)?[^])*$", "u").test("\u{1F600}".repeat(2560))).toBe(true);
+});
+
 test("a text that what follows a greedy loop starts with counts toward the limit where it is compared", () => {
   // The text almost stands at every character, so each way back compares it there. Without a step for that, this took
   // seconds.
