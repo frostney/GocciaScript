@@ -27,7 +27,7 @@ the object is gone. The object is otherwise the same, and no script can tell.
 A transition is only how the next object finds the shape again, so nothing but speed is lost without it. The next
 object that needs one asks again, and once there is room transitions are recorded as before.
 
-The check is asked from a shape's 2,048th transition on. Below that, no growth is as large as what the nursery's bound
+The check is asked once a shape has 2,048 transitions. Below that, no growth is as large as what the nursery's bound
 lets through.
 
 **The engine never keeps such a shape for a later object.** It keeps the shapes of regular expressions, of matches and
@@ -51,5 +51,5 @@ start one.
 - Near the limit such a script is slow: each dictionary is freed only by a major collection, and with a few KB of room
   there is one every few dozen objects. Objects made then keep their dictionaries, which the inline caches serve less
   well.
-- Recording a transition costs about 50 instructions more from the 2,048th on. Following one costs the same as before.
+- Recording a transition costs about 50 instructions more once the shape has 2,048. Following one costs the same as before.
 - Code that keeps a shape to give it to a later object has to check that it is no dictionary.

@@ -418,7 +418,7 @@ What the next major collection would free still counts as used, so a script that
 dictionaries before the limit is really used up. With a few KB of room left, every one of these objects charges a
 dictionary that only a major collection frees, so there is one every few dozen objects, and the script is slow. The
 objects made in that state keep their dictionaries: the inline caches remember a read of one for that object alone, and
-a store never.
+a store to an ordinary property never.
 
 A concatenation's string buffer is reserved first
 (below), and when twice the result does not fit, before any collection or after the one that reserving the result runs,
