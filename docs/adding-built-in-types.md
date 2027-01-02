@@ -213,7 +213,10 @@ the same rule. `temporal.js` and `intl.js` run their capture prologue with the e
 `lazy.group(build)` (`Goccia.LazySetup`), and a build reads only what its prologue captured or the engine passed
 it. Each property a build defines on an object a script can reach first (a global, a method on an existing
 prototype) is declared in the prologue with `lazy.property(group, object, key, attributes)`, configurable, at its
-place in the object's key order, and the build writes it with `lazy.resolve` or `lazy.resolveAccessor`. One on an
+place in the object's key order, and the build gives its value with `lazy.resolve` or `lazy.resolveAccessor`, which goes
+into the property once the build has returned. A build that the system has no memory for runs again from its start at the
+next use ([ADR 0438](adr/0438-a-set-up-that-ran-out-of-memory-runs-again.md)), so whatever else it changes outside its own
+functions, such as a function it leaves in `shared`, has to be something a second run replaces. A property on an
 object another group builds is declared from that group's `whenBuilt` (Intl's `toLocaleString` on Temporal's
 prototypes, a group of its own so that Intl's build does not wait for Temporal's,
 [ADR 0326](adr/0326-intl-s-set-up-does-not-set-temporal-up.md)), which runs inside that build before anything else can

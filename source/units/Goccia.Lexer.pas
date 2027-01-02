@@ -9,6 +9,7 @@ uses
   Generics.Collections,
   SysUtils,
 
+  Goccia.Coverage.Hints,
   Goccia.SourceSpan,
   Goccia.StringBuffer,
   Goccia.Token;
@@ -21,8 +22,10 @@ type
     itself. Recording here keeps that classification in the one place that
     already makes it. A hashbang is a comment too (ES2026 §12.5), recorded
     under its own kind because it is legal only at the very start of the
-    source. }
-  TGocciaCommentKind = (gckLine, gckBlock, gckHashbang);
+    source. An HTML-like comment (B.1.1) is a line comment with a longer mark:
+    gckHTMLOpen starts with `<!--`, gckHTMLClose with `-->`. }
+  TGocciaCommentKind = (gckLine, gckBlock, gckHashbang, gckHTMLOpen,
+    gckHTMLClose);
 
   TGocciaCommentSpan = record
     Kind: TGocciaCommentKind;
@@ -136,6 +139,7 @@ type
     function ScanNextTokenUntimed(const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken;
     procedure RecordComment(const AKind: TGocciaCommentKind;
       const AStartOffset, AEndOffset: Integer);
+    function TokenHolds(const AOffset: Integer): Boolean;
 
     function IsAtEnd: Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function Advance: Char; {$IFDEF FPC}inline;{$ENDIF}
@@ -175,6 +179,7 @@ type
     procedure SkipHashbang;
     procedure SkipComment;
     procedure SkipBlockComment;
+    procedure SkipHTMLComment(const AKind: TGocciaCommentKind);
     procedure SkipUntilLineTerminator;
     function ConsumeWhitespaceCodePoint: Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function IsLineTerminator: Boolean; {$IFDEF FPC}inline;{$ENDIF}
@@ -242,8 +247,13 @@ type
     function ScanNextToken(const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken;
     { Off by default. A speculative parse can re-lex the same span, so the
       recorded set is de-duplicated and ordered by start offset on the way
-      out rather than on the way in. }
+      out rather than on the way in. It can also read a `/` under the other
+      goal and then take a part of a regular expression, a string or a
+      template for a comment: those are left out, which takes the tokens of
+      the finished parse. }
     function TakeComments: TGocciaCommentSpanArray;
+    // The comments among them that leave code out of the coverage.
+    function TakeCoverageHints: TGocciaCoverageHints;
     property CollectComments: Boolean read FCollectComments
       write FCollectComments;
     // ES2026 B.1.1 HTML-like comments (Script code of a web-compatible host):
@@ -282,6 +292,11 @@ type
       write FOmitErrorSource;
   end;
 
+{ Whether AComment, a comment of ASource, is a hint of Istanbul's. }
+function ReadCoverageHint(const ASource: string;
+  const AComment: TGocciaCommentSpan;
+  out AKind: TGocciaCoverageHintKind): Boolean; overload;
+
 implementation
 
 uses
@@ -318,6 +333,7 @@ const
   // starts small and doubles.
   SPLIT_INITIAL_CAPACITY = 4;
   KEPT_INITIAL_CAPACITY = 8;
+  HINT_INITIAL_CAPACITY = 4;
   KEPT_CAPACITY_GROWTH = 2;
   SPLIT_CAPACITY_GROWTH = 2;
 
@@ -1153,23 +1169,13 @@ begin
       '<':
         if (FCurrent + 3 <= FLimit) and (FSource[FCurrent + 1] = '!') and
            (FSource[FCurrent + 2] = '-') and (FSource[FCurrent + 3] = '-') then
-        begin
-          if not FHTMLCommentRead then
-            FHTMLCommentOffset := FCurrent - 1;
-          FHTMLCommentRead := True;
-          SkipUntilLineTerminator;
-        end
+          SkipHTMLComment(gckHTMLOpen)
         else
           Break;
       '-':
         if LineStart and (FCurrent + 2 <= FLimit) and
            (FSource[FCurrent + 1] = '-') and (FSource[FCurrent + 2] = '>') then
-        begin
-          if not FHTMLCommentRead then
-            FHTMLCommentOffset := FCurrent - 1;
-          FHTMLCommentRead := True;
-          SkipUntilLineTerminator;
-        end
+          SkipHTMLComment(gckHTMLClose)
         else
           Break;
     else
@@ -1177,6 +1183,19 @@ begin
         Break;
     end;
   end;
+end;
+
+procedure TGocciaLexer.SkipHTMLComment(const AKind: TGocciaCommentKind);
+var
+  StartOffset: Integer;
+begin
+  StartOffset := FCurrent - 1;
+  if not FHTMLCommentRead then
+    FHTMLCommentOffset := StartOffset;
+  FHTMLCommentRead := True;
+  SkipUntilLineTerminator;
+  if FCollectComments then
+    RecordComment(AKind, StartOffset, FCurrent - 1);
 end;
 
 procedure TGocciaLexer.SkipUntilLineTerminator;
@@ -1235,9 +1254,28 @@ begin
   Inc(FCommentCount);
 end;
 
+{ Whether a token of the finished parse holds AOffset. }
+function TGocciaLexer.TokenHolds(const AOffset: Integer): Boolean;
+var
+  First, Limit, Middle: Integer;
+begin
+  { the first token that ends after AOffset }
+  First := 0;
+  Limit := FTokens.Count;
+  while First < Limit do
+  begin
+    Middle := (First + Limit) div 2;
+    if FTokens[Middle].EndOffset <= AOffset then
+      First := Middle + 1
+    else
+      Limit := Middle;
+  end;
+  Result := (First < FTokens.Count) and (FTokens[First].StartOffset <= AOffset);
+end;
+
 function TGocciaLexer.TakeComments: TGocciaCommentSpanArray;
 var
-  I, J, Count: Integer;
+  I, J, Count, CommentEnd: Integer;
   Pivot: TGocciaCommentSpan;
 begin
   SetLength(Result, FCommentCount);
@@ -1259,14 +1297,79 @@ begin
     Result[J + 1] := Pivot;
   end;
 
-  Count := 1;
-  for I := 1 to High(Result) do
-    if Result[I].StartOffset <> Result[Count - 1].StartOffset then
+  { A comment starts in no other comment and in no token. }
+  Count := 0;
+  CommentEnd := 0;
+  for I := 0 to High(Result) do
+    if (Result[I].StartOffset >= CommentEnd) and
+       not TokenHolds(Result[I].StartOffset) then
     begin
       Result[Count] := Result[I];
+      CommentEnd := Result[I].EndOffset;
       Inc(Count);
     end;
   SetLength(Result, Count);
+end;
+
+function ReadCoverageHint(const ASource: string;
+  const AComment: TGocciaCommentSpan;
+  out AKind: TGocciaCoverageHintKind): Boolean;
+const
+  OPENING_LENGTHS: array[TGocciaCommentKind] of Integer =
+    (Length('//'), Length('/*'), Length('#!'), Length('<!--'), Length('-->'));
+var
+  TextEnd: Integer;
+begin
+  TextEnd := AComment.EndOffset;
+  if AComment.Kind = gckBlock then
+    Dec(TextEnd, Length('*/'));
+  Result := (AComment.Kind <> gckHashbang) and
+    ReadCoverageHint(ASource,
+      AComment.StartOffset + OPENING_LENGTHS[AComment.Kind], TextEnd, AKind);
+end;
+
+// A hint's offset is the next token's: where the run of comments and
+// whitespace around the hint ends.
+function TGocciaLexer.TakeCoverageHints: TGocciaCoverageHints;
+var
+  Comments: TGocciaCommentSpanArray;
+  Count, I, Next: Integer;
+  Hint: TGocciaCoverageHint;
+  Pending: Boolean;
+  Kind: TGocciaCoverageHintKind;
+begin
+  Result := Default(TGocciaCoverageHints);
+  Comments := TakeComments;
+  Count := 0;
+  Pending := False;
+  Next := -1;
+  for I := 0 to High(Comments) do
+  begin
+    if Comments[I].StartOffset <> Next then
+      Hint.CommentsStart := Comments[I].StartOffset;
+    if ReadCoverageHint(FSource, Comments[I], Kind) then
+      if Kind = chkFile then
+        Result.IgnoreFile := True
+      else
+      begin
+        Hint.Kind := Kind;
+        Pending := True;
+      end;
+    Next := Comments[I].EndOffset;
+    while (Next < Length(FSource)) and
+      IsECMAScriptWhitespaceCodePoint(Ord(FSource[Next + 1])) do
+      Inc(Next);
+    if not Pending or
+       ((I < High(Comments)) and (Comments[I + 1].StartOffset = Next)) then
+      Continue;
+    Hint.Offset := Next;
+    if Count = Length(Result.Items) then
+      SetLength(Result.Items, Count * 2 + HINT_INITIAL_CAPACITY);
+    Result.Items[Count] := Hint;
+    Inc(Count);
+    Pending := False;
+  end;
+  SetLength(Result.Items, Count);
 end;
 
 procedure TGocciaLexer.SkipComment;

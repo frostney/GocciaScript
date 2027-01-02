@@ -406,10 +406,12 @@ console.log("Boolean flags reject values; scope lists validate...");
     expectExit(result, 2, flag);
     expectIncludes(result.stderr, "does not take a value", flag);
   }
+  const noScope = run(RUNNER, ["--allow-import", "missing.js"]);
+  expectExit(noScope, 2, "--allow-import");
+  expectIncludes(noScope.stderr, "--allow-import needs a scope: node_modules[=<dir>], github, github:<owner>, or github:<owner>/<repo>", "--allow-import");
   const cases: [string[], string][] = [
     [["--allow-net="], '--allow-net= has an empty scope list; omit "=" to allow every public host'],
     [["--allow-read=a,,b"], "Empty scope in --allow-read=a,,b"],
-    [["--allow-import"], "--allow-import needs a scope: node_modules[=<dir>], github, github:<owner>, or github:<owner>/<repo>"],
     [["--allow-net=http://x"], 'Invalid scope for --allow-net: "http://x" (use host, host:port, *.domain, an IP, a CIDR range, or private)'],
     // a label that starts with a combining mark: UTS #46 ToASCII refuses it (ADR 0221)
     [["--deny-net=\u0300x.example"], 'Invalid scope for --deny-net: "\u0300x.example" (use host, host:port, *.domain, an IP, a CIDR range, or private)'],
@@ -498,7 +500,7 @@ console.log("Binaries with their own parser follow the same grammar...");
     writeFileSync(join(tmp, "main.js"), "print(1);\n");
     // Malformed deny flags fail exactly as on the shared-application binaries.
     const malformed: [string, string, number][] = [
-      ["--deny-import", "--deny-import needs a scope: node_modules[=<dir>], github, github:<owner>, or github:<owner>/<repo>", 1],
+      ["--deny-import", "--deny-import needs a scope: node_modules[=<dir>], github, github:<owner>, or github:<owner>/<repo>", 2],
       ["--deny-net=", "--deny-net= has an empty scope list", 1],
       ["--deny-read=a,,b", "Empty scope in --deny-read=a,,b", 1],
       ["--deny-net=http://x", 'Invalid scope for --deny-net: "http://x"', 1],
@@ -529,15 +531,15 @@ console.log("Binaries with their own parser follow the same grammar...");
 
     // Grammar comes before support, as in the shared parser: a malformed
     // --allow-* is an invalid value (1) everywhere, a well-formed unsupported
-    // one a usage error (2).
-    for (const [flag, message] of [
-      ["--allow-net=", "--allow-net= has an empty scope list"],
-      ["--allow-read=a,,b", "Empty scope in --allow-read=a,,b"],
-      ["--allow-import", "--allow-import needs a scope"],
+    // one a usage error (2), as is --allow-import without the scope it needs.
+    for (const [flag, exitCode, message] of [
+      ["--allow-net=", 1, "--allow-net= has an empty scope list"],
+      ["--allow-read=a,,b", 1, "Empty scope in --allow-read=a,,b"],
+      ["--allow-import", 2, "--allow-import needs a scope"],
     ] as const) {
       for (const [binary, args] of [[BARE, [flag, "main.js"]], [TEST262RUNNER, [flag]], [BUNDLER, [flag, "main.js"]], [RUNNER, [flag, "main.js"]]] as const) {
         const result = run(binary, [...args], { cwd: tmp });
-        expectExit(result, 1, `${binary} ${flag}`);
+        expectExit(result, exitCode, `${binary} ${flag}`);
         expectIncludes(result.combined, message, `${binary} ${flag}`);
       }
     }

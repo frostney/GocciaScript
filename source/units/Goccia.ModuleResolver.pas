@@ -602,7 +602,7 @@ begin
       raise;
     on E: Exception do
     begin
-      if IsEngineFault(E) then
+      if IsEngineFault(E) or (E is EOutOfMemory) then
         raise;
       raise EModuleNotFound.CreateNotFound(AModulePath, ManifestPath);
     end;

@@ -623,6 +623,26 @@ describe("ast.parse with expressions", () => {
     ]);
   });
 
+  test("every kind of field is reported once, in source order", () => {
+    const members = [
+      "a = 1;",
+      "@keep b = 2;",
+      "m() {}",
+      "[key] = 3;",
+      "accessor c = 4;",
+      "#d = 5;",
+      "static e = 6;",
+      "@keep f;",
+      "g;",
+    ];
+    const result = parseExpressions(
+      `const keep = (v) => v;\nconst key = "k";\nclass K {\n  ${members.join("\n  ")}\n}\n`,
+    );
+
+    expect(find(result.root, "ClassDeclaration").children.map((child) => text(result, child)))
+      .toEqual(members);
+  });
+
   test("an accessor field reports only what the source holds", () => {
     const result = parseExpressions("class A {\n  accessor z = 1;\n}\n");
     const accessor = find(result.root, "AccessorProperty");

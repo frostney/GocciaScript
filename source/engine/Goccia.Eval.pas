@@ -84,7 +84,7 @@ threadvar
 implementation
 
 uses
-  Classes, Goccia.TimingUtils, Goccia.TextSemantics, Goccia.OrderedStringMap, Goccia.Modules.Phases, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
+  Classes, Goccia.TimingUtils, Goccia.TextSemantics, Goccia.OrderedStringMap, Goccia.Modules.Phases, Goccia.Coverage.Hints, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
   Goccia.PreParse, Goccia.Lazy, Goccia.Snapshot, Goccia.Artifact, Goccia.Profiler.Compile, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
   Goccia.ThreadState, Goccia.Error.Messages, Goccia.NativeStackBounds;
 
@@ -330,6 +330,7 @@ begin
     Result.WarningUnsupportedFeatures := Pr.WarningUnsupported;
   end;
   Result.SourceType := SourceType;
+  Result.CollectCoverageHints := CompileCoverage;
 end;
 
 function ActivePipelineOptions(Module: Boolean): TGocciaSourcePipelineOptions;
@@ -449,7 +450,11 @@ begin
         Prog.Body.Delete(I);
         Continue;
       end;
-      if D <> nil then Prog.Body[I] := D;
+      if D <> nil then
+      begin
+        MoveIgnoreNext(Prog.CoverageHints, N.Span.StartOffset, D.Span.StartOffset);
+        Prog.Body[I] := D;
+      end;
     end;
   finally
     Prog.Body.OwnsObjects := True;
@@ -661,6 +666,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         RecordCompileFailure(E, Err, ErrName, Map);
       end;
     end;
@@ -746,6 +753,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         RecordCompileFailure(E, Err, ErrName);
       end;
     end;
@@ -827,6 +836,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         if (E is EEarlySyntaxError) or (E is EHeapExternalMemoryLimit) then CompileFailKind := 1;
         RecordCompileFailure(E, Err, ErrName);
       end;
@@ -915,6 +926,7 @@ var St: PLazyStub; LS, PrevSrc: TLazySource; R: ^TLazyRec; L: TGocciaLexer; P: T
   NT: PFuncTemplate; SaveUp: array of TUpvalDesc; SaveUpNames: array of PStr; SaveName: PStr; SaveRange: TGocciaLazySourceText;
   Finder: TBodyFinder; IsMethod: Boolean; PrevModule: Integer;
   Arena, PrevArena: TGocciaASTArena; Msg, ErrorName: UnicodeString; TS0, TS1, TSa, TSb: Int64; RStart, RStop: Integer;
+  Head: TFuncTemplate; Mark: Integer;
   Failed, Stopped: Boolean;
 begin
   St := PLazyStub(T^.Lazy);
@@ -938,6 +950,8 @@ begin
   ErrorName := 'SyntaxError';
   Failed := False;
   IsMethod := R^.CStart >= 0;
+  Head := T^;
+  Mark := TemplateMark;
   Arena := TGocciaASTArena.Create;
   try
     try
@@ -1023,6 +1037,11 @@ begin
       on Ex: Exception do
       begin
         if IsEngineFault(Ex) then raise;
+        { nothing of what was compiled stays: the function waits for its next call as before }
+        T^ := Head;
+        FreeTemplatesFrom(Mark);
+        { the system had no memory for it: the run ends, as it does everywhere }
+        if Ex is EOutOfMemory then raise;
         Failed := True;
         Msg := UnicodeString(Ex.Message);
         if Ex is EHeapExternalMemoryLimit then ErrorName := 'RangeError';
@@ -1056,7 +1075,7 @@ begin
   finally
     Finder.Free;
     P.Free;
-    if L = LS.Lexer then
+    if (L <> nil) and (L = LS.Lexer) then
     begin
       LS.LexerBusy := False;
       L.Tokens.Reset;
@@ -1125,9 +1144,11 @@ begin
       begin
         L := TGocciaLexer.Create(Source, FileName);
         L.StandardIdentifiers := True;
+        L.CollectComments := CompileCoverage;
         P := TGocciaParser.CreateFromLexer(L, FileName, nil);
         ModuleOptions(P);
         Prog := P.Parse;
+        if CompileCoverage then Prog.CoverageHints := L.TakeCoverageHints;
         L.Tokens.Clear;
       end;
       CompileParsedModule(Prog, FileName, Id, ModuleReturnLast, Locations, ProfileName, T, Info, Map);
@@ -1136,6 +1157,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         RecordCompileFailure(E, Err, ErrName, Map);
       end;
     end;
@@ -1170,12 +1193,14 @@ begin
         L := TGocciaLexer.Create(Source, FileName);
         L.HTMLComments := ProfileHTMLComments;   { B.1.1: Script, eval and Function code, under compat-annex-b }
         L.StandardIdentifiers := True;
+        L.CollectComments := CompileCoverage;
         P := TGocciaParser.CreateFromLexer(L, FileName, nil);   { source lines: built only if an error needs them }
         ScriptOptions(P);
         CompileFailKind := 1;
         { goal 4 (a direct eval in function code): the private names of its caller's classes are visible; the
           compiler checks each against the caller's bindings (AllPrivateIdentifiersValid) }
         if Goal = 4 then Prog := P.ParseUnchecked else Prog := P.Parse;
+        if CompileCoverage then Prog.CoverageHints := L.TakeCoverageHints;
         L.Tokens.Clear;
       end;
       if Assigned(Check) and not Check(Prog, Err) then
@@ -1202,6 +1227,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        { the system had no memory for it, which is no fault of the source: the run ends }
+        if E is EOutOfMemory then raise;
         if (E is EEarlySyntaxError) or (E is EHeapExternalMemoryLimit) then CompileFailKind := 1;
         RecordCompileFailure(E, Err, ErrName, Map);
       end;
