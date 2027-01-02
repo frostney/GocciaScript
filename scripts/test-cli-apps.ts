@@ -29574,7 +29574,7 @@ await section("REPL: a line or a module compiled past --timeout stops the line, 
           !lines.some((line) => /MODULE RAN|REJECTED|LINE RAN/.test(line)))
         return undefined;
       const failure = `under ${limitMs} ms, got (exit ${proc.exitCode}):\n${stdout}\n${stderr}`;
-      if (proc.exitCode === 0 && timeouts !== 3) return failure;
+      if (proc.exitCode === 0 && timeouts !== 3 && !lines.some((line) => line.includes("REJECTED"))) return failure;
       throw new Error(failure);
     });
   } finally {
@@ -31699,11 +31699,17 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
         throw new Error(`Runner --globals with ${manyNames} names: expected the entry to run, got exit ${exitCode}:\n${stdout}${stderr}`);
       return performance.now() - started;
     };
-    const quarter = Math.max(1, Math.floor(Math.min(unlimited(), unlimited()) / 4));
-    const timed = run([RUNNER, `--timeout=${quarter}`, "--globals=many.json", "main.js"], dataDir);
-    if (timed.exitCode !== 1 || timed.stdout.includes("ENTRY RAN") ||
-        !timed.stdout.includes(`Fatal error: file timed out after ${quarter}ms\n  --> ${join(dataDir, "many.json")}\n`))
-      throw new Error(`Runner --globals with ${manyNames} names under --timeout=${quarter}, a quarter of their time unlimited: expected the timeout at many.json, got exit ${timed.exitCode}:\n${timed.stdout}${timed.stderr}`);
+    expectInOneOfThreeAttempts(`Runner --globals with ${manyNames} names should time out at many.json`, () => {
+      const quarter = Math.max(1, Math.floor(Math.min(unlimited(), unlimited()) / 4));
+      const timed = run([RUNNER, `--timeout=${quarter}`, "--globals=many.json", "main.js"], dataDir);
+      if (timed.exitCode === 1 && !timed.stdout.includes("ENTRY RAN") &&
+          timed.stdout.includes(`Fatal error: file timed out after ${quarter}ms\n  --> ${join(dataDir, "many.json")}\n`))
+        return undefined;
+      const failure = `under --timeout=${quarter}, a quarter of their time unlimited, got exit ${timed.exitCode}:\n${timed.stdout}${timed.stderr}`;
+      // only a machine that became much faster lets the run end by itself
+      if (timed.exitCode === 0) return failure;
+      throw new Error(failure);
+    });
     // a config's data manifest is named, not the config
     const configDataDir = join(dataDir, "config");
     mkdirSync(configDataDir);
