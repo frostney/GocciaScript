@@ -23,7 +23,8 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.HostAPI,
-  Goccia.VM;
+  Goccia.VM,
+  RefusedMemory;
 
 type
   TCase = record
@@ -79,109 +80,71 @@ const
   LARGE_STATEMENTS = 60000;
 
 var
-  { Lasting: after a refusal the next is due, until the script's calm() }
-  Armed, Refused, Lasting: Boolean;
-  { the thread whose allocations count: an engine's timer thread allocates too }
-  TestThread: TThreadID;
-  Remaining, RefuseAt, Refusals, Failures: Integer;
+  { after a refusal the next is due, until the script's calm() }
+  Lasting: Boolean;
+  Refusals: Integer;
   { memory blocks that are not freed, on all threads }
   Blocks: LongInt;
   { the refusals and Blocks at each of the script's note() }
   Notes: Integer;
   Noted: array[0..1] of record Refusals: Integer; Blocks: LongInt; end;
-  OldManager, NewManager: TMemoryManager;
+  RefusingManager: TMemoryManager;
 
-procedure Fail(const AMessage: UnicodeString);
+procedure RefuseAgain;
 begin
-  Inc(Failures);
-  WriteLn(ErrOutput, 'FAIL ', AMessage);
-end;
-
-{ an allocation of any kind: refused when its turn has come }
-procedure MeetAllocation;
-begin
-  if not Armed or (GetCurrentThreadId <> TestThread) then Exit;
-  Dec(Remaining);
-  if Remaining > 0 then Exit;
-  Armed := Lasting;
-  Remaining := RefuseAt + TAKEN_BY_RAISE;
-  Refused := True;
   Inc(Refusals);
-  raise EOutOfMemory.Create('refused by the test');
+  if Lasting then Arm(RefuseAt + TAKEN_BY_RAISE);
 end;
 
 function CountedGetMem(ASize: PtrUInt): Pointer;
 begin
-  MeetAllocation;
-  Result := OldManager.GetMem(ASize);
+  Result := RefusingManager.GetMem(ASize);
   InterlockedIncrement(Blocks);
 end;
 
 function CountedAllocMem(ASize: PtrUInt): Pointer;
 begin
-  MeetAllocation;
-  Result := OldManager.AllocMem(ASize);
+  Result := RefusingManager.AllocMem(ASize);
   InterlockedIncrement(Blocks);
 end;
 
 function CountedFreeMem(AMemory: Pointer): PtrUInt;
 begin
   if AMemory <> nil then InterlockedDecrement(Blocks);
-  Result := OldManager.FreeMem(AMemory);
+  Result := RefusingManager.FreeMem(AMemory);
 end;
 
 function CountedFreeMemSize(AMemory: Pointer; ASize: PtrUInt): PtrUInt;
 begin
   if AMemory <> nil then InterlockedDecrement(Blocks);
-  Result := OldManager.FreeMemSize(AMemory, ASize);
+  Result := RefusingManager.FreeMemSize(AMemory, ASize);
 end;
 
 function CountedReallocMem(var AMemory: Pointer; ASize: PtrUInt): Pointer;
+var
+  Was: Pointer;
 begin
-  if ASize > 0 then MeetAllocation;
-  if (AMemory = nil) and (ASize > 0) then InterlockedIncrement(Blocks)
-  else if (AMemory <> nil) and (ASize = 0) then InterlockedDecrement(Blocks);
-  Result := OldManager.ReallocMem(AMemory, ASize);
-end;
-
-function ArmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-begin
-  Remaining := RefuseAt;
-  Armed := True;
-  Res := VUndefined;
-  Result := True;
+  Was := AMemory;
+  Result := RefusingManager.ReallocMem(AMemory, ASize);
+  if (Was = nil) and (ASize > 0) then InterlockedIncrement(Blocks)
+  else if (Was <> nil) and (ASize = 0) then InterlockedDecrement(Blocks);
 end;
 
 function CalmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Armed := False;
+  Disarm;
   Res := VUndefined;
   Result := True;
 end;
 
 function NoteNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Armed := False;
+  Disarm;
   Noted[Notes].Refusals := Refusals;
   Noted[Notes].Blocks := Blocks;
   Inc(Notes);
   Res := VUndefined;
   Result := True;
-end;
-
-{ what the script gives, '<out of memory>' when the run ended so, or the error it threw }
-function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
-var
-  R: TGocciaRunResult;
-begin
-  try
-    R := AEngine.Run('/case.js', ASource);
-    if R.Ok then Result := R.ResultText
-    else Result := '<' + R.ErrorMessage + '>';
-  except
-    on E: EOutOfMemory do Result := '<out of memory>';
-  end;
-  Armed := False;
 end;
 
 { ACase's function in a block of its own, so that each run compiles it anew }
@@ -190,23 +153,10 @@ begin
   Result := '{ ' + ACase.Source + AFirst + ' f(3); f(3); f(3); f(' + IntToStr(ITERATIONS) + '); }';
 end;
 
-function NewEngine: TGocciaEngine;
-var
-  Error: UnicodeString;
-begin
-  Result := TGocciaEngine.Create;
-  Result.ResultForm := grfString;
-  Result.SourceKind := gskScript;
-  { the whole language }
-  Result.Profile := Default(TLangProfile);
-  if not Result.PrepareHost(Error) then raise Exception.Create('prepare: ' + string(Error));
-  DefineNative(GlobalObj, 'arm', @ArmNative, 0);
-end;
-
 procedure CheckCase(const ACase: TCase);
 var
   Engine: TGocciaEngine;
-  Got, Turn: UnicodeString;
+  Got: UnicodeString;
   I, Turns, WentOn: Integer;
   { the blocks left after an engine that was refused nothing }
   Kept: LongInt;
@@ -219,7 +169,7 @@ begin
   repeat
     Turn := ACase.Name + ', allocation ' + IntToStr(RefuseAt) + ' refused: ';
     Refused := False;
-    Engine := NewEngine;
+    Engine := NewTestEngine;
     try
       Got := RunOf(Engine, Script(ACase, ' arm();'));
       if Refused and (Got = ACase.Expected) then Inc(WentOn)
@@ -245,7 +195,7 @@ begin
     end;
     if not Refused then Break;
     Inc(Turns);
-    if RefuseAt < EACH_OF_THE_FIRST then Inc(RefuseAt) else Inc(RefuseAt, RefuseAt div STEP_DIVISOR);
+    NextRefusal(EACH_OF_THE_FIRST, STEP_DIVISOR);
   until False;
   if WentOn = 0 then Fail(ACase.Name + ': no compile was refused memory');
   WriteLn(ACase.Name, ': ', Turns, ' refusals, ', WentOn, ' of them with the run''s result');
@@ -258,7 +208,7 @@ const
   TRIES_MAX = 40;
 var
   Engine: TGocciaEngine;
-  Got, Turn: UnicodeString;
+  Got: UnicodeString;
   Turns, Growth, Own: Integer;
 begin
   Lasting := True;
@@ -266,7 +216,8 @@ begin
   Own := 0;
   RefuseAt := MaxInt div 2;
   repeat
-    Engine := NewEngine;
+    Turn := AName + ', allocation ' + IntToStr(RefuseAt) + ' refused each time: ';
+    Engine := NewTestEngine;
     try
       DefineNative(GlobalObj, 'calm', @CalmNative, 0);
       DefineNative(GlobalObj, 'note', @NoteNative, 0);
@@ -279,7 +230,6 @@ begin
     finally
       Engine.Free;
     end;
-    Turn := AName + ', allocation ' + IntToStr(RefuseAt) + ' refused each time: ';
     Growth := Noted[1].Blocks - Noted[0].Blocks;
     if RefuseAt > MaxInt div 4 then
     begin
@@ -310,7 +260,7 @@ var
   Got: UnicodeString;
 begin
   RefuseAt := MaxInt;
-  Engine := NewEngine;
+  Engine := NewTestEngine;
   try
     Got := RunOf(Engine, '{ const f = (x) => { let s = 0; ' +
       UnicodeString(DupeString('s = (s + x * 3) | 0; ', LARGE_STATEMENTS)) + 'return s; }; f(1); f(1); f(1); f(2); }');
@@ -325,30 +275,28 @@ end;
 
 var
   I: Integer;
+  CountingManager: TMemoryManager;
 begin
-  TestThread := GetCurrentThreadId;
-  GetMemoryManager(OldManager);
-  NewManager := OldManager;
-  NewManager.GetMem := @CountedGetMem;
-  NewManager.AllocMem := @CountedAllocMem;
-  NewManager.ReallocMem := @CountedReallocMem;
-  NewManager.FreeMem := @CountedFreeMem;
-  NewManager.FreeMemSize := @CountedFreeMemSize;
-  SetMemoryManager(NewManager);
+  RefuseMemory;
+  OnRefused := RefuseAgain;
+  { counts what the refusing one lets through }
+  GetMemoryManager(RefusingManager);
+  CountingManager := RefusingManager;
+  CountingManager.GetMem := @CountedGetMem;
+  CountingManager.AllocMem := @CountedAllocMem;
+  CountingManager.ReallocMem := @CountedReallocMem;
+  CountingManager.FreeMem := @CountedFreeMem;
+  CountingManager.FreeMemSize := @CountedFreeMemSize;
+  SetMemoryManager(CountingManager);
   for I := Low(CASES) to High(CASES) do
-    if (ParamStr(1) = '') or (IntToStr(I) = ParamStr(1)) then CheckCase(CASES[I]);
-  if (ParamStr(1) = '') or (IntToStr(LASTING_CASE) = ParamStr(1)) then
+    if Wanted(IntToStr(I)) then CheckCase(CASES[I]);
+  if Wanted(IntToStr(LASTING_CASE)) then
   begin
     { f's code has a cache for each private member it reads, or for each property it defines past a condition }
     CheckLastingShortage('private members', 's += o.#a + o.#b + o.#c + o.#a * o.#b + o.#c;', '970200');
     CheckLastingShortage('defined properties',
       'const t = { a: i ? 1 : 2, b: i, c: 3, d: n }; s += t.a + t.b + t.c + t.d;', '617400');
   end;
-  if (ParamStr(1) = '') or (IntToStr(LARGE_CASE) = ParamStr(1)) then CheckLargeFunction;
-  if Failures > 0 then
-  begin
-    WriteLn(Failures, ' checks failed');
-    Halt(1);
-  end;
-  WriteLn('compiles without memory: ok');
+  if Wanted(IntToStr(LARGE_CASE)) then CheckLargeFunction;
+  Finish('compiles without memory: ok');
 end.

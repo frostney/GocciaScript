@@ -396,7 +396,7 @@ export GOCCIA_JIT_HOT=2
 scripts/engine/unit-fpc.sh runner \
   -obuild/jit-no-memory-test scripts/engine/jit-no-memory-test.pas
 # a case each, side by side
-seq 0 6 | xargs -P "$(nproc)" -I '{}' timeout 600 build/jit-no-memory-test '{}'
+build/jit-no-memory-test cases | xargs -P "$(nproc)" -I '{}' timeout 600 build/jit-no-memory-test '{}'
 STEP
 
 step "Several threads compile and run compiled code at the same time" <<'STEP'
@@ -679,6 +679,15 @@ GOCCIA_TZDIR=$zones timeout 300 build/setup-no-memory-test 'a time zone from a f
 rm -r "$zones"
 STEP
 
+step "A run that the system refuses memory, at any allocation, leaves the engine whole for the next run" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/run-no-memory-test scripts/engine/run-no-memory-test.pas
+# a case each, side by side: in the interpreter with the heap checked, then compiled at once
+for settings in "GOCCIA_JIT=0 GOCCIA_GC_VERIFY=1" "GOCCIA_JIT=1 GOCCIA_JIT_HOT=2"; do
+  build/run-no-memory-test cases | env $settings xargs -P "$(nproc)" -I '{}' timeout 600 build/run-no-memory-test '{}'
+done
+STEP
+
 step "An embedder holds a deferred global before any script runs without building it, and gets the realm's own value" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/lazy-hold-test scripts/engine/lazy-hold-test.pas
@@ -737,7 +746,7 @@ scripts/engine/unit-fpc.sh engine \
   -obuild/collection-no-memory-test scripts/engine/collection-no-memory-test.pas
 export GOCCIA_NURSERY_KB=64 GOCCIA_GC_VERIFY=1
 # a case each, side by side
-seq 0 10 | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
+build/collection-no-memory-test cases | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
 # what the JIT keeps outside the heap
 timeout 120 build/collection-no-memory-test 6
 STEP
