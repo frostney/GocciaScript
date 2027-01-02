@@ -60,7 +60,7 @@ import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { type AbortRound, judgeAbortRound, PauseWatch } from "./test-cli/pauses";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
-import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCollidingModuleNamesStayLinear, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyModuleRecordLookupBound, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
+import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCollidingModuleNamesStayLinear, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyFinallyCodeBound, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyModuleRecordLookupBound, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
 import { verifyAotModules } from "./test-cli-aot";
 import { verifyBundlerLayout } from "./test-cli-bundler-layout";
 import { verifyBundlerReproducibility, verifyBundlerPrivateIsolation } from "./test-cli-bundler-reproducibility";
@@ -14008,6 +14008,7 @@ await section("Compile profiling: per-function parse and compile records...", ve
 await section("Compile profiling: every counter grows with its shape...", verifyCompileCounterGrowth);
 await section("Compile profiling: a chain of '<' costs probe tokens in proportion to its length...", verifyTypeArgumentProbeBound);
 await section("Compile profiling: nested arrow parameter groups cost probe tokens in proportion to their size...", verifyArrowProbeBound);
+await section("Compile profiling: a function's code grows with its source however finally blocks nest (#4171)...", verifyFinallyCodeBound);
 await section("Compile profiling: a module's names cost lookups in proportion to their count (#3001)...", verifyModuleNameLookupBound);
 await section("Module loading: names built to collide under a fixed hash load in linear time (#3661)...", () => verifyCollidingModuleNamesStayLinear());
 await section("Compile profiling: a program's modules cost lookups in proportion to their count (#3016)...", verifyModuleRecordLookupBound);
@@ -29176,14 +29177,6 @@ function expectEarlyStop(label: string, bin: string, args: string[], cwd: string
   });
 }
 
-// A block run once per way out of each enclosing try (a finally clause compiles once for each), nested D deep: its
-// statements compile 2^D times, against one parse.
-function finallyNest(depth: number, body: string): string {
-  let text = body;
-  for (let i = 0; i < depth; i++) text = `try {\n} finally {\n${text}\n}\n`;
-  return `if (globalThis.neverSet) {\n${text}}\nconsole.log("RAN");\n`;
-}
-
 await section("Runner: --timeout counts from the moment the file is handed to the engine, its compile included (#2965)...", async () => {
   const tmp = makeTmp();
   try {
@@ -29242,11 +29235,13 @@ await section("Runner: each front-end pass looks at --timeout as it goes: the JS
       writeFileSync(join(tmp, `${kind}.ts`), `${line}\nconsole.log("RAN");\n`);
       expectEarlyStop(`a ${kind} token`, RUNNER, [`${kind}.ts`], tmp, 1 / 2);
     }
-    // statements with no expression, and one statement of many expressions, each compiled 2^D times against one
-    // parse: the compiler's look at each statement, and at each expression, is the pass
-    writeFileSync(join(tmp, "statements.ts"), finallyNest(12, `${"{".repeat(900)}${"}".repeat(900)}\n`));
+    // statements with no expression, which each close the iterators of 100 loops, and one statement of many
+    // expressions, which are names looked for in 900 scopes. Their compile takes several times their parse, so the
+    // compiler's look at each statement, and at each expression, is the pass
+    const unrun = (body: string): string => `if (globalThis.neverSet) {\n${body}\n}\nconsole.log("RAN");\n`;
+    writeFileSync(join(tmp, "statements.ts"), unrun(`const f = () => {\n${"for (const x of []) {\n".repeat(100)}${"return;\n".repeat(20_000)}${"}\n".repeat(100)}};`));
     expectEarlyStop("statements", RUNNER, ["statements.ts"], tmp, 1 / 4);
-    writeFileSync(join(tmp, "expressions.ts"), finallyNest(6, `[${"x, ".repeat(40_000)}];\n`));
+    writeFileSync(join(tmp, "expressions.ts"), unrun(`${Array.from({ length: 900 }, (_, i) => `{ const a${i} = 1;\n`).join("")}[${"x, ".repeat(100_000)}];\n${"}".repeat(900)}`));
     expectEarlyStop("expressions", RUNNER, ["expressions.ts"], tmp, 1 / 4);
   } finally {
     clean(tmp);

@@ -45,16 +45,12 @@ begin
     Move(AText[1], Result[1 + I * L], L * SizeOf(WideChar));
 end;
 
-{ A block run once per way out of each enclosing try, nested ADepth deep: its statements compile 2^ADepth times
-  against one parse. }
-function FinallyNest(ADepth: Integer; const ABody: UnicodeString): UnicodeString;
-var
-  I: Integer;
+{ A function that is not run, of statements that each close the iterators of 100 loops: its compile takes several
+  times its parse. }
+function ReturnsFromLoops: UnicodeString;
 begin
-  Result := ABody;
-  for I := 1 to ADepth do
-    Result := 'try {' + #10 + '} finally {' + #10 + Result + #10 + '}' + #10;
-  Result := 'if (globalThis.neverSet) {' + #10 + Result + '}' + #10;
+  Result := 'if (globalThis.neverSet) { const f = () => {' + #10 + Repeated('for (const x of []) {' + #10, 100) +
+    Repeated('return;' + #10, 20000) + Repeated('}' + #10, 100) + '}; }' + #10;
 end;
 
 function RunOn(AEngine: TGocciaEngine; const ASource: UnicodeString; ATimeoutMs: Int64;
@@ -216,8 +212,7 @@ begin
     { the lexer's look inside one token }
     CheckStops('one string token', '("' + Repeated('a', 16000000) + '");' + #10 + ENDS_RAN);
     { the compiler's look at each statement }
-    CheckStops('statements compiled many times',
-      FinallyNest(12, Repeated('{', 900) + Repeated('}', 900) + #10) + ENDS_RAN);
+    CheckStops('statements of much code', ReturnsFromLoops + ENDS_RAN);
     { a compile started by running code: the entry's own compile is short, and the stop comes inside the call }
     CheckStops('the Function constructor', LONG_FUNCTION + #10 + ENDS_RAN, True);
     { a test's own deadline, set and dropped around the test's body }
