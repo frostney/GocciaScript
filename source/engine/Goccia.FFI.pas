@@ -1734,9 +1734,10 @@ begin
       begin
         Bytes := SizeOf(Pointer) + DynBytes(TL, SizeOf(Pointer));
         for I := 0 to TL - 1 do Inc(Bytes, NamedTypeBytes(Types[I]));
-        if not CountRecord(Bytes, True) then Exit;
+        if not ReserveHeap(Bytes) then Exit;
         Id := Length(VATypes);
         SetLength(VATypes, Id + 1);
+        HeapNativeCharge(Bytes, True);
         VATypes[Id] := Types;
         Types := nil;
       end;
@@ -2023,6 +2024,9 @@ end;
 { the function that calls the native code at Address as callback type T, null for a null pointer. The same address,
   type and tie give the same function, so reading a field again makes nothing new }
 function FunctionPointer(Address: Pointer; T: TGocciaFFITypeDescriptor; Lib: Integer; var Res: TValue): Boolean;
+const
+  { (PtrHeads holds up to two chains for each) }
+  ENTRY_BYTES = SizeOf(TBound) + 2 * SizeOf(Integer);
 var B, Desc, I, C: Integer; F: TValue;
 begin
   if Address = nil then
@@ -2061,9 +2065,9 @@ begin
       Exit(False);
     end;
   end;
-  { (PtrHeads holds up to two chains for each) }
-  if not CountRecord(SizeOf(TBound) + 2 * SizeOf(Integer), True) then Exit(False);
+  if not ReserveHeap(ENTRY_BYTES) then Exit(False);
   SetLength(Bounds, B + 1);
+  HeapNativeCharge(ENTRY_BYTES, True);
   Bounds[B].Sig := DescSigs[Desc];
   Bounds[B].Lib := Lib;
   Bounds[B].Name := 'pointer';
@@ -2295,12 +2299,13 @@ begin
   Bytes := SizeOf(TBound) + DynBytes(Length(Name), SizeOf(WideChar)) + SignatureBytes(Sig) +
     NamedTypeBytes(Sig.ReturnPlanPointer^.TypeDescriptor);
   for I := 0 to Sig.ArgumentCount - 1 do Inc(Bytes, NamedTypeBytes(Sig.ArgumentTypeAt(I)));
-  if not CountRecord(Bytes, True) then
+  if not ReserveHeap(Bytes) then
   begin
     Sig.Free;
     Exit(False);
   end;
   SetLength(Bounds, B + 1);
+  HeapNativeCharge(Bytes, True);
   Bounds[B].Symbol := Sym;
   Bounds[B].Sig := Sig;
   Bounds[B].Lib := Id;
