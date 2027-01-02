@@ -15,6 +15,8 @@
  * library that led there names the directory (#3977). On Windows, where a
  * library names no directory, FFI.open has its own searched.
  *
+ * What the FFI keeps for a script counts against its memory limit (#4038).
+ *
  * Needs the FFI fixture library (./fixtures/ffi/build.sh; the CI cli job
  * builds it) and the C compiler that built it. Run from the repository root:
  *
@@ -36,6 +38,7 @@ import {
 import { dirname, join, resolve } from "path";
 
 import { RUNNER } from "./test-cli/binaries";
+import { assertPeakRssBelow, runWithPeakRss } from "./test-cli/rss";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { spawnSync } from "./test-cli/spawn";
 
@@ -335,9 +338,48 @@ int base(void) { return 40; }
   );
 }
 
+/** What the FFI keeps for a script counts against its memory limit: a loop of it ends near the limit (#4038). */
+async function checkMemoryLimit(): Promise<void> {
+  // An uncounted record of a type or a function pointer took about as much again as its counted objects: the loop
+  // ended in the limit's error then too, 54 to 61 MB above a program that makes none, in place of 33 to 35.
+  const most = 45 * 1024 * 1024;
+  const loops: Record<string, string> = {
+    bind: `lib.bind("ffi_allocate_bytes", { args: ["u32"], returns: "pointer" })`,
+    struct: `FFI.struct({ a: "i32", b: "i32" })`,
+    callback: `FFI.callback({ args: ["i32"], returns: "i32" })`,
+    pointer: `Unary.at(symbol.offset(1000 * i + k))`,
+  };
+  const run = (name: string, body: string, thousands = 1000) => {
+    const script = join(scratch, `limit-${name}.js`);
+    writeFileSync(
+      script,
+      `const lib = FFI.open(${JSON.stringify(resolve(FIXTURE_LIBRARY))});
+const symbol = lib.symbol("negate_i32");
+const Unary = FFI.callback({ args: ["i32"], returns: "i32" });
+const thousand = Array.from({ length: 1000 }, (_, i) => i);
+for (const i of thousand.slice(0, ${thousands})) for (const k of thousand) ${body};
+`,
+    );
+    return runWithPeakRss([resolve(RUNNER), script, "--allow-ffi", "--max-memory=32MiB"]);
+  };
+  const nothing = await run("nothing", "i + k");
+  if (nothing.exitCode !== 0) throw new Error(`the empty loop failed:\n${nothing.output}`);
+  for (const [name, body] of Object.entries(loops)) {
+    const limited = await run(name, body);
+    if (limited.exitCode === 0 || !/memory limit/.test(limited.output))
+      throw new Error(`${name}: a million should not fit into 32 MiB (exit ${limited.exitCode})\n${limited.output}`);
+    assertPeakRssBelow(limited, `${name} under --max-memory=32MiB`, (nothing.peakRssBytes ?? 0) + most);
+  }
+  // A closed callback gives its signature back, all but some 50 bytes.
+  const closed = await run("closed", "Unary.create((value) => value).close()", 400);
+  if (closed.exitCode !== 0) throw new Error(`400,000 closed callbacks failed:\n${closed.output}`);
+  assertPeakRssBelow(closed, "closed callbacks under --max-memory=32MiB", (nothing.peakRssBytes ?? 0) + most);
+}
+
 try {
   console.log("FFI libraries...");
   checkSideBySide();
+  await checkMemoryLimit();
   if (process.platform === "win32") checkWindowsNeighbours();
   else checkNeighbours();
 } finally {

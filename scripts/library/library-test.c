@@ -2515,6 +2515,21 @@ static void what_a_script_may_reach(void) {
   expect(engine, GOCCIA_OK, "typeof FFI", "object");
   expect_import(engine, directory, FILE_NAME, "PermissionDenied");
   destroy(engine);
+  /* what the FFI keeps for an engine counts against its memory limit, and no longer once the engine is freed: the
+     types of the four together do not fit into one limit */
+  for (i = 0; i < 4; i++) {
+    WORKS(goccia_config_new, &config);
+    WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_FFI, directory, GOCCIA_NUL_TERMINATED);
+    WORKS(goccia_config_set_memory_limit, config, 32 << 20);
+    engine = create_with(config);
+    expect(engine, GOCCIA_OK, "for (let n = 0; n < 15000; n++) FFI.struct({ a: 'i32', b: 'i32' }); 1", "1");
+    if (i == 3)
+      expect(engine, GOCCIA_OK,
+             "globalThis.room = [new ArrayBuffer(1 << 20)]; globalThis.got = '';"
+             "try { for (let n = 0; n < 45000; n++) FFI.struct({ a: 'i32', b: 'i32' }) } catch (e) { room.length = 0; got = e.name } got",
+             "RangeError");
+    destroy(engine);
+  }
 
   WORKS(goccia_config_new, &config);
   WORKS(goccia_config_allow_all, config, GOCCIA_CAPABILITY_NET);

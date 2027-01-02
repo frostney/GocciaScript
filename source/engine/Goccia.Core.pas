@@ -495,13 +495,17 @@ const
     overflow array (8), its key and flags in the dictionary shape (9) and its entry in the shape's hash at half
     load (24); the index's atom comes on top the first time the index is used anywhere }
   SPARSE_INDEX_BYTES = 41;
-{ The engine's native memory for property keys and object layouts, held outside the heap and charged against
-  HeapCeiling with the external bytes: atoms, key atoms and symbols, which live as long as the engine
-  (HeapPermanentBytes), and shapes with the key, flag and hash arrays they own, freed with their prototype or, for a
-  dictionary shape, its object. Delta is what was allocated (negative: freed). A charge that takes the heap over
-  HeapCeiling asks for a collection: the next nursery allocation runs it; a permanent charge that alone passes the
-  ceiling, which no collection of the engine can undo, marks the refusal at once (GCLimitHook), once the engines that
-  wait under the same limit have made what room they can. Never collects the engine or allocates }
+  { a dynamic array's header (its reference count and length) and its block }
+  DYN_ARRAY_BYTES = 2 * SizeOf(PtrInt) + NATIVE_BLOCK_OVERHEAD;
+{ what a dynamic array or a string of Len elements takes outside the heap }
+function DynBytes(Len, ElemSize: SizeInt): Int64; inline;
+{ The engine's native memory for property keys, object layouts and the FFI's records, held outside the heap and charged
+  against HeapCeiling with the external bytes: atoms, key atoms, symbols and most of the FFI's records (Goccia.FFI),
+  which live as long as the engine (HeapPermanentBytes), and shapes with the key, flag and hash arrays they own, freed
+  with their prototype or, for a dictionary shape, its object. Delta is what was allocated (negative: freed). A charge
+  that takes the heap over HeapCeiling asks for a collection: the next nursery allocation runs it; a permanent charge
+  that alone passes the ceiling, which no collection of the engine can undo, marks the refusal at once (GCLimitHook),
+  once the engines that wait under the same limit have made what room they can. Never collects the engine or allocates }
 procedure HeapNativeCharge(Delta: Int64; Permanent: Boolean);
 function HeapNativeBytes: Int64;
 function HeapPermanentBytes: Int64;
@@ -4580,10 +4584,8 @@ threadvar
 const
   { a shape record and its entry in AllShapes }
   SHAPE_RECORD_BYTES = SizeOf(TShape) + NATIVE_BLOCK_OVERHEAD + SizeOf(PShape);
-  { a dynamic array's header (its reference count and length) and its block }
-  DYN_ARRAY_BYTES = 2 * SizeOf(PtrInt) + NATIVE_BLOCK_OVERHEAD;
 
-function DynBytes(Len, ElemSize: SizeInt): Int64; inline;
+function DynBytes(Len, ElemSize: SizeInt): Int64;
 begin
   if Len = 0 then Result := 0 else Result := Int64(Len) * ElemSize + DYN_ARRAY_BYTES;
 end;

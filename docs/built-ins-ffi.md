@@ -173,7 +173,7 @@ Non-null values must be strings containing well-formed UTF-16 without embedded N
 
 ## Variadic Native Calls
 
-Set `variadic: true` on a bound native-function signature and pass exactly one `FFI.varargs(types, values)` marker after the ordinary fixed arguments. The type and value arrays must have equal lengths. GocciaScript validates and plans the complete call before entering native code.
+Set `variadic: true` on a bound native-function signature and pass exactly one `FFI.varargs(types, values)` marker after the ordinary fixed arguments. The type and value arrays must have equal lengths, of at most 64. GocciaScript validates and plans the complete call before entering native code.
 
 ```javascript
 const sum = library.bind("sum_values", {
@@ -250,6 +250,7 @@ A callback cannot tell which of the two its caller expects, and the wrong one en
 - At most 64 persistent or call-scoped callbacks may be active in the process at once. Closing a persistent handle or returning from a call-scoped callback releases its slot.
 - Structures and unions support at most 256 fields, descriptor nesting is limited to 32 levels, and one aggregate may occupy at most 65,536 bytes.
 - An engine makes at most 16,777,216 bound functions and function pointers, and at most 16,777,216 fields across its structures, unions and arrays, where every element of an array counts as one. Nothing gives them back, so define a type once and keep it. Past either limit, `bind`, whatever makes a function pointer, `FFI.struct`, `FFI.union` and `FFI.array` throw a `RangeError`.
+- What the engine keeps for a script's FFI counts against [`--max-memory`](permissions.md#limits-and-units): each open library, bound function, function pointer, type and list of variadic types until the engine ends, also after `close()`. Closing a callback gives back its signature; about 50 bytes of a persistent one stay. A structure, union or array also keeps a record for each pointer written into it, until it is collected. What does not fit throws the memory `RangeError`. Memory that C allocates is not counted: the engine does not see it.
 - FFI remains an unsafe runtime opt-in. Lifetime and thread guards prevent the documented engine-side hazards but cannot make arbitrary native code memory-safe.
 
 ## Related Documentation

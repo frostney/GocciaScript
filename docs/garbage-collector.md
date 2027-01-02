@@ -24,7 +24,7 @@ immediates, and only a value tagged as a pointer refers to a cell ([Engine desig
 | Old space, small | Cells of up to 16,384 bytes, rounded up to one of 22 size classes, in 256 KiB pages per class | Marked and swept by a major collection; a freed cell goes on its class's free list |
 | Old space, large | Cells over 16,384 bytes, each its own block | Marked and swept; a dead one is freed at once |
 | Permanent | Atoms (interned property keys), key atoms (symbol keys, private names, engine slots), symbols and a few engine-owned cells (`cfPermanent`) | Never collected; freed with the heap. Charged against the [memory ceiling](#memory-ceiling) |
-| Outside the heap | Shapes, function templates and bytecode, the atom table, WeakMap and WeakSet tables, SharedArrayBuffer blocks, compiled RegExp patterns | Owned by their units; shapes and the patterns no RegExp uses are freed by a major collection ([below](#prototypes-and-shapes), [Memory Ceiling](#memory-ceiling)), and both are charged against the ceiling while they live |
+| Outside the heap | Shapes, function templates and bytecode, the atom table, WeakMap and WeakSet tables, SharedArrayBuffer blocks, compiled RegExp patterns, what the [FFI](built-ins-ffi.md#limits) keeps for a script | Owned by their units; shapes and the patterns no RegExp uses are freed by a major collection ([below](#prototypes-and-shapes), [Memory Ceiling](#memory-ceiling)). Shapes, patterns and the FFI's records are charged against the ceiling while they live |
 
 The default nursery is 8 MiB (`EngineNurseryBytes`, used by `EngineInit` and so by `TGocciaEngine`). A larger one
 promotes fewer cells that die soon after and runs fewer instructions, but costs time on code that allocates a lot: 32 MiB
@@ -247,9 +247,11 @@ buffers of `Array.prototype.join`, `JSON.stringify` and `String.prototype.replac
 host keeps because of the script until the engine ends (`HeapKeepForHost`), such as printed lines. And it charges
 its own structures for keys and layouts (`HeapNativeCharge`): atoms, key atoms and symbols, which live as long as the
 engine (`HeapPermanentBytes`), and each shape's record and the key, flag and hash arrays it owns (`ShapeRecharge`),
-given back when the shape is freed. The built-ins' share of these and of old space sets the smallest ceiling a
-short script runs under: on darwin-arm64 about 0.95 MiB for one that uses neither Temporal, Intl nor the web
-platform's deferred globals, which are set up on their first use
+given back when the shape is freed. The same counter takes what the [FFI](built-ins-ffi.md#limits) keeps for a
+script (`CountRecord` in `Goccia.FFI`): most of it until the engine ends, a callback's signature until it is closed
+and the note of which library a struct's pointers came from until the struct is freed. The built-ins' share of these
+and of old space sets the smallest ceiling a short script runs under: on darwin-arm64 about 0.95 MiB for one that
+uses neither Temporal, Intl nor the web platform's deferred globals, which are set up on their first use
 ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md),
 [ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)), about 1.3 MiB once it uses Temporal, and about
 1.93 MiB with that deferred set-up off (`GOCCIA_LAZY_SETUP=0`).
