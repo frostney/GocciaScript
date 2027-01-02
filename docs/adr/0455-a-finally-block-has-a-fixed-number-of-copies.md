@@ -21,13 +21,13 @@ A limit on nesting would refuse programs that Node runs, and would not help a la
 
 **Ways that go through the next `finally` block as well go there together**, with their value and number, when there is more than one. So what follows the blocks of a nest grows with the number of jumps, not with that number times the depth.
 
-**A compile whose code arrays alone are larger than the memory limit ends in the out-of-memory error.** A `RangeError` is the answer to code that still grows too large, such as thousands of `return`s that each close a hundred iterators.
+**A compile whose code arrays alone need more than the memory limit ends in the out-of-memory error.** Near the limit an array grows by what is left, not to twice its length, so code that fits is not refused. A `RangeError` is the answer to code that still grows too large, such as thousands of `return`s that each close a hundred iterators.
 
 ## Consequences
 
 - An ordinary `try`/`finally` left by up to two jumps compiles to the same instructions as before. Each further jump runs 4 instructions more, and 2 for each comparison that finds its way: none when all these jumps go the same way.
-- Where the block holds another `finally`, its normal end and a throw run 3 instructions more, and a jump 6 and the comparisons.
+- Where the block holds another `finally`, its normal end and a throw run up to 3 instructions more, and a jump 6 and the comparisons.
 - The interpreter, the optimizer, the JIT, the verifier and the liveness analysis are unchanged, and the `.gbc` format version stays.
 - Whether a block holds another `finally` statement is a scan of it that stops at the first one, so the scans of a nest read each node once.
 - An error that an iterator's close or a disposal throws after a shared copy is located at the first of the jumps that go that way.
-- A `for-of` loop's iterator close and a `using` block's disposal are still emitted at each jump out of them. Their size does not depend on the source, so this code grows with the number of jumps times the loops they leave, and the memory limit ends it.
+- The instructions that close a `for-of` loop's iterator, dispose of a `using` block's resources or leave a `try` without a `finally` are still emitted at each jump out of them. Their size does not depend on the source, so this code grows with the number of jumps times the statements they leave, and the memory limit ends it.

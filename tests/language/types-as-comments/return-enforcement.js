@@ -305,6 +305,37 @@ describe("the value checked is the one the caller gets", () => {
     expect(seen).toEqual([0, 1, 2, 3, 5, 0, 0, 1, 2, 3, 4]);
   });
 
+  test("an iterator that fails to close is located at the first of the returns that go on together", () => {
+    const unclosable = { [Symbol.iterator]: () => ({ next: () => ({ done: false }), return: () => 1 }) };
+    const run = (n): number => {
+      try {
+        for (const _ of unclosable) {
+          try {
+            if (n === 0) null.missing;
+            if (n === 1) return n;
+            if (n === 2) return n;
+            if (n === 3) return n;
+          } finally {
+            try { n += 0; } finally { n += 0; }
+          }
+        }
+      } finally {
+        try { n += 0; } finally { n += 0; }
+      }
+      return 0;
+    };
+    const line = (n) => {
+      try {
+        run(n);
+      } catch (error) {
+        return Number(error.stack.match(/at run .*?:(\d+):\d+/)[1]);
+      }
+    };
+    const first = line(0) + 1;
+
+    expect([1, 2, 3].map(line)).toEqual([first, first, first]);
+  });
+
   test("the function's own catch does not see the failed check", () => {
     const seen = [];
     const f = (): number => {

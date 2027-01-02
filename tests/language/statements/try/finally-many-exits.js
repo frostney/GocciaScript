@@ -142,6 +142,29 @@ describe("a finally block with many jumps through it", () => {
   });
 });
 
+describe("the place of an error thrown after a finally block that jumps share", () => {
+  const lineIn = (run, n) => {
+    try {
+      run(n);
+    } catch (error) {
+      return Number(error.stack.match(/at run .*?:(\d+):\d+/)[1]);
+    }
+  };
+
+  test("is not a jump that was not taken", () => {
+    const run = (n) => {
+      using resource = { [Symbol.dispose]() { throw new TypeError("disposed"); } };
+      try {
+        if (n === 1) return n;
+      } finally {
+        try { n += 0; } finally { n += 0; }
+      }
+    };
+
+    expect(lineIn(run, 0)).toBeGreaterThan(lineIn(run, 1));
+  });
+});
+
 describe("a finally block inside a finally block", () => {
   const nest = (way, seen) => {
     for (const round of [1, 2]) {

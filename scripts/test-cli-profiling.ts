@@ -1441,8 +1441,9 @@ export function verifyFinallyCodeBound(): void {
         const file = join(tmp, "nest.js");
         const output = join(tmp, "nest.json");
         // GOCCIA_LAZY=0: the functions inside are compiled too, called or not.
+        // The limit ends a compile whose code doubles with each level early.
         writeFileSync(file, `const f = (a) => { ${source(n)} };\nf(0);\n`);
-        const proc = spawnSync([resolve(RUNNER), file, "--profile=compile", `--profile-output=${output}`],
+        const proc = spawnSync([resolve(RUNNER), file, "--profile=compile", `--profile-output=${output}`, "--max-memory=256MiB"],
           { stdout: "pipe", stderr: "pipe", timeout: 120_000, env: { ...process.env, GOCCIA_LAZY: "0" } });
         if (proc.exitCode !== 0) throw new Error(`${what} (${n}) exited ${proc.exitCode}: ${proc.stderr.toString()}`);
         const functions: CompileFunction[] = JSON.parse(readFileSync(output, "utf-8")).compile.functions;
@@ -1451,6 +1452,12 @@ export function verifyFinallyCodeBound(): void {
       if (!(small > 30) || large > small * 2.2)
         throw new Error(`${what}: twice the source must give at most 2.2 times the code, got ${small} -> ${large} instructions`);
     }
+    // 1,080,000 statements of 1 instruction each are 16.5 MiB of code. They fit under 20 MiB, which twice their
+    // length would not.
+    const fits = join(tmp, "fits.js");
+    writeFileSync(fits, `const f = (a) => { ${"a=a+1;".repeat(1_080_000)} return a; };\nf(1);\n`);
+    const fit = spawnSync([resolve(RUNNER), fits, "--max-memory=20MiB"], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    if (fit.exitCode !== 0) throw new Error(`16.5 MiB of code under --max-memory=20MiB: ${fit.stderr.toString().slice(0, 2000)}`);
     // Each return closes the iterators of 150 loops.
     const file = join(tmp, "over.js");
     writeFileSync(file, `const f = (a) => { ${nest(150, "for (const x of a) { ", "}", returns(8_000))} };\nf([]);\n`);

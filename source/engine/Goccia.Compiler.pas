@@ -1348,7 +1348,7 @@ const
   INSTRUCTION_BYTES = SizeOf(QWord) + 2 * SizeOf(Integer);   { an instruction's in Code, Lines and Cols }
 
 function TCompiler.Emit(I: QWord): Integer;
-var T: PFuncTemplate; Live: Integer;
+var T: PFuncTemplate; Live: Integer; Room: Int64;
 begin
   T := FS.Tpl;
   { an await only suspends an async function: one anywhere else would end its frame without a completion (as a
@@ -1376,11 +1376,13 @@ begin
   if FS.Discards > 0 then NoteTempWrite(I);
   if T^.CodeLen >= Length(T^.Code) then
   begin
-    { a compile takes its memory outside the heap: one whose code alone is over the engine's limit ends here }
-    Inc(CodeBytes, Int64(T^.CodeLen + 64) * INSTRUCTION_BYTES);
-    if (HeapCeiling > 0) and (CodeBytes > HeapCeiling) then
-      raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
-    SetLength(T^.Code, T^.CodeLen * 2 + 64);
+    { a compile takes its memory outside the heap: one whose code alone is over the engine's limit ends here. Near the
+      limit the arrays grow by what it leaves, not to twice their length }
+    Room := T^.CodeLen + 64;
+    if HeapCeiling > 0 then Room := Min(Room, (HeapCeiling - CodeBytes) div INSTRUCTION_BYTES);
+    if Room <= 0 then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
+    Inc(CodeBytes, Room * INSTRUCTION_BYTES);
+    SetLength(T^.Code, T^.CodeLen + Room);
     SetLength(T^.Lines, Length(T^.Code));
     SetLength(T^.Cols, Length(T^.Code));
   end;
@@ -7894,7 +7896,24 @@ end;
   several that go through that one go to its shared copy together, with their tokens, so that the code after the
   blocks of a nest grows with the number of jumps and not with that number times the depth }
 procedure TCompiler.EmitFinallyExits(const Left: TFinallyInfo; TokReg: Integer);
-var Ways: TFinallyExits; N, Through, Next, I: Integer;
+var Ways: TFinallyExits; N, Through, Next, I, SavedLine, SavedCol: Integer;
+
+  { whether A stands before B in the source }
+  function Before(const A, B: TFinallyExit): Boolean;
+  begin
+    Result := (A.Line < B.Line) or ((A.Line = B.Line) and (A.Col < B.Col));
+  end;
+
+  { the code from here on is at the place of the first in the source of the ways Lo .. Hi - 1 }
+  procedure Locate(Lo, Hi: Integer);
+  var I, First: Integer;
+  begin
+    First := Lo;
+    for I := Lo + 1 to Hi - 1 do
+      if Before(Ways[I], Ways[First]) then First := I;
+    FS.CurLine := Ways[First].Line;
+    FS.CurCol := Ways[First].Col;
+  end;
 
   procedure Sort(Lo, Hi: Integer);
   var I, J, P: Integer; T: TFinallyExit;
@@ -7939,8 +7958,7 @@ var Ways: TFinallyExits; N, Through, Next, I: Integer;
     end
     else if Hi - Lo > 1 then
     begin
-      FS.CurLine := Ways[Lo].Line;
-      FS.CurCol := Ways[Lo].Col;
+      Locate(Lo, Hi);
       EmitFinallyUnwind(Next + 1, -1, Ways[Lo]);
       Emit(Ins(opEndTry, 0, 0, 0));
       EnterSharedFinally(Next, Left.ExcReg);
@@ -7952,8 +7970,7 @@ var Ways: TFinallyExits; N, Through, Next, I: Integer;
     end
     else
     begin
-      FS.CurLine := Ways[Lo].Line;
-      FS.CurCol := Ways[Lo].Col;
+      Locate(Lo, Hi);
       if Ways[Lo].Token > EXIT_RETURN then LeaveTo(Ways[Lo], -1) else LeaveTo(Ways[Lo], Left.ExcReg);
     end;
   end;
@@ -7965,14 +7982,15 @@ begin
   N := 1;
   for I := 1 to High(Ways) do
     if Ways[I].Token <> Ways[N - 1].Token then begin Ways[N] := Ways[I]; Inc(N); end
-    else if (Ways[I].Line < Ways[N - 1].Line) or
-            ((Ways[I].Line = Ways[N - 1].Line) and (Ways[I].Col < Ways[N - 1].Col)) then Ways[N - 1] := Ways[I];
+    else if Before(Ways[I], Ways[N - 1]) then Ways[N - 1] := Ways[I];
   { the ways that leave the most come first }
   Next := FS.TryCount - 1;
   while (Next >= 0) and not Assigned(FS.Tries[Next].Block) do Dec(Next);
   Through := 0;
   while (Through < N) and (DepthOf(Ways[Through]) <= Next) do Inc(Through);
+  SavedLine := FS.CurLine; SavedCol := FS.CurCol;
   Choose(0, N);
+  FS.CurLine := SavedLine; FS.CurCol := SavedCol;
 end;
 
 procedure TCompiler.CompileTry(S: TGocciaTryStatement);
