@@ -2,14 +2,18 @@
 /**
  * test-cli-ffi-library-unload.ts
  *
- * When a native library a script opened is unloaded, checked from outside the
- * process: what goes wrong here goes wrong after the script has finished.
+ * When a native library a script opened is unloaded, and what C still does when
+ * the process ends, checked from outside the process: what goes wrong here goes
+ * wrong after the script has finished.
  *
  * The fixture library keeps a value for the script's thread, whose cleanup
  * function the C library runs when that thread ends. With the library unloaded
  * by then, the process crashes (#3971). A run of two scripts gives each a
  * thread of its own on every platform; the only script of a run has the main
  * thread on macOS, where no cleanup function runs.
+ *
+ * C writes what it printed to a pipe only when the process ends through the C
+ * library, which also runs a library's end function (#4067).
  *
  * Needs the FFI fixture library (./fixtures/ffi/build.sh; the CI cli job
  * builds it). Run from the repository root:
@@ -25,8 +29,6 @@ import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { spawnSync } from "./test-cli/spawn";
 
 const OPEN = `const library = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);`;
-/** ARM Linux: Free Pascal ends the process without running a library's own end function (#4067). */
-const RUNS_END_FUNCTIONS = !(process.platform === "linux" && process.arch === "arm64");
 const KEEP_VALUE = `if (!library.bind("ffi_keep_thread_value", { args: [], returns: "bool" })()) throw new Error("no thread value");`;
 
 const scratch = mkdtemp("goccia-ffi-library-unload-");
@@ -61,13 +63,20 @@ try {
     [
       "fixture: thread value cleaned up",
       "fixture: thread value cleaned up",
-      ...(RUNS_END_FUNCTIONS ? ["fixture: unloaded"] : []),
+      "fixture: unloaded",
     ],
   );
   expectLines(
     "a closed library nothing was taken from",
     run("untouched", [`${OPEN} library.close(); console.log("script: closed");`]),
     ["fixture: unloaded", "script: closed"],
+  );
+  const PRINT = `if (!library.bind("ffi_print_line", { args: ["utf8string"], returns: "bool" })("fixture: printed by C")) throw new Error("not printed");`;
+  // Whether C writes its buffer before or after the end function is its own choice.
+  expectLines(
+    "a line C printed",
+    run("printed", [`${OPEN} ${PRINT}`]).sort(),
+    ["fixture: printed by C", "fixture: unloaded"],
   );
 } finally {
   clean(scratch);
