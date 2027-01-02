@@ -36,6 +36,8 @@ export const makeWall = () => {
     throwBall(x: number, y: number) {
       const [dx, dy] = [x + 14, y - 3];
       const distance = Math.hypot(dx, dy);
+      // The ball starts at (-14, 3), so a throw at that point has no direction.
+      if (distance === 0) return;
       const ball = add(b2.b2_dynamicBody, -14, 3, { x: (dx / distance) * 45, y: (dy / distance) * 45 });
       const shape = b2.b2DefaultShapeDef();
       shape.density = 4;
