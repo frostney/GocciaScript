@@ -10554,6 +10554,55 @@ console.log("Early errors of private names spelled like keywords...");
     assertSyntaxError(`${source}\n`, desc, [], { messageIncludes, line: 1, column });
 }
 
+// -- Private names used before an outer class declares them (#4165) ---------------
+
+console.log("Private names used before an outer class declares them...");
+{
+  // The uses in nested classes are kept once, and a class that ends settles
+  // those of the names it declares. The first one left is the error.
+  const rejected: [string, string, string, number][] = [
+    ["a use left in a nested class before one in the class around it",
+      "class A { m() { class B { n() { this.#a; this.#c; } } this.#d; } #a; }", "c", 48],
+    ["a use in the outer class before one in a nested class",
+      "class A { m() { this.#d; class B { n() { this.#c; } } } }", "d", 23],
+    ["a use in the class around the one that declares the name",
+      "class A { m() { class B { #b; n() { this.#b; } } this.#b; } }", "b", 56],
+    ["a use after the class that declares the name, in a class beside it",
+      "class A { m() { class B { #b; } class C { n() { this.#b; } } } }", "b", 55],
+    ["a name that only a class inside declares after its use",
+      "class A { k = this.#a; m() { return class { j = this.#a; #a; }; } }", "a", 21],
+  ];
+  for (const [desc, source, name, column] of rejected)
+    assertSyntaxError(`${source}\n`, desc, [],
+      { messageIncludes: `Private field '#${name}' must be declared in an enclosing class`, line: 1, column });
+
+  // Each class used to go over the uses in all the classes inside it again. On
+  // x86_64 Linux one read of 96 levels took 1.0 to 1.2 times as long as eight
+  // of 12; going over them at every level, it took 10.9 to 15.4 times. Not
+  // measured on the macOS Intel runner.
+  const tmp = mkdtemp("goccia-private-names-");
+  const growth = (uses: string, members: string) => ({
+    source: `import { parse } from "goccia:ast";
+const many = (count, text) => Array.from({ length: count }, (_, i) => text(i)).join("");
+const prepare = (levels) => "class O { m() { " + "(class { k() { ".repeat(levels) + "[" + ${uses} + "1];" +
+  " } });".repeat(levels) + " } " + ${members} + " }";
+const work = (text) => parse(text, { fileName: "t.js" });`,
+    unit: "levels",
+    run: "read",
+    runs: "reads",
+    args: ["--experimental-ast"],
+  });
+  try {
+    expectGrowsLinearly("uses of one private name in nested classes before its declaration", tmp,
+      growth('many(levels * 40, () => "this.#p, ")', '"#p;"'), 12, { bound: 3, timeout: 180_000 });
+    expectGrowsLinearly("uses of many private names in nested classes before their declarations", tmp,
+      growth('many(levels * 20, (i) => `this.#p${i}, `)', 'many(levels * 20, (i) => `#p${i}; `)'), 12,
+      { bound: 3, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Assertions on a for-in or for-of target (#2674) -----------------------------
 
 console.log("Assertions on a for-in or for-of target...");
