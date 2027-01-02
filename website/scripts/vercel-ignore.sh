@@ -63,6 +63,8 @@ site_paths=(
   ":(top)examples"
   ":(top)scripts/lib/example-commands.ts"
   ":(top)scripts/lib/examples.ts"
+  # What the programs print whose steps the home page shows.
+  ":(top)scripts/library/languages/steps.txt"
   # The WebAssembly host the playground's browser runner shares with the npm
   # package.
   ":(top)packages/gocciascript/src"

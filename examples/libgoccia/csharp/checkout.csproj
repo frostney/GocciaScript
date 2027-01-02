@@ -5,6 +5,9 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- the folder has two programs, and the other one is built with the option AssemblyName=steps -->
+    <StartupObject>Till.Checkout</StartupObject>
+    <StartupObject Condition="'$(AssemblyName)' == 'steps'">Steps</StartupObject>
   </PropertyGroup>
 
   <!-- GOCCIA_DIR names the unpacked package. The library goes beside the program, where .NET looks for it. On Windows

@@ -1,4 +1,4 @@
-// Shows that the program in examples/libgoccia/csharp leaves no memory behind, over many engines on one thread and on many
+// Shows that `checkout` in examples/libgoccia/csharp leaves no memory behind, over many engines on one thread and on many
 // threads that end, that an exception in a function of the program's reaches the script as an error, and that .NET's
 // garbage collector takes nothing that the library still calls. languages-test.sh runs it and gives it what the program
 // prints.
@@ -10,6 +10,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Goccia;
 
 namespace Till;
 
@@ -34,7 +35,7 @@ public static class Memory
             foreach (var thread in threads) thread.Join();
             if (failure != null) throw failure;
         });
-        return Goccia.goccia_shutdown() == Goccia.Ok ? 0 : 1;
+        return Library.goccia_shutdown() == Library.Ok ? 0 : 1;
     }
 
     private static void RunOnce(string expected)
@@ -51,8 +52,8 @@ public static class Memory
     private static void ValuesLetGoOf()
     {
         using var script = new Script();
-        script.Define("held", (engine, _) =>
-            goccia_held_count(engine, out var count, 0) == Goccia.Ok ? count : throw new InvalidOperationException());
+        script.Define("held", arguments =>
+            goccia_held_count(arguments.Engine, out var count, 0) == Library.Ok ? count : throw new InvalidOperationException());
         double Held()
         {
             using var count = script.Run("held.js", "held()");
@@ -60,10 +61,18 @@ public static class Memory
         }
         var before = Held();
         script.Run("functions.js", "globalThis.same = (x) => x; globalThis.later = async (x) => x").Dispose();
-        script.Define("other", (_, _) => 1);
+        script.Define("other", _ => 1);
+        script.Define("nothing", _ => { });
+        using (var nothing = script.Run("nothing.js", "nothing()"))
+            if (script.Text(nothing) != "undefined") throw new InvalidOperationException(script.Text(nothing));
+        script.Define("first", arguments => { arguments.Text(0); });
+        using (var missing = script.Run("missing.js", "try { first() } catch (error) { String(error) }"))
+            if (script.Text(missing) != "TypeError: argument 1 is missing") throw new InvalidOperationException(script.Text(missing));
+        using (var sameFunction = script.Global("same"))
+        using (var laterFunction = script.Global("later"))
         using (var list = script.Json("[1, 2]"))
-        using (var same = script.Call("same", list))
-        using (var promise = script.Call("later", list))
+        using (var same = script.Call(sameFunction, list))
+        using (var promise = script.Call(laterFunction, list))
         using (var later = script.Settled(promise))
             if (script.Text(same) != "1,2" || script.Text(later) != "1,2") throw new InvalidOperationException();
         try { script.Run("error.js", "throw {}").Dispose(); }
@@ -135,7 +144,7 @@ public static class Memory
         script = new Script();
         // a closure that uses nothing of its method is kept by .NET for the whole program
         var calls = 0;
-        HostFunction fail = (_, _) => throw new InvalidOperationException(++calls == 1 ? "no way out" : "again");
+        HostFunction fail = _ => throw new InvalidOperationException(++calls == 1 ? "no way out" : "again");
         Listener listen = (_, _) => calls++;
         script.Define("fail", fail);
         script.OnUnhandledRejection(listen);

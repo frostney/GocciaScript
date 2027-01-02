@@ -8,6 +8,7 @@ import {
   HOSTS,
   OTHER_WAYS_TEXT,
   OTHER_WAYS_TITLE,
+  samplesOf,
   USE_GROUPS,
   USES_TEXT,
   USES_TITLE,
@@ -278,7 +279,7 @@ describe("createSiteMarkdown", () => {
 
     expect(markdown).toContain(`# ${HOME_TITLE}\n\n${HOME_INTRO}\n`);
     for (const { code, output } of [
-      ...EXAMPLE.steps.map(({ sample }) => sample),
+      ...EXAMPLE.steps.flatMap(samplesOf),
       ...HOSTS,
     ] as readonly CodeSample[]) {
       expect(markdown).toContain(`\n${code}\n`);
@@ -294,8 +295,10 @@ describe("createSiteMarkdown", () => {
       }
     }
     for (const text of [
-      `## ${EXAMPLE.title}\n\n${EXAMPLE.text}\n`,
-      ...EXAMPLE.steps.map(({ step }, index) => `\n${index + 1}. ${step}\n`),
+      ...EXAMPLE.languages.map(
+        ({ label, text }) => `### ${label}\n\n${text}\n\n1. `,
+      ),
+      ...EXAMPLE.steps.map(({ title }, index) => `\n${index + 1}. ${title}\n`),
       `### ${OTHER_WAYS_TITLE}\n\n${OTHER_WAYS_TEXT}\n`,
       `\n${CONTROLS_TEXT}\n`,
       ...CONTROLS.map(

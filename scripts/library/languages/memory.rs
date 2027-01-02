@@ -1,4 +1,4 @@
-//! Shows that the program in examples/libgoccia/rust leaves no memory behind, over many engines on one thread and on many
+//! Shows that `checkout` in examples/libgoccia/rust leaves no memory behind, over many engines on one thread and on many
 //! threads that end, and that a panic in a function of the program's reaches the script as an error. languages-test.sh
 //! runs it and gives it what the program prints.
 
@@ -6,7 +6,7 @@
 #[allow(dead_code)]
 mod program;
 
-use program::{checkout, Script};
+use program::{checkout, script::Script};
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::{env, fs, panic, rc::Rc, thread};
@@ -27,7 +27,7 @@ fn run_once(expected: &str) {
     assert_eq!(*printed.borrow(), expected);
 }
 
-extern "C" {
+unsafe extern "C" {
     fn goccia_held_count(engine: u64, count: *mut i64, error: *mut *mut c_void) -> i32;
 }
 
@@ -35,19 +35,25 @@ extern "C" {
 fn values_let_go_of() {
     let script = Script::new().unwrap();
     script
-        .define("held", |engine, _| {
+        .define("held", |arguments| {
             let mut count = 0;
-            assert_eq!(unsafe { goccia_held_count(engine, &mut count, std::ptr::null_mut()) }, 0);
+            assert_eq!(unsafe { goccia_held_count(arguments.engine, &mut count, std::ptr::null_mut()) }, 0);
             Ok(count as f64)
         })
         .unwrap();
     let held = || script.number(&script.run("held.js", "held()").unwrap()).unwrap();
     let before = held();
     script.run("functions.js", "globalThis.same = (x) => x; globalThis.later = async (x) => x").unwrap();
-    script.define("other", |_, _| Ok(1.0)).unwrap();
+    script.define("other", |_| Ok(1.0)).unwrap();
+    script.define("nothing", |_| Ok(())).unwrap();
+    assert_eq!(script.text(&script.run("nothing.js", "nothing()").unwrap()).unwrap(), "undefined");
+    script.define("first", |arguments| arguments.text(0).map(|_| ())).unwrap();
+    let missing = script.run("missing.js", "try { first() } catch (error) { String(error) }").unwrap();
+    assert_eq!(script.text(&missing).unwrap(), "TypeError: argument 1 is missing");
+    drop(missing);
     let list = script.json("[1, 2]").unwrap();
-    assert_eq!(script.text(&script.call("same", &list).unwrap()).unwrap(), "1,2");
-    assert_eq!(script.text(&script.settled(&script.call("later", &list).unwrap()).unwrap()).unwrap(), "1,2");
+    assert_eq!(script.text(&script.call(&script.global("same").unwrap(), &list).unwrap()).unwrap(), "1,2");
+    assert_eq!(script.text(&script.settled(&script.call(&script.global("later").unwrap(), &list).unwrap()).unwrap()).unwrap(), "1,2");
     assert!(script.run("error.js", "throw {}").is_err());
     for (promise, message) in [
         ("Promise.reject(new Error('no'))", "Error: no"),
@@ -105,7 +111,7 @@ fn panic_in_a_callback() {
         })
         .unwrap();
     script
-        .define("fail", move |_, _| {
+        .define("fail", move |_| -> Result<(), _> {
             let _kept = &counted;
             panic!("no way out");
         })

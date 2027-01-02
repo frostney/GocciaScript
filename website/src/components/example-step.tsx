@@ -9,17 +9,20 @@ export function ExampleStep({
   number,
   step,
   sample,
+  others,
 }: {
   number: number;
   step: string;
   sample: CodeSample;
+  /** The same step in other languages, for a switch. */
+  others?: readonly CodeSample[];
 }) {
   return (
     <VStack gap={3}>
       <Heading level={3}>
         {number}. {step}
       </Heading>
-      <CodePanel sample={sample} />
+      <CodePanel sample={sample} others={others} />
     </VStack>
   );
 }

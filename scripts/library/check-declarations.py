@@ -151,6 +151,7 @@ def read_rust(text, path):
                           lambda name, given, result:
                           declared.functions.add(name, (type_of(result or "()"), parameters(given)))), path)
 
+    text = take(text, r"^#!\[allow\(dead_code\)\]$", lambda: None)
     text = take(text, r"^use [^;]+;", lambda: None)
     text = take(text, r"^#\[derive\([\w, ]+\)\]$", lambda: None)
     text = take(text, r"^pub type (\w+) = (\w+);", lambda name, kind: declared.names.add(name, type_of(kind)))
@@ -162,7 +163,7 @@ def read_rust(text, path):
 
     text = take(text, r"^pub const (\w+): (\w+) = (\d+);", constant)
     text = take(text, r"^pub type (\w+) =\s+extern \"C\" fn\((.*?)\)(?: -> (\w+))?;", callback)
-    text = take(text, r"^#\[link\(name = \"goccia\"\)\]\s*extern \"C\" \{(.*?)^\}", functions)
+    text = take(text, r"^#\[link\(name = \"goccia\"\)\]\s*unsafe extern \"C\" \{(.*?)^\}", functions)
     nothing_left(text, path)
     return declared
 
@@ -211,13 +212,13 @@ def read_csharp(text, path):
     text = take(text, r"\[StructLayout\(LayoutKind\.Sequential\)\]\s*public struct (\w+)\s*\{(.*?)\}", struct)
     text = take(text, r"public const u?int (\w+) = (\d+);",
                 lambda name, value: declared.constants.add("GOCCIA_" + snake(name).upper(), int(value)))
-    text = take(text, r"private const string Library = \"goccia\";", lambda: None)
+    text = take(text, r"private const string Name = \"goccia\";", lambda: None)
     text = take(text, r"\[UnmanagedFunctionPointer\(CallingConvention\.Cdecl\)\]\s*public delegate (\w+) (\w+)\((.*?)\);",
                 callback)
-    text = take(text, r"\[DllImport\(Library, CallingConvention = CallingConvention\.Cdecl\)\]\s*"
+    text = take(text, r"\[DllImport\(Name, CallingConvention = CallingConvention\.Cdecl\)\]\s*"
                 r"public static extern (\w+) (\w+)\((.*?)\);",
                 lambda result, name, given: declared.functions.add(name, (type_of(result), parameters(given))))
-    text = take(text, r"public static class Goccia\s*\{\s*\}", lambda: None)
+    text = take(text, r"public static class Library\s*\{\s*\}", lambda: None)
     nothing_left(text, path)
     return declared
 
@@ -302,14 +303,14 @@ BREAKS = {
         ("an array with another one's length", "SizeParamIndex = 4", "SizeParamIndex = 0", "how long this array is"),
         ("a number that .NET converts", "nuint sourceLength, int kind",
          "nuint sourceLength, [MarshalAs(UnmanagedType.I1)] int kind", "MarshalAs"),
-        ("a result that is only read", "out Value result, out nint error);\n\n    [DllImport(Library, CallingConvention = "
+        ("a result that is only read", "out Value result, out nint error);\n\n    [DllImport(Name, CallingConvention = "
          "CallingConvention.Cdecl)]\n    public static extern int goccia_pending_state", "in Value result, out nint "
-         "error);\n\n    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]\n    public static extern int "
+         "error);\n\n    [DllImport(Name, CallingConvention = CallingConvention.Cdecl)]\n    public static extern int "
          "goccia_pending_state", "goccia_run"),
         ("an argument that is written to", "in Value reason", "out Value reason", "goccia_rejection"),
-        ("a function declared twice", "    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]\n    public "
-         "static extern void goccia_free(nint memory);\n", "    [DllImport(Library, CallingConvention = "
-         "CallingConvention.Cdecl)]\n    public static extern void goccia_free(int memory);\n    [DllImport(Library, "
+        ("a function declared twice", "    [DllImport(Name, CallingConvention = CallingConvention.Cdecl)]\n    public "
+         "static extern void goccia_free(nint memory);\n", "    [DllImport(Name, CallingConvention = "
+         "CallingConvention.Cdecl)]\n    public static extern void goccia_free(int memory);\n    [DllImport(Name, "
          "CallingConvention = CallingConvention.Cdecl)]\n    public static extern void goccia_free(nint memory);\n",
          "goccia_free is declared twice"),
         ("a line it cannot read", "public const int Ok = 0;", "public const int Ok = 0;\npublic static byte x;",

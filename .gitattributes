@@ -34,5 +34,5 @@ scripts/test262-patches/*.patch -text
 
 # scripts/test-examples.ts compares what the examples print, and the bundler prints the sizes of files.
 examples/** text=auto eol=lf
-# scripts/library/package-test.sh compares it with what a program prints
-scripts/library/languages/expected.txt text eol=lf
+# scripts/library/package-test.sh compares these with what the programs print
+scripts/library/languages/*.txt text eol=lf

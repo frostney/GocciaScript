@@ -88,7 +88,7 @@ describe("what the site says GocciaScript is", () => {
       GOCCIASCRIPT_SUMMARY,
       GOCCIASCRIPT_META_DESCRIPTION,
       EXAMPLE.title,
-      EXAMPLE.text,
+      ...EXAMPLE.languages.map(({ text }) => text),
       OTHER_WAYS_TEXT,
       CONTROLS_TEXT,
       USES_TEXT,
@@ -133,15 +133,14 @@ describe("what the site says GocciaScript is", () => {
       /engine to embed.+Free Pascal.+shared library.+add your own functions.+choose.+sandbox mode.+AI agents.+example of what you can build/,
     );
     // On the home page it is one of the things to build, and the last.
-    const { steps, ...example } = EXAMPLE;
     for (const text of [
       HOME_TITLE,
       HOME_INTRO,
-      example.title,
-      example.text,
+      EXAMPLE.title,
+      ...EXAMPLE.languages.map(({ text }) => text),
       OTHER_WAYS_TEXT,
       CONTROLS_TEXT,
-      ...steps.map(({ step }) => step),
+      ...EXAMPLE.steps.map(({ title }) => title),
       ...CONTROLS.map(({ text }) => text),
       USES_TEXT,
       ...USE_GROUPS.filter(({ id }) => id !== "agents").flatMap((group) =>
@@ -169,7 +168,7 @@ describe("what the site says GocciaScript is", () => {
 test("every page of the site a link of the home page names is there", () => {
   for (const target of [
     ...[
-      EXAMPLE.text,
+      ...EXAMPLE.languages.map(({ text }) => text),
       OTHER_INSTALLS,
       ...CONTROLS.map(({ more }) => more),
       ...USES.map(({ text }) => text),

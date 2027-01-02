@@ -1,4 +1,7 @@
-//! What this program uses of goccia.h, written by hand. The names, the order and the types are the header's.
+//! What `script.rs` uses of goccia.h, written by hand. The names, the order and the types are the header's.
+
+// a program needs only some of it
+#![allow(dead_code)]
 
 use std::ffi::{c_char, c_void};
 
@@ -47,7 +50,7 @@ pub type Rejection =
     extern "C" fn(engine: Engine, data: *mut c_void, reason: *const Value, error: *mut *mut Error) -> Status;
 
 #[link(name = "goccia")]
-extern "C" {
+unsafe extern "C" {
     pub fn goccia_interface_version() -> u32;
     pub fn goccia_free(memory: *mut c_void);
     pub fn goccia_error_free(error: *mut Error);
@@ -72,6 +75,13 @@ extern "C" {
     pub fn goccia_run_pending(engine: Engine, timeout_ms: i64, error: *mut *mut Error) -> Status;
     pub fn goccia_unref(value: Value) -> Status;
     pub fn goccia_new_number(engine: Engine, number: f64, result: *mut Value, error: *mut *mut Error) -> Status;
+    pub fn goccia_new_string(
+        engine: Engine,
+        text: *const c_char,
+        text_length: usize,
+        result: *mut Value,
+        error: *mut *mut Error,
+    ) -> Status;
     pub fn goccia_parse_json(
         engine: Engine,
         json: *const c_char,

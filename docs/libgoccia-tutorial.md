@@ -274,7 +274,7 @@ The first line is the result of the script, which is the promise itself. While y
 
 ## The same in Rust, C# and Nim
 
-The download has a bigger version of the shop for three more languages, and for C too. It calls functions of the script, handles an error, and waits for a timer and a promise. Each program has a small layer that lets go of values and turns errors into the language's own, so you can start from that.
+The download has a bigger version of the shop for three more languages, and for C too. It calls functions of the script, handles an error, and waits for a timer and a promise. In these languages, the program stands on a small layer that lets go of values and turns errors into the language's own. It is a file of its own, `script.rs`, `Script.cs` or `scripting.nim`, and its first lines say what to copy into your program.
 
 They need to know where the library is. On Linux and macOS:
 
@@ -293,13 +293,10 @@ set GOCCIA_DIR=%CD%\libgoccia
 With that layer, giving the script a function looks like this:
 
 ```rust
-script.define("price", |engine, arguments| {
-    let name = arguments.first().ok_or("price needs a name")?;
-    match to_text(engine, *name).map_err(|failure| failure.message)?.as_str() {
-        "tea" => Ok(3.25),
-        "cup" => Ok(5.5),
-        name => Err(format!("no price for {name}")),
-    }
+script.define("price", |arguments| match arguments.text(0)?.as_str() {
+    "tea" => Ok(3.25),
+    "cup" => Ok(5.5),
+    name => Err(format!("no price for {name}").into()),
 })?;
 ```
 
@@ -320,15 +317,11 @@ nobody handled TypeError: no price for milk
 ### C\#
 
 ```csharp
-script.Define("price", (engine, arguments) =>
+script.Define("price", arguments => arguments.Text(0) switch
 {
-    if (arguments.Length == 0) throw new ArgumentException("price needs a name");
-    return Script.ToText(engine, arguments[0]) switch
-    {
-        "tea" => 3.25,
-        "cup" => 5.5,
-        var name => throw new ArgumentException($"no price for {name}"),
-    };
+    "tea" => 3.25,
+    "cup" => 5.5,
+    var name => throw new ArgumentException($"no price for {name}"),
 });
 ```
 
@@ -341,12 +334,12 @@ dotnet run --project libgoccia/examples/csharp
 ### Nim
 
 ```nim
-script.define "price", proc (engine: Engine, arguments: openArray[Value]): float =
-  if arguments.len == 0: raise newException(ValueError, "price needs a name")
-  case engine.text(arguments[0])
+script.define "price", proc (arguments: Arguments): float =
+  let name = arguments.text(0)
+  case name
   of "tea": 3.25
   of "cup": 5.5
-  else: raise newException(ValueError, "no price for " & engine.text(arguments[0]))
+  else: raise newException(ValueError, "no price for " & name)
 ```
 
 Run it with [Nim](https://nim-lang.org/install.html) 2. It prints the same lines:

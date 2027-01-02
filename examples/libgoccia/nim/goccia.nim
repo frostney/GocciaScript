@@ -1,4 +1,4 @@
-## What the program uses of goccia.h. Nim compiles to C and includes the header, so the constants are the header's, and
+## What `scripting.nim` uses of goccia.h. Nim compiles to C and includes the header, so the constants are the header's, and
 ## a wrong number of parameters does not compile. GCC before 14 lets a wrong pointer pass: Nim turns its warnings off.
 
 import std/os
@@ -49,6 +49,8 @@ proc goccia_pending_state*(engine: Engine, state: ptr int32, dueMs: ptr int64, e
 proc goccia_run_pending*(engine: Engine, timeoutMs: int64, error: ptr ptr Error): Status
 proc goccia_unref*(value: Value): Status
 proc goccia_new_number*(engine: Engine, number: cdouble, output: ptr Value, error: ptr ptr Error): Status
+proc goccia_new_string*(engine: Engine, text: cstring, textLength: csize_t, output: ptr Value,
+                        error: ptr ptr Error): Status
 proc goccia_parse_json*(engine: Engine, json: cstring, jsonLength: csize_t, output: ptr Value,
                         error: ptr ptr Error): Status
 proc goccia_to_number*(engine: Engine, value: Value, output: ptr cdouble, error: ptr ptr Error): Status

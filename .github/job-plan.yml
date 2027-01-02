@@ -96,6 +96,7 @@ workflows:
     build:
       reads: ["@engine"]
       checks:
+        - examples/embedding/*.pas
         - scripts/generate-preludes.pas
         - scripts/library/generate-interface.pas
         # it writes this page, and its --check compares it
@@ -155,8 +156,9 @@ workflows:
         - logo-dark.svg
         - scripts/cross-engine-report.js
         - scripts/lib/**
-        # the programs of the Examples page
+        # the programs of the Examples page, and those whose steps Home shows, with what they print
         - examples/**
+        - scripts/library/languages/steps.txt
         # the WebAssembly host the site shares with the npm package
         - packages/gocciascript/src/**
         - packages/gocciascript/tsconfig.json
@@ -192,6 +194,8 @@ workflows:
         - website/scripts/ensure-generated-manifest.ts
         - website/scripts/build-examples.ts
         - website/scripts/lib/page-files.ts
+        - website/scripts/lib/program-steps.ts
+        - scripts/library/languages/steps.txt
         - website/src/lib/**
         - website/src/workers/**
         - website/src/__tests__/wasm-*.ts
@@ -211,6 +215,9 @@ workflows:
         - packages/gocciascript/scripts/**
         - packages/gocciascript/src/**
         - packages/gocciascript/tests/**
+        # the example for it, and what that prints
+        - examples/npm-package/**
+        - scripts/library/languages/steps.txt
         # the code of the website's WebAssembly page, which the tests run, and its imports
         - website/tsconfig.json
         - website/src/lib/format-memory.ts
@@ -310,7 +317,13 @@ workflows:
       # embedding-examples-test.py compiles and runs the guides' programs; a step runs native-call-arguments.js under
       # --gc-stress in each tier
       # guide-test.py follows the pages about the library
-      checks: [docs/embedding.md, docs/late-modules.md, docs/libgoccia.md, docs/libgoccia-tutorial.md, tests/built-ins/Goccia/gc/dropped-value/native-call-arguments.js]
+      checks:
+        - docs/embedding.md
+        - docs/late-modules.md
+        - docs/libgoccia.md
+        - docs/libgoccia-tutorial.md
+        - examples/embedding/**
+        - tests/built-ins/Goccia/gc/dropped-value/native-call-arguments.js
     platform-build:
       # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test, several-engines-test, sandbox-host-nesting-test and the
       # shared library's C test, which use what this job builds

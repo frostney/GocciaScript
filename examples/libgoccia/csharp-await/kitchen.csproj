@@ -1,6 +1,6 @@
 <Project>
 
-  <!-- the engine's class and declarations come from the program beside this one -->
+  <!-- the engine's class and its declarations come from the program beside this one -->
   <Import Project="../csharp/checkout.csproj" />
 
   <PropertyGroup>

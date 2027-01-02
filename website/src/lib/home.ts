@@ -1,8 +1,13 @@
 // The words and the code of the home page, shared by the page and its Markdown
-// alternate. The texts have their code and their links in them (inline-text.ts). Every example printed what is shown here when it ran on 0.23.0,
-// but the error for `==` has the words it got in 0.25.0; for an error, the page has its first line, and the runner may add a suggestion
-// and the place in the code. The Pascal samples are parts of one program.
+// alternate. The texts have their code and their links in them
+// (inline-text.ts). The steps of the programs and what they print come from
+// files that CI runs (`scripts/lib/program-steps.ts`). The other examples
+// printed what is shown here when they ran on 0.23.0, but the error for `==`
+// has the words it got in 0.25.0; for an error, the page has its first line,
+// and the runner may add a suggestion and the place in the code.
 
+import programSteps from "@/generated/program-steps.json";
+import type { ProgramSteps } from "../../scripts/lib/program-steps";
 import { GITHUB_REPO_URL } from "./github";
 
 /** A line of output, and what it says about the run. */
@@ -11,11 +16,14 @@ export type OutputLine = {
   tone?: "dimmed" | "passed" | "failed";
 };
 
+/** A language the example's program is in. */
+export type ProgramLanguage = keyof ProgramSteps["programs"];
+
 export type CodeSample = {
   id: string;
   label: string;
   code: string;
-  language: "bash" | "powershell" | "ts" | "python" | "pascal";
+  language: "bash" | "powershell" | "ts" | "python" | ProgramLanguage;
   output?: readonly OutputLine[];
 };
 
@@ -29,71 +37,93 @@ export const TRY = {
 export const INSTALLS =
   "You get `GocciaRunner` for your scripts, `GocciaTestRunner` for your tests and `GocciaREPL` to try things line by line.";
 
-/** A program and a script that use each other's functions, one step at a time.
- *  The steps are parts of one program. */
+const { output, programs } = programSteps as ProgramSteps;
+const SHARED_LIBRARY =
+  "[shared library](/docs/installation#the-shared-library)";
+const TUTORIAL = "/docs/libgoccia-tutorial";
+const inRepository = (file: string) => `${GITHUB_REPO_URL}/blob/main/${file}`;
+
+/** What a program is that uses the library through a wrapper of two files. */
+const withWrapper = (
+  program: string,
+  folder: string,
+  files: [string, string],
+) => {
+  const [wrapper, declarations] = files.map(
+    (file) =>
+      `[\`${file}\`](${inRepository(`examples/libgoccia/${folder}/${file}`)})`,
+  );
+  return `These three steps come from one ${program}. It uses ${wrapper} and ${declarations}, a small wrapper around the ${SHARED_LIBRARY} that you can copy. The [tutorial](${TUTORIAL}#the-same-in-rust-c-and-nim) shows how to build a program with one.`;
+};
+
+/** The languages the example is in, each with a program of its own that does the
+ *  same steps (`examples/`), by name. The first is the one that a visitor sees
+ *  before choosing. */
+const LANGUAGES = [
+  {
+    id: "c",
+    label: "C",
+    text: (program: string) =>
+      `These three steps come from one ${program}, which uses the ${SHARED_LIBRARY}. \`STR\` and \`check\` are two short helpers in the same file. The [tutorial](${TUTORIAL}) shows how to build a program like it.`,
+  },
+  {
+    id: "csharp",
+    label: "C#",
+    text: (program: string) =>
+      withWrapper(program, "csharp", ["Script.cs", "Goccia.cs"]),
+  },
+  {
+    id: "javascript",
+    label: "JavaScript",
+    text: (program: string) =>
+      `These three steps come from one ${program}. It uses the npm package [\`gocciascript\`](https://www.npmjs.com/package/gocciascript), which runs in Node, Bun and the browser. Each \`run\` starts afresh and can't hand a function back to your program, so the last step runs the script's function together with its argument. The [WebAssembly page](/webassembly) explains the rest.`,
+  },
+  {
+    id: "nim",
+    label: "Nim",
+    text: (program: string) =>
+      withWrapper(program, "nim", ["scripting.nim", "goccia.nim"]),
+  },
+  {
+    id: "pascal",
+    label: "Pascal",
+    text: (program: string) =>
+      `These three steps come from one ${program}. The [embedding guide](/docs/embedding) shows how to build yours with Free Pascal.`,
+  },
+  {
+    id: "rust",
+    label: "Rust",
+    text: (program: string) =>
+      withWrapper(program, "rust/src", ["script.rs", "goccia.rs"]),
+  },
+] as const;
+
+/** A program and a script that use each other's functions, one step at a time,
+ *  in several languages. */
 export const EXAMPLE = {
   title: "Your program and a script can call each other",
-  text: "These three steps come from one Free Pascal program. The [embedding guide](/docs/embedding) has complete programs you can build.",
   steps: [
-    {
-      step: "Run a line of JavaScript",
-      sample: {
-        id: "run",
-        label: "Run a line of JavaScript",
-        language: "pascal",
-        code: `Engine := TGocciaEngine.Create;
-Engine.TimeoutMs := 500;
-Engine.ResultForm := grfValue;
-Values := Engine.Values;
-
-Answer := Engine.Run('answer.js', '6 * 7').Value;
-WriteLn(Values.ToText(Answer));`,
-        output: [{ text: "42" }],
-      },
-    },
-    {
-      step: "Give the script one of your functions",
-      sample: {
-        id: "say",
-        label: "Give the script one of your functions",
-        language: "pascal",
-        code: `procedure Say(const AValues: IGocciaValues; AData: Pointer;
-  const AThis: TGocciaHandle;
-  const AArgs: array of TGocciaHandle;
-  var AResult: TGocciaHandle);
-begin
-  if Length(AArgs) = 0 then
-    AValues.ThrowError('TypeError', 'say expects a text');
-  WriteLn('The script says: ', AValues.ToText(AArgs[0]));
-end;
-
-Values.DefineGlobal('say',
-  Values.NewFunction('say', 1, Say, nil, nil));
-
-Engine.Run('say.js', 'say("good morning")');`,
-        output: [{ text: "The script says: good morning" }],
-      },
-    },
-    {
-      step: "Call a function from the script",
-      sample: {
-        id: "shout",
-        label: "Call a function from the script",
-        language: "pascal",
-        code: `Shout := Engine.Run('shout.js',
-  '(text) => text.toUpperCase()').Value;
-Text := Values.Call(Shout, Values.Undefined,
-  [Values.NewString('coffee')]);
-
-WriteLn(Values.ToText(Text));`,
-        output: [{ text: "COFFEE" }],
-      },
-    },
+    { id: "run", title: "Run a line of JavaScript" },
+    { id: "say", title: "Give the script one of your functions" },
+    { id: "shout", title: "Call a function from the script" },
   ],
-} as const satisfies {
-  steps: readonly { step: string; sample: CodeSample }[];
-  [key: string]: unknown;
-};
+  languages: LANGUAGES.map(({ id, label, text }) => ({
+    id,
+    label,
+    text: text(`[${label} program](${inRepository(programs[id].file)})`),
+  })),
+} as const;
+export type ExampleStep = (typeof EXAMPLE.steps)[number];
+
+/** A step in every language, in the order of `EXAMPLE.languages`. */
+export const samplesOf = ({ id, title }: ExampleStep): CodeSample[] =>
+  EXAMPLE.languages.map((language) => ({
+    id: language.id,
+    label: `${title}, in ${language.label}`,
+    language: language.id,
+    code: programs[language.id].steps[id],
+    output: [{ text: output[id] }],
+  }));
 
 /** The engine without a program of your own around it. Both commands also print
  *  two lines, with the script's name and the times; the text names the times. */

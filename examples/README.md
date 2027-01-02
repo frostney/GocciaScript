@@ -4,7 +4,7 @@ Programs to copy and change. A folder with an `example.json` is one example. The
 
 `uses/` has the examples behind cards on the website's home page that the Examples page does not show. They are tested in the same way, by a name such as `uses/lockstep`.
 
-The files directly in this folder are single scripts that `GocciaRunner` runs without options. `libgoccia/` has [programs in C, Rust, Nim and C#](#libgoccia) that run scripts themselves. `_experimental/` has scripts for unfinished features, and scripts that need options; its `.js` files give their command at the top.
+The files directly in this folder are single scripts that `GocciaRunner` runs without options. `libgoccia/` has [programs in C, Rust, Nim and C#](#libgoccia) that run scripts themselves, `embedding/` has one in Free Pascal, and `npm-package/` one in JavaScript. `_experimental/` has scripts for unfinished features, and scripts that need options; its `.js` files give their command at the top.
 
 ## `example.json`
 
@@ -77,15 +77,23 @@ bun run scripts/test-examples.ts static-site-generator
 
 Programs that run scripts through [the shared library](../docs/libgoccia.md). Its download has a copy of them. [Your First Program with libgoccia](../docs/libgoccia-tutorial.md) has the commands that build `hello.c` and `shop.c` on each system. The first lines of the other programs say how to build them.
 
-| Program | What it does | Its declarations of the library |
-|---------|--------------|---------------------------------|
-| `c/hello.c` | Runs the JavaScript it is given: the tutorial's first program | The library's own header |
-| `c/shop.c` | The same with a function for the script: the tutorial's second | The library's own header |
-| `c/plugin.c` | Runs scripts that it doesn't trust, with limits, a module and files in memory | The library's own header |
-| `c/checkout.c` | Calls a script's functions, handles an error, waits for a timer and a promise | The library's own header |
-| `rust` | The same as `checkout.c` | `src/goccia.rs`, written by hand |
-| `nim` | The same as `checkout.c` | `goccia.nim`, written by hand, with the constants from the header |
-| `csharp` | The same as `checkout.c` | `Goccia.cs`, written by hand |
-| `csharp-await` | Awaits a script's functions, with the engine on a thread of its own | Those of `csharp` |
+| Program | What it does |
+|---------|--------------|
+| `c/hello.c` | Runs the JavaScript it is given: the tutorial's first program |
+| `c/shop.c` | The same with a function for the script: the tutorial's second |
+| `c/plugin.c` | Runs scripts that it doesn't trust, with limits, a module and files in memory |
+| `checkout` in `c`, `rust`, `nim` and `csharp` | Calls a script's functions, handles an error, waits for a timer and a promise |
+| `steps` in `c`, `rust`, `nim` and `csharp` | Runs a line of JavaScript, gives a script a function and calls one of the script's |
+| `csharp-await` | Awaits a script's functions, with the engine on a thread of its own |
 
-These have no `example.json`. A visitor cannot run them with GocciaScript's programs alone: they need the library's package and their own language's compiler. CI runs them against the package: the C programs on each system that the library is released for, those in Rust and C# on all of these but 32-bit Windows, and the one in Nim on Linux x64 ([Shared Library](../docs/build-system.md#shared-library)).
+Those in C use the library's own header. The other languages have files that you can copy into a program of yours:
+
+| Folder | Its declarations of the library | The engine for your program | What finds the library |
+|--------|---------------------------------|-----------------------------|------------------------|
+| `rust` | `src/goccia.rs`, written by hand | `src/script.rs` | `build.rs`: copy it too |
+| `nim` | `goccia.nim`, written by hand, with the constants from the header | `scripting.nim` | `goccia.nim` |
+| `csharp` | `Goccia.cs`, written by hand | `Script.cs` | The items with the library in `checkout.csproj`: copy them too |
+
+`steps` is also there [in Free Pascal](embedding/Steps.pas), with [the engine's own units](../docs/embedding.md), and [in JavaScript](npm-package/steps.mjs), with [the npm package `gocciascript`](../docs/webassembly.md#the-npm-package). The website's home page shows what follows each `step` comment in these programs, so keep the lines there short.
+
+These have no `example.json`. A visitor cannot run them with GocciaScript's programs alone: they need the library's package and their own language's compiler. CI runs them against the package: the C programs on each system that the library is released for, those in Rust and C# on all of these but 32-bit Windows, and those in Nim on Linux x64 ([Shared Library](../docs/build-system.md#shared-library)). `steps` in Rust and C# runs on Linux x64 only.

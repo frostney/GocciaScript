@@ -1,9 +1,9 @@
-## Shows that the program in examples/libgoccia/nim leaves no memory behind, over many engines on one thread and on many
+## Shows that `checkout` in examples/libgoccia/nim leaves no memory behind, over many engines on one thread and on many
 ## threads that end, and that an exception in a function of the program's reaches the script as an error.
 ## languages-test.sh runs it and gives it what the program prints.
 
 import std/[os, strutils]
-import ../../../examples/libgoccia/nim/[checkout, goccia]
+import ../../../examples/libgoccia/nim/[checkout, goccia, scripting]
 
 type Counted = object ## kept by a closure that the library owns: destroyed only when the library calls the clean-up
   alive: ptr int
@@ -23,10 +23,17 @@ proc goccia_held_count(engine: Engine, count: ptr int64, error: ptr ptr Error): 
 
 proc useValues(script: Script) =
   discard script.run("functions.js", "globalThis.same = (x) => x; globalThis.later = async (x) => x")
-  script.define "other", proc (engine: Engine, arguments: openArray[Value]): float = 1
+  script.define "other", proc (arguments: Arguments): float = 1
+  script.define "nothing", proc (arguments: Arguments) = discard
+  doAssert script.text(script.run("nothing.js", "nothing()")) == "undefined"
+  script.define "first", proc (arguments: Arguments) = discard arguments.text(0)
+  script.define "before", proc (arguments: Arguments) = discard arguments.text(-1)
+  for (call, missing) in {"first()": "1", "before('a')": "0"}:
+    let thrown = script.text(script.run("missing.js", "try { " & call & " } catch (error) { String(error) }"))
+    doAssert thrown == "TypeError: argument " & missing & " is missing", thrown
   let list = script.json("[1, 2]")
-  doAssert script.text(script.call("same", list)) == "1,2"
-  doAssert script.text(script.settled(script.call("later", list))) == "1,2"
+  doAssert script.text(script.call(script.global("same"), list)) == "1,2"
+  doAssert script.text(script.settled(script.call(script.global("later"), list))) == "1,2"
   doAssertRaises(ScriptError): discard script.run("error.js", "throw {}")
   for (promise, message) in {"Promise.reject(new Error('no'))": "Error: no",
                              "new Promise(() => {})": "nothing is left that could settle the promise"}:
@@ -50,9 +57,9 @@ proc valuesLetGoOf() =
   ## An engine takes its values along when it ends, so one that this program does not let go of shows only before that.
   ## Nim lets go of what a procedure made when the procedure ends.
   let script = newScript()
-  script.define "held", proc (engine: Engine, arguments: openArray[Value]): float =
+  script.define "held", proc (arguments: Arguments): float =
     var count: int64
-    doAssert goccia_held_count(engine, addr count, nil) == GOCCIA_OK
+    doAssert goccia_held_count(arguments.engine, addr count, nil) == GOCCIA_OK
     float(count)
   let before = script.held
   script.useValues()
@@ -94,7 +101,7 @@ proc defineFailing(script: Script, alive: ptr int) =
   counted.alive = alive
   listening.alive = alive
   script.onUnhandledRejection proc (engine: Engine, reason: Value) = doAssert listening.alive != nil
-  script.define "fail", proc (engine: Engine, arguments: openArray[Value]): float =
+  script.define "fail", proc (arguments: Arguments): float =
     doAssert counted.alive[] == 2
     let nothing: seq[float] = @[]
     nothing[arguments.len] # an IndexDefect
@@ -106,7 +113,7 @@ proc exceptionInACallback() =
     script.defineFailing(addr alive)
     let text = script.run("fail.js", "try { fail(1) } catch (error) { String(error) }")
     doAssert script.text(text).startsWith("TypeError: index out of bounds"), script.text(text)
-    script.define "latin1", proc (engine: Engine, arguments: openArray[Value]): float =
+    script.define "latin1", proc (arguments: Arguments): float =
       raise newException(ValueError, "caf\xe9")
     let other = script.run("latin1.js", "try { latin1() } catch (error) { String(error) }")
     doAssert script.text(other) == "TypeError: the program's error is not UTF-8"

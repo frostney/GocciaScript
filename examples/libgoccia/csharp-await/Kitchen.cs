@@ -8,8 +8,8 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Till;
-using static Till.Goccia;
+using Goccia;
+using static Goccia.Library;
 
 namespace Kitchen;
 
@@ -92,7 +92,8 @@ public sealed class ScriptThread : IDisposable
             try
             {
                 using var argument = script.Json(order.Json);
-                order.Promise = script.Call(order.Function, argument);
+                using var function = script.Global(order.Function);
+                order.Promise = script.Call(function, argument);
                 begun.Add(order);
             }
             catch (ScriptException thrown)
@@ -167,7 +168,6 @@ public static class Program
 
     public static async Task<int> Main()
     {
-        if (!Checkout.LibraryFits()) return 1;
         using (var kitchen = new ScriptThread("recipes.js", Recipes))
         {
             // the tea waits for the water, so both calls are open in the engine at the same time

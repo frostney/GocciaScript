@@ -142,7 +142,7 @@ status = goccia_to_text(engine, arguments[0], &name, NULL, error);
 if (status != GOCCIA_OK) return status;
 ```
 
-An exception, a panic or a `longjmp` must never leave your function. Catch it there and turn it into an error, as the [Rust](../examples/libgoccia/rust/src/main.rs) and [C#](../examples/libgoccia/csharp/Checkout.cs) examples do.
+An exception, a panic or a `longjmp` must never leave your function. Catch it there and turn it into an error, as the [Rust](../examples/libgoccia/rust/src/script.rs) and [C#](../examples/libgoccia/csharp/Script.cs) examples do.
 
 Inside your function you can call the script again with `goccia_call`. You can't run another script on the same engine, or free it: those calls are `GOCCIA_REFUSED` until the outer one has returned. The time that your function takes counts for the script's time limit.
 
@@ -239,7 +239,8 @@ private bool Turn(Script script)
         try
         {
             using var argument = script.Json(order.Json);
-            order.Promise = script.Call(order.Function, argument);
+            using var function = script.Global(order.Function);
+            order.Promise = script.Call(function, argument);
             begun.Add(order);
         }
         catch (ScriptException thrown)

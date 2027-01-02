@@ -1,6 +1,7 @@
 "use client";
 
 import { Divider } from "@astryxdesign/core/Divider";
+import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
 import { VStack } from "@astryxdesign/core/VStack";
 import { useRouter } from "next/navigation";
@@ -12,7 +13,8 @@ import {
   PanelFrame,
   PanelOutput,
 } from "@/components/code-panel";
-import { Prose } from "@/components/page-section";
+import { ExampleStep } from "@/components/example-step";
+import { Prose, SectionHeading } from "@/components/page-section";
 import { useVisitorOs } from "@/components/visitor-system";
 import {
   CONTROLS,
@@ -20,8 +22,10 @@ import {
   type CodeSample,
   type Control,
   choiceCommand,
+  EXAMPLE,
   HOSTS,
   MOVED_SECTIONS,
+  samplesOf,
 } from "@/lib/home";
 import { INSTALL_WAYS } from "@/lib/install-commands";
 import { systemOf } from "@/lib/os";
@@ -39,6 +43,57 @@ export function HostTabs() {
       sample={byId(HOSTS, id)}
       tabs={{ label: "Host", samples: HOSTS, onChange: setId }}
     />
+  );
+}
+
+/** One step of the example in the chosen language. */
+function Step({ index, language }: { index: number; language: string }) {
+  const step = EXAMPLE.steps[index];
+  const samples = samplesOf(step);
+  return (
+    <ExampleStep
+      number={index + 1}
+      step={step.title}
+      sample={byId(samples, language)}
+      others={samples}
+    />
+  );
+}
+
+/** The program and the script that call each other, in the language the visitor
+ *  chooses. `children` come after the last step. */
+export function ProgramExample({ children }: { children: ReactNode }) {
+  const [id, setId] = useState<string>(EXAMPLE.languages[0].id);
+  return (
+    <VStack gap={8}>
+      <VStack gap={5}>
+        <VStack gap={4}>
+          <SectionHeading>{EXAMPLE.title}</SectionHeading>
+          {/* The page's HTML has the others too, as it has their code. */}
+          {EXAMPLE.languages.map((one) => (
+            <VStack key={one.id} hidden={one.id !== id} maxWidth="38rem">
+              <Prose>{one.text}</Prose>
+            </VStack>
+          ))}
+        </VStack>
+        <ChoiceSwitch
+          label="Language of the program"
+          options={EXAMPLE.languages}
+          value={id}
+          onChange={setId}
+        />
+      </VStack>
+      <Grid columns={{ minWidth: 340, max: 2 }} columnGap={10} rowGap={8}>
+        <VStack gap={8}>
+          <Step index={0} language={id} />
+          <Step index={1} language={id} />
+        </VStack>
+        <VStack gap={8}>
+          <Step index={2} language={id} />
+          <VStack gap={3}>{children}</VStack>
+        </VStack>
+      </Grid>
+    </VStack>
   );
 }
 

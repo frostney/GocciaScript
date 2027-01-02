@@ -36,6 +36,8 @@ esac
 # compiles the program $1 against the headers in $2 into $3, and runs it with the arguments that are left
 program() {
   local compile=("${CC:-cc}" -std=c99 -pedantic -Wall -Wextra -Werror "-I$2" "$directory/examples/c/$1.c") output=$3
+  # its callback leaves some parameters unused and is on the website's home page, so it has no lines to silence this
+  [ "$1" != steps ] || compile+=(-Wno-unused-parameter)
   shift 3
   case "$target" in
     *-win*)
@@ -49,12 +51,15 @@ program() {
   esac
 }
 
-program checkout "$directory/include" "$work/checkout" > "$work/checkout.txt"
-if [[ "$(< "$work/checkout.txt")" != "$(< scripts/library/languages/expected.txt)" ]]; then
-  printf 'package-test.sh: the program has to print scripts/library/languages/expected.txt, and printed\n%s\n' \
-    "$(< "$work/checkout.txt")" >&2
-  exit 1
-fi
+for pair in checkout:expected steps:steps; do
+  expected=scripts/library/languages/${pair#*:}.txt
+  name=${pair%:*}
+  program "$name" "$directory/include" "$work/$name" > "$work/$name.txt"
+  if [[ "$(< "$work/$name.txt")" != "$(< "$expected")" ]]; then
+    printf 'package-test.sh: %s has to print %s, and printed\n%s\n' "$name" "$expected" "$(< "$work/$name.txt")" >&2
+    exit 1
+  fi
+done
 
 # guide-test.py compares what these print, where the pages can be followed
 prints() {
