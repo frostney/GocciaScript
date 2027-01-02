@@ -212,8 +212,9 @@ procedure RegisterSharedBuffer(O: PObj; B: PSharedBlock);
 begin
   if SharedCount = Length(SharedObjs) then
   begin
-    SetLength(SharedObjs, SharedCount * 2 + 16);
     SetLength(SharedBlocks, SharedCount * 2 + 16);
+    { last: it is asked for the room }
+    SetLength(SharedObjs, SharedCount * 2 + 16);
   end;
   SharedObjs[SharedCount] := O;
   SharedBlocks[SharedCount] := B;

@@ -523,11 +523,12 @@ begin
   try
     if not WindowsICULoadAttempted then
     begin
-      WindowsICULoadAttempted := True;
       if TryGetICULibraryHandle(Handle) then
         WindowsICUAvailable := TryLoadCalendarFunctions(Handle, LoadedICU);
       if WindowsICUAvailable then
         WindowsICU := LoadedICU;
+      // last: a load that memory ran out in is no answer, and the next use tries again
+      WindowsICULoadAttempted := True;
     end;
 
     AICU := WindowsICU;
@@ -1147,6 +1148,9 @@ begin
       if IsEngineFault(E) then
         raise;
       Stream.Free;
+      // The system had no memory for it, which says nothing about the file: the next one may hold other rules.
+      if E is EOutOfMemory then
+        raise;
     end;
   end;
 end;

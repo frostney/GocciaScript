@@ -11,5 +11,5 @@
 
 [package]
 name    = "cli"
-version = "0.15.0"
+version = "0.18.0"
 units   = ["source"]

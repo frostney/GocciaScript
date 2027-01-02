@@ -1448,18 +1448,9 @@ end;
 procedure DefineFetchNatives(N: TValue);
 var First: Boolean;
 begin
-  First := FirstInEngine(RootedGen);
-  if First then
-  begin
-    AddRoot(@SettleFn);
-    AddRoot(@PendingCompletions);
-    AddRoot(@FetchTasks);
-    { (a further realm's natives leave the queue to the first one's fetch) }
-    SettleFn := VUndefined;
-    PendingCompletions := VUndefined;
-    FetchTasks := VUndefined;
-    FetchTasksGone := 0;
-  end;
+  { (a further realm's natives leave the queue to the first one's fetch) }
+  First := RootInEngine(RootedGen, [@SettleFn, @PendingCompletions, @FetchTasks]);
+  if First then FetchTasksGone := 0;
   if MaxResponseBytes <= 0 then MaxResponseBytes := DEFAULT_FETCH_RESPONSE_BYTES;
   PushRoot(N);
   DefineNative(RootAt(TempTop - 1), 'fetchCheck', Fetch_Check, 1);

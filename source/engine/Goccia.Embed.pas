@@ -218,6 +218,8 @@ type
     Entry: TEntryScope;
     { the audit hook in place when it began (one an entry left between entries), which it puts back }
     AuditHook: TAuditHook;
+    { the module evaluations started when it began (SupersedeStoppedModules) }
+    EvaluationMark: Int64;
     Stop: TStopLink;
   end;
 
@@ -352,6 +354,8 @@ type
     FStepStart: Int64;
     { the step under way has its result (EndStep): only an exception of the host's leaves it without one }
     FStepReported: Boolean;
+    { the module evaluations started when it began (SupersedeStoppedModules) }
+    FStepEvaluationMark: Int64;
     { an abort may have stopped a timer's callback (RecoverTimers) }
     FTimersStopped: Boolean;
     FOnUnhandledRejection: TGocciaRejectionEvent;
@@ -383,7 +387,8 @@ type
     function LoadEntryArtifact(const FileName: string; var T: PFuncTemplate; var EntryKey: UnicodeString;
       var R: TGocciaRunResult): Boolean;
     { Goccia.HostAPI's rejection sink }
-    function TellRejection(AReason: TValue): Boolean;
+    function TellRejection(AReason: TValue; AFound: Boolean): Boolean;
+    function TellFoundRejection(AReason: TValue): Boolean;
     { its THostHolds: a handle holds P, or P is the result of the entry under way }
     function HoldsPromise(P: TValue; var APlace: Int32): Boolean;
     { whether RunPending will return P to the host, as what a callback threw or a waiting entry failed with }
@@ -1529,8 +1534,15 @@ begin
 end;
 
 { the host's part of the end of a microtask checkpoint (Goccia.HostAPI Checkpoint) }
-function TGocciaEngine.TellRejection(AReason: TValue): Boolean;
-var Code: THostCode;
+function TGocciaEngine.TellFoundRejection(AReason: TValue): Boolean;
+begin
+  Result := TellRejection(AReason, True);
+end;
+
+{ AFound: the rejection is the one that FindNextRejection found. It is taken once its reason has a handle: one that the
+  system has no memory for is told in the next entry, if the host is to hear of it then }
+function TGocciaEngine.TellRejection(AReason: TValue; AFound: Boolean): Boolean;
+var Code: THostCode; Reason: TGocciaHandle;
 begin
   Result := False;
   PushRoot(AReason);
@@ -1539,7 +1551,9 @@ begin
   FTable.BeginHostCode(Code);
   try
     try
-      FOnUnhandledRejection(FTable.FromRaw(RootAt(TempTop - 1)));
+      Reason := FTable.FromRaw(RootAt(TempTop - 1));
+      if AFound then TakeFoundRejection;
+      FOnUnhandledRejection(Reason);
       Result := True;
     except
       on E: Exception do
@@ -1962,7 +1976,7 @@ end;
 
 procedure TGocciaEngine.ApplyRejectionSink;
 begin
-  if Assigned(FOnUnhandledRejection) then SetRejectionSink(TellRejection, HoldsPromise)
+  if Assigned(FOnUnhandledRejection) then SetRejectionSink(TellFoundRejection, HoldsPromise)
   else SetRejectionSink(nil, HoldsPromise);
 end;
 
@@ -2012,7 +2026,7 @@ begin
   { the run fails with what it failed with, unless the host's callback fails too }
   PushRoot(Pending);
   Pending := VUndefined;
-  if TellRejection(Reason) then Pending := RootAt(TempTop - 1);
+  if TellRejection(Reason, False) then Pending := RootAt(TempTop - 1);
   PopRoots(1);
 end;
 
@@ -2261,7 +2275,7 @@ end;
 procedure FinishHostInstall;
 var J: TValue;
 begin
-  if FirstInEngine(StringifyRootedGen) then AddRoot(@StringifyFn);
+  RootInEngine(StringifyRootedGen, [@StringifyFn]);
   StringifyFn := VUndefined;
   if GetV(GlobalObj, AtomOf('JSON'), J) and IsObject(J) and GetV(J, AtomOf('stringify'), J) and IsCallable(J) then
     StringifyFn := J;
@@ -2674,6 +2688,7 @@ begin
   S.DiscardOnError := DiscardOnError;
   S.Scoped := FState.Entries = 0;
   S.Limited := S.Scoped and not FSuiteLimits;
+  if S.Limited then FinishSupersede;
   if Loads then
   begin
     S.Rules := BeginSetUpLoads;
@@ -2693,6 +2708,7 @@ begin
   else if S.Limited then BindStop(S.Stop, nil);
   { the suites' discard keeps the marks their entry took }
   if not S.Limited then Exit;
+  S.EvaluationMark := ModuleEvaluationStartMark;
   TakeMarks;
   { its code runs under the engine's limits, as an entry's does }
   FSetupAborted := gaNone;
@@ -2766,7 +2782,8 @@ begin
   finally
     try
       { what the abort cut short loads again when the host sets up again, as a run's modules do (ADR 0242) }
-      if Aborted then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
+      if Aborted then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark)
+      else if S.Limited and not S.Entry.Returned then SupersedeStoppedModules(S.EvaluationMark);
     finally
       if S.Limited then
       begin
@@ -3746,6 +3763,8 @@ begin
     ReportSetUpFailure(Result, Err);
     Exit;
   end;
+  FinishSupersede;
+  FStepEvaluationMark := ModuleEvaluationStartMark;
   TakeMarks;
   { until ReportPending says what the step left, also when an exception keeps it from that }
   if Steps then FStepsLeft := True;
@@ -3989,7 +4008,8 @@ begin
           stay, and so does it after an exception of the host's, which has no error of the script's to leave in them; a
           run that failed on its own throw leaves its error in them (DiscardFailedRunWork), as ECMA-262 does. It reads
           the abort, which DisarmLimits clears }
-        if (AbortKind <> 0) or not (Reported or Steps) then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
+        if (AbortKind <> 0) or not (Reported or Steps) then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark)
+        else if not Reported then SupersedeStoppedModules(FStepEvaluationMark);
       finally
         ProfileStop;
         SetProvidedSource('', '');
@@ -4087,6 +4107,8 @@ begin
     Exit;
   end;
   FStepReported := False;
+  FinishSupersede;
+  FStepEvaluationMark := ModuleEvaluationStartMark;
   TakeMarks;
   if Stepping then FStepsLeft := True;
   ApplyEntrySettings;
@@ -4126,7 +4148,8 @@ begin
     if AbortKind <> 0 then DiscardWork(VUndefined);
   finally
     try
-      if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
+      if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark)
+      else if not FStepReported then SupersedeStoppedModules(FStepEvaluationMark);
     finally
       ProfileStop;
       DisarmLimits;
@@ -4486,6 +4509,7 @@ end;
 function TGocciaEngine.RunTestsEntered(var Json, Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
 var Returned: Boolean;
 begin
+  FinishSupersede;
   Returned := False;
   TakeHostError;
   Aborted := gaNone;
@@ -4563,6 +4587,7 @@ function TGocciaEngine.RunBenchmarksEntered(Deterministic: Boolean; out Entries:
   out Total: Integer; out DurationNanoseconds: Int64; var Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
 var Returned: Boolean;
 begin
+  FinishSupersede;
   Returned := False;
   TakeHostError;
   BenchDescribeThrown := @DescribeBenchThrown;

@@ -448,12 +448,12 @@ const
     '        ''searchParams'', ''hash''], parts = [];'#10 +
     '      for (let i = 0; i < names.length; i++)'#10 +
     '        append(parts, [names[i], names[i] === ''searchParams'' ? null : getOwnPropertyDescriptor(URL.prototype, names[i]).get]);'#10 +
-    '      shared.consoleView(shared.isURL, (u) => {'#10 +
+    '      shared.consoleView(''URL'', shared.isURL, (u) => {'#10 +
     '        const list = [];'#10 +
     '        for (let i = 0; i < parts.length; i++) append(list, [parts[i][0], parts[i][1] === null ? urlParamsView(u) : ReflectApply(parts[i][1], u, [])]);'#10 +
     '        return [0, list];'#10 +
     '      });'#10 +
-    '      shared.consoleView(isParams, (p) => [1, listOf(p)]);'#10 +
+    '      shared.consoleView(''URLSearchParams'', isParams, (p) => [1, listOf(p)]);'#10 +
     '    }'#10 +
     '    return {'#10 +
     '      __proto__: null, URL, isURLSearchParams: isParams,'#10 +
