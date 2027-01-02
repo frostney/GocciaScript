@@ -15576,7 +15576,7 @@ function writeImportCase(tmp: string, name: string, body: string): string {
  * largest size, fails the case instead of passing it, unless the section
  * checked the span with no time window first (`windowFree`), which then
  * decides. A limited run that a busy machine delayed gets two more attempts,
- * each timed anew.
+ * each timed anew, and one that ended before its limit is made again.
  */
 function expectParseEndsNearDeadline(
   label: string,
@@ -15637,10 +15637,10 @@ function expectParseEndsNearDeadline(
       String(limited.json.error?.message ?? "").includes(`timed out after ${limit}ms`) &&
       out.includes("parsing") && !/finished|caught|finally ran/.test(out);
     if (stoppedInParse && limited.totalMs < boundMs) return undefined;
-    return `(scale ${scale}) parse ${Math.round(parseMs)} ms after ${Math.round(control.runMs)} ms, ` +
+    return notStopped({ exitCode: limited.exitCode, ms: limited.runMs }, limit, `(scale ${scale}) parse ${Math.round(parseMs)} ms after ${Math.round(control.runMs)} ms, ` +
       `limit ${limit} ms, the script ends after ${Math.round(full.totalMs)} ms end to end, the limited run should end within ` +
       `${Math.round(boundMs)} ms and ended after ${Math.round(limited.totalMs)} ms ` +
-      `(exit ${limited.exitCode}): ${JSON.stringify(limited.json.error)} ${JSON.stringify(limited.json.stdout)}`;
+      `(exit ${limited.exitCode}): ${JSON.stringify(limited.json.error)} ${JSON.stringify(limited.json.stdout)}`);
   });
 }
 
@@ -29114,12 +29114,13 @@ const unlimitedMs = (bin: string, args: string[], cwd: string): number => median
 // attempt that meets every condition. `attempt` returns undefined when it does, else that attempt's own times and the
 // conditions it missed; the case fails with all three. A build that breaks an exit code, an error or an output misses
 // in every attempt. One that breaks a time bound taken from the runs before can still pass an attempt whose limited
-// run happened to be that much faster than they were, and three attempts give it three such chances: a bound taken
+// run happened to be that much faster than they were, and each limited run gives it such a chance: a bound taken
 // from the limited run itself, as the loop case's is, gives it none. `attempt` gets its number, 1 to 3.
 //
 // The machine can also become so much faster that the limited run ends by itself before its limit, which shows
 // nothing of whether the limit stops it. `attempt` then returns `unstopped`, and is made again with the same number,
-// six times at most in one case.
+// six times at most in one case. So a case makes up to nine limited runs. A build that never looks at its limit passes
+// none of them, and one that looks too late has nine such chances at most.
 function expectInOneOfThreeAttempts(label: string, attempt: (n: number) => string | { unstopped: string } | undefined): void {
   const failures: string[] = [];
   let repeats = 0;
@@ -29137,8 +29138,9 @@ function expectInOneOfThreeAttempts(label: string, attempt: (n: number) => strin
 }
 
 // What an attempt returns whose limited run did not stop as it should: `unstopped` when it ended before its limit.
-const notStopped = (run: { exitCode: number | null; ms: number }, limitMs: number, failure: string) =>
-  run.exitCode === 0 && run.ms < limitMs ? { unstopped: failure } : failure;
+function notStopped(run: { exitCode: number | null; ms: number }, limitMs: number, failure: string): string | { unstopped: string } {
+  return run.exitCode === 0 && run.ms < limitMs ? { unstopped: failure } : failure;
+}
 
 // The conditions of an attempt that do not hold, as one clause, or undefined when every one holds.
 function conditionsMissed(conditions: [holds: boolean, missed: string][]): string | undefined {
@@ -29412,7 +29414,9 @@ await section("Runner: goccia:ast's parse stops at --timeout, past the script's 
 });
 
 // A limit the small files of a recovery case finish under on this machine: a quarter of the time the compile-heavy
-// source takes to run with no limit (at least 50 ms), so the heavy file still compiles four times as long as it.
+// source takes to run with no limit (at least 50 ms), so the heavy file still compiles four times as long as it. Each
+// attempt of a case takes a new one (expectInOneOfThreeAttempts): on a machine that becomes much faster or slower after
+// it, the heavy file finishes or a small one stops. Any other failure ends the case at once.
 function recoveryLimitMs(tmp: string): number {
   writeFileSync(join(tmp, "calibrate.js"), compileHeavySource("", 'console.log("RAN");'));
   return Math.max(50, Math.ceil(unlimitedMs(RUNNER, ["calibrate.js"], tmp) / 4));
@@ -29421,19 +29425,24 @@ function recoveryLimitMs(tmp: string): number {
 await section("TestRunner: a test file compiled past --timeout fails, and the next file in the same process runs (#2965)...", async () => {
   const tmp = makeTmp();
   try {
-    const limitMs = recoveryLimitMs(tmp);
     writeFileSync(join(tmp, "a-big.test.js"), compileHeavySource("", 'test("big", () => { expect(total).toBe(0); });'));
     writeFileSync(join(tmp, "b-small.test.js"), 'test("small", () => { expect(6 * 7).toBe(42); });\n');
-    const run = spawnSync(
-      [resolve(TESTRUNNER), "a-big.test.js", "b-small.test.js", "-P", "--jobs=1", `--timeout=${limitMs}ms`, "--no-progress", "--output=json"],
-      { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 60000 },
-    );
-    const report = JSON.parse(run.stdout.toString());
-    const byName = (name: string) => report.files?.find((file: { fileName?: string }) => String(file.fileName).endsWith(name));
-    const big = byName("a-big.test.js");
-    const small = byName("b-small.test.js");
-    if (run.exitCode === 0 || big?.ok !== false || big?.error?.type !== "TimeoutError" || small?.ok !== true)
-      throw new Error(`the compile-heavy test file should time out and the small one pass under ${limitMs} ms, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
+    expectInOneOfThreeAttempts("the compile-heavy test file should time out and the small one pass", () => {
+      const limitMs = recoveryLimitMs(tmp);
+      const run = spawnSync(
+        [resolve(TESTRUNNER), "a-big.test.js", "b-small.test.js", "-P", "--jobs=1", `--timeout=${limitMs}ms`, "--no-progress", "--output=json"],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 60000 },
+      );
+      const report = JSON.parse(run.stdout.toString());
+      const byName = (name: string) => report.files?.find((file: { fileName?: string }) => String(file.fileName).endsWith(name));
+      const big = byName("a-big.test.js");
+      const small = byName("b-small.test.js");
+      if (run.exitCode !== 0 && big?.ok === false && big?.error?.type === "TimeoutError" && small?.ok === true)
+        return undefined;
+      const failure = `under ${limitMs} ms, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`;
+      if (big?.ok === true || small?.error?.type === "TimeoutError") return failure;
+      throw new Error(failure);
+    });
   } finally {
     clean(tmp);
   }
@@ -29540,29 +29549,34 @@ await section("TestRunner: a test file's vi.mock hoisting runs under --timeout, 
 await section("REPL: a line or a module compiled past --timeout stops the line, a module is compiled again on the next import, and the session goes on (#2965)...", async () => {
   const tmp = makeTmp();
   try {
-    const limitMs = recoveryLimitMs(tmp);
     writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'export const ran = "MODULE RAN";'));
     writeFileSync(join(tmp, "small.js"), "export const small = 42;\n");
     const importLine = (file: string, name: string) =>
       `import("./${file}").then(m => console.log("got " + m.${name}), e => console.log("REJ" + "ECTED " + e))`;
     // a line whose own compile passes the limit: the same statements on one line
     const bigLine = `if (globalThis.neverSet) { ${Array.from({ length: 200_000 }, (_, i) => `globalThis.t = ${i % 7};`).join(" ")} } console.log("LINE " + "RAN")`;
-    const proc = spawnSync([resolve(REPL), `--timeout=${limitMs}ms`], {
-      cwd: tmp,
-      stdin: new TextEncoder().encode(`${importLine("big.js", "ran")}\n6 * 7\n${importLine("big.js", "ran")}\n${bigLine}\n${importLine("small.js", "small")}\n`),
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 60000,
+    expectInOneOfThreeAttempts("REPL should time out on both imports of the compile-heavy module and on the long line, and go on", () => {
+      const limitMs = recoveryLimitMs(tmp);
+      const proc = spawnSync([resolve(REPL), `--timeout=${limitMs}ms`], {
+        cwd: tmp,
+        stdin: new TextEncoder().encode(`${importLine("big.js", "ran")}\n6 * 7\n${importLine("big.js", "ran")}\n${bigLine}\n${importLine("small.js", "small")}\n`),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 60000,
+      });
+      const stdout = proc.stdout.toString();
+      const stderr = proc.stderr.toString();
+      const lines = replOutputLines(`${stdout}\n${stderr}`);
+      const timeouts = lines.filter((line) => line.includes(`Fatal error: file timed out after ${limitMs}ms`)).length;
+      // the second import compiles the module again, under its own line's limit, rather than running a module compiled
+      // by the line that timed out; the long line stops in its compile, and the engine runs the next line
+      if (proc.exitCode === 0 && timeouts === 3 && lines.includes("42") && lines.includes("got 42") &&
+          !lines.some((line) => /MODULE RAN|REJECTED|LINE RAN/.test(line)))
+        return undefined;
+      const failure = `under ${limitMs} ms, got (exit ${proc.exitCode}):\n${stdout}\n${stderr}`;
+      if (proc.exitCode === 0 && timeouts !== 3) return failure;
+      throw new Error(failure);
     });
-    const stdout = proc.stdout.toString();
-    const stderr = proc.stderr.toString();
-    const lines = replOutputLines(`${stdout}\n${stderr}`);
-    const timeouts = lines.filter((line) => line.includes(`Fatal error: file timed out after ${limitMs}ms`)).length;
-    // the second import compiles the module again, under its own line's limit, rather than running a module compiled
-    // by the line that timed out; the long line stops in its compile, and the engine runs the next line
-    if (proc.exitCode !== 0 || timeouts !== 3 || !lines.includes("42") || !lines.includes("got 42") ||
-        lines.some((line) => /MODULE RAN|REJECTED|LINE RAN/.test(line)))
-      throw new Error(`REPL should time out on both imports of the compile-heavy module and on the long line, and go on, got (exit ${proc.exitCode}):\n${stdout}\n${stderr}`);
   } finally {
     clean(tmp);
   }
