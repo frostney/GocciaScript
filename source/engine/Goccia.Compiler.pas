@@ -759,6 +759,7 @@ type
     LoopCount: Integer;
     Tries: array of TFinallyInfo;
     TryCount: Integer;
+    Placeholders: Integer;     { the opNops emitted so far, most of which CompactNops drops (WrittenCode) }
     CheckedReturns: Integer;   { strict-types: the returns through a shared finally block so far (TFinallyExit) }
     IsArrow: Boolean;
     NoArguments: Boolean;
@@ -1354,6 +1355,13 @@ begin
   if HeapCeiling > 0 then Result := HeapCeiling div INSTRUCTION_BYTES - OtherCode else Result := High(Integer);
 end;
 
+{ the instructions F has so far, without its placeholders. One that was filled in is missing here, so this can be too
+  few; CompileFunction compares the code once more when it is finished }
+function WrittenCode(F: TFuncState): Integer; inline;
+begin
+  Result := F.Tpl^.CodeLen - F.Placeholders;
+end;
+
 function TCompiler.Emit(I: QWord): Integer;
 var T: PFuncTemplate; Live: Integer; Room: Int64;
 begin
@@ -1368,6 +1376,7 @@ begin
     (it frees registers last in, first out, so none above FreeReg is read again before it is written) and those
     the instruction itself uses. A suspension saves only these. }
   case TOp(I and $FF) of
+    opNop: Inc(FS.Placeholders);
     opYield, opAwait, opYieldStar, opYieldStarAsync, opGenStart:
       if (I shr 40) = 0 then
       begin
@@ -1384,7 +1393,7 @@ begin
   if T^.CodeLen >= Length(T^.Code) then
   begin
     { near the limit the arrays grow by what it leaves, not to twice their length }
-    Room := Min(T^.CodeLen + 64, MaxCode - T^.CodeLen);
+    Room := Min(T^.CodeLen + 64, MaxCode - WrittenCode(FS));
     if Room <= 0 then raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
     SetLength(T^.Code, T^.CodeLen + Room);
     SetLength(T^.Lines, Length(T^.Code));
@@ -3624,7 +3633,7 @@ begin
     if Params[I].IsPattern or Assigned(Params[I].DefaultValue) then F.PrivParamsOk := False;
   if Outer <> nil then begin F.CurLine := Outer.CurLine; F.CurCol := Outer.CurCol; end;
   FS := F;
-  if Outer <> nil then Inc(OtherCode, Outer.Tpl^.CodeLen);
+  if Outer <> nil then Inc(OtherCode, WrittenCode(Outer));
   F.Prof := Prof;
   if Prof <> nil then
   begin
@@ -4216,7 +4225,7 @@ begin
       Prof.EnterTemplate(ProfTplName(T), T^.CodeLen, '', ProfName, Integer(PPos shr 32),
         Integer(PPos and $FFFFFFFF));
     FS := Outer;
-    if Outer <> nil then Dec(OtherCode, Outer.Tpl^.CodeLen);
+    if Outer <> nil then Dec(OtherCode, WrittenCode(Outer));
     { a compile error leaves the function's scopes and loops open (PopScope and EndLoop free each on the way out
       otherwise) }
     while F.ScopeCount > 0 do

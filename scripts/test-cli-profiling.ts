@@ -1459,7 +1459,9 @@ export function verifyFinallyCodeBound(): void {
       // The arrays of the function around them have room for more than is left.
       ["2,000 functions inside one of 600,000 instructions",
         `const f = (a) => { ${statements(600_000)} return [${"(x) => x, ".repeat(2_000)}]; };`, []],
-      // Nor does code that is only checked, and never runs, take from the limit.
+      // Most declarations have a placeholder in the code until their function is finished.
+      ["a function of 700,000 declarations", `const f = (a) => { ${"{const b=a;}".repeat(700_000)} };`, []],
+      // Code that is only checked, and never runs, takes nothing from the limit.
       ["a skipped statement of 1,200,000 instructions", `var f = (a) => { ${statements(1_200_000)} };`,
         ["--warning-unsupported-features"]],
     ];
