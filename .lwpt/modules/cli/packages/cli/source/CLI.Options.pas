@@ -49,6 +49,9 @@ const
     TCLIUsageError; the package itself never exits. }
   EXIT_CODE_USAGE = 2;
 
+  { Why a value that StringListKeeps denies is refused }
+  NOT_KEPT_REASON = 'it has a character that the program''s text encoding lacks';
+
 type
   TParseError = class(Exception);
 
@@ -279,7 +282,7 @@ type
     procedure RefuseMissingScope;
   public
     { AScopePlaceholder stands for a scope in help (`--name[=<path>,...]`).
-      ARequiresScope refuses `--name` without a scope.
+      ARequiresScope refuses `--name` without a scope, as a TCLIUsageError.
       AUnscopedMeaning ends the error for `--name=`: `omit "=" to ...`.
       AScopeRequirement ends the error for a missing scope: `--name needs a
       scope: ...`. }
@@ -336,6 +339,7 @@ type
     destructor Destroy; override;
 
     procedure Apply(const AValue: string); override;
+    procedure CheckValue(const AValue: string); override;
     function FormatForHelp: string; override;
 
     property Values: TStringList read FValues;
@@ -392,6 +396,14 @@ function ConcatOptions(const AArrays: array of TOptionArray): TOptionArray;
   flag help both use it, so the two help screens agree. }
 function FormatHelpLabel(const AShortName, ALongForm: string): string;
 
+{ Whether a TStringList returns AText as it was added. Under
+  CLI_UNICODE_STRINGS the list converts it to the system code page, which
+  puts U+FFFD or `?` in place of what it lacks: an unpaired surrogate under
+  UTF-8, which a Windows argument can hold. A path or a scope changed like
+  that names another file, so the parser and the options that keep such a
+  list refuse it. }
+function StringListKeeps(const AText: string): Boolean;
+
 implementation
 
 uses
@@ -418,6 +430,20 @@ begin
   else
     Result := '-' + AShortName + ', ' + ALongForm;
 end;
+
+function StringListKeeps(const AText: string): Boolean;
+{$IFDEF CLI_UNICODE_STRINGS}
+var
+  Item: AnsiString;
+begin
+  Item := AnsiString(AText);
+  Result := string(Item) = AText;
+end;
+{$ELSE}
+begin
+  Result := True;
+end;
+{$ENDIF}
 
 function ConcatOptions(const AArrays: array of TOptionArray): TOptionArray;
 var
@@ -731,13 +757,16 @@ begin
 end;
 
 { Adds the scopes in AValue to AScopes, or raises TParseError and adds none.
-  A scope of only spaces is as empty as one between two commas. }
+  A scope of only spaces is as empty as one between two commas. A scope that
+  AScopes would change is refused (StringListKeeps). }
 procedure TScopeListOption.AddScopes(const AValue: string;
   const AScopes: TStrings);
 var
   Start, Index, FirstAdded: Integer;
   Scope: string;
 begin
+  if not StringListKeeps(AValue) then
+    raise EOptionValueError.CreateValue(LongName, AValue, NOT_KEPT_REASON);
   FirstAdded := AScopes.Count;
   Start := 1;
   for Index := 1 to Length(AValue) + 1 do
@@ -761,9 +790,9 @@ begin
   if not FRequiresScope then
     Exit;
   if FScopeRequirement <> '' then
-    raise TParseError.CreateFmt('--%s needs a scope: %s',
+    raise TCLIUsageError.CreateFmt('--%s needs a scope: %s',
       [LongName, FScopeRequirement]);
-  raise TParseError.CreateFmt('--%s needs a scope', [LongName]);
+  raise TCLIUsageError.CreateFmt('--%s needs a scope', [LongName]);
 end;
 
 procedure TScopeListOption.Apply(const AValue: string);
@@ -876,8 +905,15 @@ begin
   inherited Destroy;
 end;
 
+procedure TRepeatableOption.CheckValue(const AValue: string);
+begin
+  if not StringListKeeps(AValue) then
+    raise EOptionValueError.CreateValue(LongName, AValue, NOT_KEPT_REASON);
+end;
+
 procedure TRepeatableOption.Apply(const AValue: string);
 begin
+  CheckValue(AValue);
   FValues.Add(AValue);
   FPresent := True;
 end;

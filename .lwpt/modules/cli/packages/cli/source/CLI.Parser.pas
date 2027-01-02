@@ -16,6 +16,9 @@ const
 
 type
   TCommandLineArguments = array of string;
+  {$IFDEF MSWINDOWS}
+  TWindowsArguments = array of UnicodeString;
+  {$ENDIF}
 
   { How ParseArguments reads a line where programs differ. None applies
     unless the program asks for it. }
@@ -40,7 +43,13 @@ type
     { An attached short value may be spelled with `=`, which is not part of
       it: `-j=2` gives `2`, as `-j2` does. Otherwise it gives `=2`. Both
       need AllowAttachedShortValue on the option. }
-    prAttachedShortValueAfterEquals);
+    prAttachedShortValueAfterEquals,
+    { An argument that names no option (`--bogus`), an option without the
+      value it needs (`--output` at the end of the line), and a positional
+      that the returned list would change is a TCLIUsageError. Otherwise it
+      is a TParseError, which a program that parses without a registry
+      cannot tell from a value that an option refuses. }
+    prRejectionsAreUsageErrors);
   TParseRules = set of TParseRule;
 
 { Parses AArguments against the given option definitions. Returns a
@@ -68,6 +77,9 @@ type
   (`Unknown option: -verify`), whatever its length. A negative number
   (`-5`, `-1.5`) and a lone `-` stay positionals, and a value a valued
   option consumes is unaffected (`-o -verify`).
+
+  Under CLI_UNICODE_STRINGS an argument that the returned list would change
+  (StringListKeeps) is a TParseError.
 
   The overload that takes ARules reads the arguments under those rules. An
   unusable argument is a TParseError, and a TCLIUsageError where TParseRule
@@ -134,9 +146,25 @@ function EndOfOptionsIndex(const AArguments: array of string;
   const AOptions: TOptionArray; const ARules: TParseRules): Integer;
   overload;
 
-{ The process's own arguments from position AStartArg onward. }
+{ The process's own arguments from position AStartArg onward.
+
+  On Windows they are SplitCommandLine's, where ParamStr comes from the RTL's
+  own splitter. That one takes an apostrophe for a quote character, a
+  backslash before a quote for an ordinary character and `""` for a quote.
+  Unless CLI_UNICODE_STRINGS is set, an argument that the system code page
+  cannot hold is a UTF-8 string, marked as one, so that a conversion to
+  UnicodeString gives the argument back. An unpaired surrogate has no UTF-8
+  form either, and becomes the code page's replacement, usually `?`. }
 function GetCommandLineArguments(
   const AStartArg: Integer = 1): TCommandLineArguments;
+
+{$IFDEF MSWINDOWS}
+{ Splits a command line as the system does (CommandLineToArgvW). The first
+  item is the program's name as ACommandLine spells it. Raises EOSError when
+  the system cannot split it. }
+function SplitCommandLine(
+  const ACommandLine: UnicodeString): TWindowsArguments;
+{$ENDIF}
 
 { ParseArguments over the process's own arguments.
 
@@ -154,7 +182,19 @@ function ParseCommandLine(const AOptions: TOptionArray;
 implementation
 
 uses
+  {$IFDEF MSWINDOWS}
+  Windows,
+  {$ENDIF}
   SysUtils;
+
+{$IFDEF MSWINDOWS}
+type
+  PWideCharPointer = ^PWideChar;
+
+function CommandLineToArgvW(ACommandLine: PWideChar;
+  AArgumentCount: PInteger): PWideCharPointer; stdcall;
+  external 'shell32' name 'CommandLineToArgvW';
+{$ENDIF}
 
 const
   LONG_FLAG_PREFIX = '--';
@@ -464,6 +504,23 @@ begin
     RulesOf(AStopAtFirstPositional, AStrictSingleDash));
 end;
 
+procedure RaiseRejection(const AMessage: string; const AUsageError: Boolean);
+begin
+  if AUsageError then
+    raise TCLIUsageError.Create(AMessage)
+  else
+    raise TParseError.Create(AMessage);
+end;
+
+procedure AddPositional(const APositionals: TStrings;
+  const AArgument: string; const ARules: TParseRules);
+begin
+  if not StringListKeeps(AArgument) then
+    RaiseRejection(Format('Invalid argument: %s (%s)',
+      [AArgument, NOT_KEPT_REASON]), prRejectionsAreUsageErrors in ARules);
+  APositionals.Add(AArgument);
+end;
+
 function ParseArguments(const AArguments: array of string;
   const AOptions: TOptionArray; const ARules: TParseRules): TStringList;
 var
@@ -479,10 +536,8 @@ begin
       Reading := ReadArgument(AArguments, I, AOptions, ARules);
       case Reading.Kind of
         akRejected:
-          if Reading.UsageError then
-            raise TCLIUsageError.Create(Reading.Rejection)
-          else
-            raise TParseError.Create(Reading.Rejection);
+          RaiseRejection(Reading.Rejection, Reading.UsageError or
+            (prRejectionsAreUsageErrors in ARules));
         akOption:
           Reading.Option.ApplyExplicit(Reading.Value, Reading.HasEquals);
         akEndOfOptions:
@@ -496,13 +551,13 @@ begin
             if prStopAtFirstPositional in ARules then
               VerbatimFrom := I
             else
-              Result.Add(AArguments[I]);
+              AddPositional(Result, AArguments[I], ARules);
           end;
       end;
       Inc(I, Reading.Width);
     end;
     for I := VerbatimFrom to High(AArguments) do
-      Result.Add(AArguments[I]);
+      AddPositional(Result, AArguments[I], ARules);
   except
     Result.Free;
     raise;
@@ -592,6 +647,69 @@ begin
   end;
 end;
 
+{$IFDEF MSWINDOWS}
+function SplitCommandLine(
+  const ACommandLine: UnicodeString): TWindowsArguments;
+var
+  Arguments, Argument: PWideCharPointer;
+  Count, I: Integer;
+begin
+  Result := nil;
+  Arguments := CommandLineToArgvW(PWideChar(ACommandLine), @Count);
+  if Arguments = nil then
+    RaiseLastOSError;
+  try
+    SetLength(Result, Count);
+    Argument := Arguments;
+    for I := 0 to High(Result) do
+    begin
+      Result[I] := UnicodeString(Argument^);
+      Inc(Argument);
+    end;
+  finally
+    LocalFree(HLOCAL(Arguments));
+  end;
+end;
+
+{ AArgument in the program's string type. }
+function ArgumentText(const AArgument: UnicodeString): string;
+{$IFDEF CLI_UNICODE_STRINGS}
+begin
+  Result := AArgument;
+end;
+{$ELSE}
+var
+  Bytes: RawByteString;
+begin
+  Result := string(AArgument);
+  if UnicodeString(Result) = AArgument then
+    Exit;
+  Bytes := UTF8Encode(AArgument);
+  { Assigned from a RawByteString, the text keeps its code page. }
+  if UTF8Decode(Bytes) = AArgument then
+    Result := Bytes;
+end;
+{$ENDIF}
+
+function GetCommandLineArguments(
+  const AStartArg: Integer = 1): TCommandLineArguments;
+var
+  Arguments: TWindowsArguments;
+  I: Integer;
+begin
+  Result := nil;
+  Arguments := SplitCommandLine(GetCommandLineW);
+  if AStartArg > High(Arguments) then
+    Exit;
+  SetLength(Result, Length(Arguments) - AStartArg);
+  for I := AStartArg to High(Arguments) do
+    { ParamStr(0) is the program's full path. }
+    if I < 1 then
+      Result[I - AStartArg] := ParamStr(I)
+    else
+      Result[I - AStartArg] := ArgumentText(Arguments[I]);
+end;
+{$ELSE}
 function GetCommandLineArguments(
   const AStartArg: Integer = 1): TCommandLineArguments;
 var
@@ -604,6 +722,7 @@ begin
   for I := AStartArg to ParamCount do
     Result[I - AStartArg] := ParamStr(I);
 end;
+{$ENDIF}
 
 function ParseCommandLine(const AOptions: TOptionArray;
   AStartArg: Integer = 1;
