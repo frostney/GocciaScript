@@ -79,5 +79,8 @@
   "trustedDependencies": [
     "sharp",
     "unrs-resolver"
-  ]
+  ],
+  "patchedDependencies": {
+    "@astryxdesign/core@0.7.33": "patches/@astryxdesign%2Fcore@0.7.33.patch"
+  }
 }

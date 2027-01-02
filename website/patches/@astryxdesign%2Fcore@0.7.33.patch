@@ -1,0 +1,40 @@
+diff --git a/dist/CodeBlock/CodeBlock.js b/dist/CodeBlock/CodeBlock.js
+index 43bf85f..b21eeb4 100644
+--- a/dist/CodeBlock/CodeBlock.js
++++ b/dist/CodeBlock/CodeBlock.js
+@@ -440,7 +440,7 @@ function useTokenLines(code, languageProp, customTokenizer) {
+ 
+ function buildSpanLine(lineText, tokens) {
+   if (tokens.length === 0) {
+-    return lineText || '\u200b';
++    return lineText || '\n';
+   }
+   const parts = [];
+   let cursor = 0;
+@@ -458,7 +458,7 @@ function buildSpanLine(lineText, tokens) {
+   if (cursor < lineText.length) {
+     parts.push(lineText.slice(cursor));
+   }
+-  return parts.length > 0 ? parts : '\u200b';
++  return parts.length > 0 ? parts : '\n';
+ }
+ function SpanCodeContent({
+   lines,
+@@ -519,7 +519,7 @@ function SpanCodeContent({
+           ...{
+             className: "x1lliihq xeuugli"
+           },
+-          children: kind === 'header' ? content || '\u200b' : buildSpanLine(content, tokens)
++          children: kind === 'header' ? content || '\n' : buildSpanLine(content, tokens)
+         })]
+       });
+     }
+@@ -589,7 +589,7 @@ function RangeCodeContent({
+     ...{
+       className: "x1lliihq xeuugli"
+     },
+-    children: line || '\u200b'
++    children: line || '\n'
+   }), []);
+   return /*#__PURE__*/_jsx("code", {
+     ref: codeRef,
