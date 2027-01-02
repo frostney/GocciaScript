@@ -406,13 +406,18 @@ begin
   end;
 end;
 
+function IsLoopStatement(N: TGocciaASTNode): Boolean;
+begin
+  Result := (N is TGocciaStatement) and ((N is TGocciaForOfStatement) or (N is TGocciaForInStatement) or
+    (N is TGocciaForStatement) or (N is TGocciaWhileStatement) or (N is TGocciaDoWhileStatement));
+end;
+
 procedure TClosureScan.VisitChild(const ANode: TGocciaASTNode);
 var IsLoop: Boolean;
 begin
   if (ANode = nil) or Found then Exit;
   CountStep;
-  IsLoop := (ANode is TGocciaStatement) and ((ANode is TGocciaForOfStatement) or (ANode is TGocciaForInStatement) or
-    (ANode is TGocciaForStatement) or (ANode is TGocciaWhileStatement) or (ANode is TGocciaDoWhileStatement));
+  IsLoop := IsLoopStatement(ANode);
   if IsLoop and (Loops <> nil) and Loops.TryGetValue(ANode, Found) then Exit;
   if (ANode is TGocciaFunctionExpression) or (ANode is TGocciaArrowFunctionExpression) or
      (ANode is TGocciaObjectMethodDefinition) or (ANode is TGocciaClassExpression) or
@@ -6972,8 +6977,7 @@ begin
   Lbls := NewNameList;
   for I := 0 to St.LabelCount - 1 do Lbls.Add(St.Labels[I]);
   FS.PendingLabels := Lbls;
-  if (St is TGocciaForStatement) or (St is TGocciaWhileStatement) or (St is TGocciaDoWhileStatement) or
-     (St is TGocciaForOfStatement) or (St is TGocciaForInStatement) then
+  if IsLoopStatement(St) then
     StmtCore(St)
   else
   begin

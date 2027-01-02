@@ -505,8 +505,8 @@ const work = async (input) => {
 const NESTED_SCANS_BOUND = 2.2;
 
 /** The compiler's scans of nested loops (#4168) and of nested assignments to properties of a local (#4170) take time
- * that grows with their size. The compiler looks through a loop's body for closures, and through an assigned value for
- * a write of the local; a scan of its own for each level read the innermost statements once for every level around
+ * in proportion to their size. The compiler looks through a loop's body for closures, and through a computed key and an
+ * assigned value for a write of the local; a scan of its own for each level read the innermost statements once for every level around
  * them. The work growth.ts times is a realm's evaluate of source that runs nothing: a nest whose levels and innermost
  * items both grow. It includes the realm and the parse, which has walks over nested blocks of its own (#4164). */
 export function verifyNestedScansStayLinear(): void {
@@ -518,6 +518,7 @@ export function verifyNestedScansStayLinear(): void {
     ["labeled while loops left by a break", "if (0) { ", "l#: while (0) { ", "1;", "{ let x = 1; break l0; } }", " }"],
     ["assignments to a property", "(() => { let p = {}; ", "p.a = [", "1,", "]", "; }); 1"],
     ["assignments to an element", "(() => { let p = {}; ", "p[0] = [", "1,", "]", "; }); 1"],
+    ["assignments in a computed key", "(() => { let p = {}; ", "p[[", "1,", "]] = 1", "; }); 1"],
   ];
   try {
     for (const [label, before, open, item, close, after] of nests)
@@ -1466,7 +1467,7 @@ if (import.meta.main) {
   verifyCollidingModuleNamesStayLinear();
   console.log("Colliding module name checks passed (names built to collide under a fixed hash load in linear time).");
   verifyNestedScansStayLinear();
-  console.log("Nested scan checks passed (the compiler's scans of nested loops and assignments take time that grows with their size).");
+  console.log("Nested scan checks passed (the compiler's scans of nested loops and assignments take time in proportion to their size).");
   verifyModuleRecordLookupBound();
   console.log("Module record lookup checks passed (a program's modules cost lookups in proportion to their count).");
   verifyModuleEntryParsedOnce();
