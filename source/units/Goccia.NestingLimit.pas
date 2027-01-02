@@ -24,6 +24,9 @@ const
   // body, an assignment's right-hand side, a branch of a conditional), each
   // prefix operator (`!`, `typeof`, `await`, ...), each `new` and `**`
   // operand, and each `extends` clause, binding pattern and match pattern.
+  // The expressions in an erased type (a computed key, a default) that the scan
+  // over the type enters, each in the type of one around it, are counted apart
+  // from those, against the same limit.
   // The RegExp compiler counts each group, lookaround and nested class.
   // Operator, member, call and type assertion chains (`a + b + c`,
   // `a.b().c`, `x!`, `x as T`) are parsed in a loop and do not count here;

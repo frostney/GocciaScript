@@ -290,10 +290,12 @@ function ReadTypeGrammar(const ATokens: TGocciaTokenList;
 // reads it (parseExpression): the scan of an expression's type arguments
 // (SkipTypeArgumentList) asks it of a computed key, which the list's own
 // steps read as no more than an expression's extent. ATooDeep says that the
-// key nests too deeply to be read, which is no answer to the question.
+// key nests too deeply to be read, which is no answer to the question, and
+// AStackIsLow that the native stack that is left was the limit.
 function TypeKeyExpressionAccepts(const ATokens: TGocciaTokenList;
   const AStartIndex, AEndIndex: Integer;
-  var AScratch: TGocciaTypeGrammarScratch; out ATooDeep: Boolean): Boolean;
+  var AScratch: TGocciaTypeGrammarScratch;
+  out ATooDeep, AStackIsLow: Boolean): Boolean;
 
 // The first ';' from ATokens[AFrom] up to, not including, ATokens[ATo] that
 // would end a statement, in a default or a computed property name, which hold
@@ -5624,11 +5626,13 @@ end;
 
 function TypeKeyExpressionAccepts(const ATokens: TGocciaTokenList;
   const AStartIndex, AEndIndex: Integer;
-  var AScratch: TGocciaTypeGrammarScratch; out ATooDeep: Boolean): Boolean;
+  var AScratch: TGocciaTypeGrammarScratch;
+  out ATooDeep, AStackIsLow: Boolean): Boolean;
 var
   Reader: TTypeGrammarReader;
 begin
   ATooDeep := False;
+  AStackIsLow := False;
   if AStartIndex >= AEndIndex then
     Exit(False);
   InitReader(Reader, ATokens, AStartIndex, AEndIndex, False, AScratch);
@@ -5641,6 +5645,8 @@ begin
     on ETypeGrammarTooDeep do
     begin
       ATooDeep := True;
+      AStackIsLow := not Reader.FHoldsDeepKey and
+        (Reader.FDepth <= READER_NESTING_DEPTH);
       Result := False;
     end;
   end;

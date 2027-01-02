@@ -14210,6 +14210,56 @@ console.log("Nesting limit...");
       { messageIncludes: NESTING, line: 2, column: untyped.json.error.column + returnType.length, timeout: 60_000 });
   }
 
+  // An expression in a type, such as a computed key, that holds an expression
+  // with a type of its own (#3839). The parser erases the types, so only the
+  // scan that steps over them enters such a nest: most of these ended the
+  // process, from about 25,000 levels. 1,000 levels stay accepted.
+  const typeShapes: Array<[string, string, string, number]> = [
+    ["groups in the keys of asserted types", "(b as { [", "]: 1 })", 9234],
+    ["groups in the keys of satisfied types", "(b satisfies { [", "]: 1 })", 16409],
+    ["array literals in the keys of asserted types", "[b as { [", "]: 1 }]", 9234],
+    ["asserted types in the keys of asserted types", "b as { [", "]: 1 }", 16401],
+    ["calls in the keys of asserted types", "f(b as { [", "]: 1 })", 10259],
+    ["arrow defaults in the keys of asserted types", "(a = b as { [", "]: 1 }) => 1", 13347],
+    ["arrow defaults in asserted tuple types", "(a = b as [", "]) => 1", 22564],
+    ["defaults in asserted function types", "(b as (p = ", ") => 1)", 11284],
+    ["type parameters of arrows in keys", "<U extends { [", "]: 1 }>(a) => 1", 28695],
+    ["pattern defaults in asserted function types", "(b as ({ q = ", " }) => 1)", 13334],
+    ["template types in the keys of asserted types", "(b as `a${{ [", "]: 1 }}`)", 13331],
+    ["asserted types in template literals", "`${b as ({ q = ", " }) => 1}`", 15372],
+    ["pattern keys with `in` in asserted function types", "(b as ({ [a in ", "]: q }) => 1)", 15378],
+  ];
+  for (const [desc, open, close, column] of typeShapes) {
+    const program = (levels: number): string =>
+      `const b = 1;\nlet r = ${open.repeat(levels)}1${close.repeat(levels)};\n`;
+    assertSyntaxError(program(100_000), `${desc} nested 100,000 deep`, [],
+      { messageIncludes: NESTING, line: 2, column, timeout: 60_000 });
+    const below = runLoaderJson(`const t = () => {\n${program(1000)}};\nconsole.log("read");\n`, [], { timeout: 60_000 });
+    if (below.exitCode !== 0 || normalizeLineEndings(below.json.output) !== "read\n")
+      throw new Error(`${desc} nested 1,000 deep should be accepted, got exit ${below.exitCode} ${JSON.stringify(below.json.error)}`);
+  }
+  // An object after a "<" is no type until the list closes, so its keys do not
+  // count as expressions in types.
+  const compared = runLoaderJson(`const b = 1, c = 2;\nconst t = () => ${"(b as { [c < { [".repeat(900)}1${"]: 1 }]: 1 })".repeat(900)};\nconsole.log("read");\n`, [], { timeout: 60_000 });
+  if (compared.exitCode !== 0 || normalizeLineEndings(compared.json.output) !== "read\n")
+    throw new Error(`comparisons in the keys of asserted types nested 900 deep should be accepted, got exit ${compared.exitCode} ${JSON.stringify(compared.json.error)}`);
+  // The same nest in a type that a guess or a collector of its own reads first:
+  // each passes the error on, and none takes it for a fault of the type.
+  const typeHosts: Array<[string, string, string, string, string, number]> = [
+    ["the type parameters of a type named from", "type from<U extends { [", "]: 1 }> = number;", "(b as { [", "]: 1 })", 9240],
+    ["the type parameters of an interface named from", "interface from<U extends { [", "]: 1 }> {}", "(b as { [", "]: 1 })", 9245],
+    ["a template type", "let x: `${{ [", "]: 1 }}` = 1;", "(b as { [", "]: 1 })", 9230],
+    ["a pattern's default in a variable's type", "let x: ({ q = ", " }) => 1 = null;", "(b as ({ q = ", " }) => 1)", 13327],
+  ];
+  for (const [desc, before, after, open, close, column] of typeHosts) {
+    const program = (levels: number): string =>
+      `const b = 1;\n${before}${open.repeat(levels)}1${close.repeat(levels)}${after}\n`;
+    assertSyntaxError(program(1500), `a nest 1,500 deep in ${desc}`, [], { messageIncludes: NESTING, line: 2, column });
+    const below = runLoaderJson(`${program(1000)}console.log("read");\n`);
+    if (below.exitCode !== 0 || normalizeLineEndings(below.json.output) !== "read\n")
+      throw new Error(`a nest 1,000 deep in ${desc} should be accepted, got exit ${below.exitCode} ${JSON.stringify(below.json.error)}`);
+  }
+
   // A malformed group deep inside nested defaults: the probe's verdict at each
   // enclosing "(" and the parser's error position stay what they were.
   const malformed: Array<[string, string, string, string, number, string]> = [
@@ -14281,6 +14331,9 @@ console.log("Nesting limit...");
   const lowStackCases: Array<[string, string, readonly string[]]> = [
     ["new RegExp", `new RegExp("(".repeat(1000) + "a" + ")".repeat(1000)).test("a")`, []],
     ["ShadowRealm.prototype.evaluate", `new ShadowRealm().evaluate("[".repeat(1000) + "]".repeat(1000) + ".length")`, ["--unsafe-shadowrealm"]],
+    // Only a scan enters this nest: the expressions are in types (#3839).
+    ["a nest in asserted types", `new ShadowRealm().evaluate("let b = 1; " + "(b as { [".repeat(1000) + "1" + "]: 1 })".repeat(1000))`, ["--unsafe-shadowrealm"]],
+    ["a nest in the type arguments of extends clauses", `new ShadowRealm().evaluate("class C {} " + "(class extends C<{ [".repeat(100) + "1" + "]: 1 }> { })".repeat(100) + "; 1")`, ["--unsafe-shadowrealm"]],
     // A chain costs the parser no stack but the passes after it recurse once
     // per link, some without a stack check of their own (the compiler's
     // closure scan of a loop body, freeing the tree).
@@ -14294,12 +14347,12 @@ console.log("Nesting limit...");
       throw new Error(`${desc} on a nearly exhausted native stack should throw a SyntaxError, got exit ${res.exitCode} ${JSON.stringify(printed)} ${JSON.stringify(res.json.error)}`);
   }
 
-  // The same chains evaluated a few native re-entries above the bottom of
-  // that recursion. Where the recursion ends inside a re-entry's frame
-  // depends on the frames below the run, so the room left above the reserve
-  // differs by build and platform; with a few re-entries of room the checked
-  // passes can accept a chain that an unchecked one then runs off the end of
-  // the stack. Whatever the room, the chain either evaluates or is the
+  // The same nests in types and chains evaluated a few native re-entries above
+  // the bottom of that recursion. Where the recursion ends inside a re-entry's
+  // frame depends on the frames below the run, so the room left above the
+  // reserve differs by build and platform; with a few re-entries of room the
+  // checked passes can accept a chain that an unchecked one then runs off the
+  // end of the stack. Whatever the room, the source either evaluates or is the
   // native-stack SyntaxError, never a crash. One function measures the depth
   // and then descends: compiled code's native frame differs from one function
   // to another (ADR 0276 keeps the JIT on under --max-stack), so a depth
