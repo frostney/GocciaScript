@@ -4192,6 +4192,22 @@ await section("Test262 Runner: a strict-site eval in a generator and an async fu
   ], ["1,2,3,3", "async 2"]);
 });
 
+// #4189: an async function whose closure, or whose eval code, calls eval
+// directly goes on after an `await`. Neither it nor a generator is ever
+// constructed, so eval code in one reads undefined as `new.target`
+// (GetNewTarget, sec-getnewtarget, §9.4.5); in a constructor it reads the class.
+await section("Test262 Runner: an async function whose closure calls eval directly resumes after await...", async () => {
+  expectEvalHostProbe("eval closures and eval's new.target in async functions", [
+    "async function outer(x) { const read = () => eval('x'); await null; x += 1; return read(); }",
+    "async function nested(x) { const r = eval(\"eval('x + 1')\"); await null; return r + x; }",
+    "async function target() { const own = eval('new.target'); const read = () => eval('new.target'); await null; return [own, read()].map(String).join('/'); }",
+    "async function* agen() { const own = eval('new.target'); await null; yield [own, (() => eval('new.target'))()].map(String).join('/'); }",
+    "function* gen() { yield String(eval('new.target')); }",
+    "class Made { constructor() { this.same = eval('new.target') === Made && (() => eval('new.target'))() === Made; } }",
+    "(async () => { print([await outer(1), await nested(3), await target(), (await agen().next()).value, gen().next().value, new Made().same].join()); })();",
+  ], ["2,7,undefined/undefined,undefined/undefined,undefined,true"]);
+});
+
 // #1574: a direct eval in a static method resolves `#y` through the method's
 // PrivateEnvironment (PerformEval step 16), and `#y in C` is true when C
 // holds that Private Name (sec-relational-operators-runtime-semantics-
