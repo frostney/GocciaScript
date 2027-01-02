@@ -705,6 +705,12 @@ scripts/engine/unit-fpc.sh runner \
 timeout 120 build/promoted-cells-limit-test
 STEP
 
+step "An object of many properties is refused before its tables grow past the memory limit" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/wide-objects-limit-test scripts/engine/wide-objects-limit-test.pas
+timeout 120 build/wide-objects-limit-test
+STEP
+
 step "A chain of values holds what a plain list of the same operations holds, while the heap collects" <<'STEP'
 scripts/engine/unit-fpc.sh engine -obuild/value-chain-test scripts/engine/value-chain-test.pas
 timeout 120 build/value-chain-test

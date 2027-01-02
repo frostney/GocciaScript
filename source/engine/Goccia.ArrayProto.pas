@@ -180,7 +180,7 @@ begin
   begin
     if not ProxyDelete(O, Key, Ok) then Exit(False);
   end
-  else Ok := DeleteIfConfigurable(ObjOf(O), Key);
+  else if not DeleteOrdinary(O, Key, Ok) then Exit(False);
   if not Ok then Exit(ThrowTypeError('Cannot delete property ''' + StrToUnicode(Key) + ''''));
   Result := True;
 end;

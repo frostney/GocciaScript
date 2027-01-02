@@ -105,8 +105,7 @@ function DeleteProp(O: TValue; Key: PStr): Boolean;
 var Ok: Boolean;
 begin
   if ObjOf(O)^.OKind = okProxy then Exit(ProxyDelete(O, Key, Ok));
-  DeleteIfConfigurable(ObjOf(O), Key);
-  Result := True;
+  Result := DeleteOrdinary(O, Key, Ok);
 end;
 
 { ---------------- parse ---------------- }
@@ -602,7 +601,8 @@ begin
             if not JValue(J, V, Sub) then begin FreeSubs; PopRoots(1); Exit(False); end;
             if not AtomOfChecked(T, K) then begin Sub.Free; FreeSubs; PopRoots(1); Exit(False); end;
             { 25.5.1.1: CreateDataProperty, the later of two equal names winning (__proto__ is an own property) }
-            DefineOwn(RootAt(TempTop - 1), K, V, pfDefault);
+            if not DefineOwnChecked(RootAt(TempTop - 1), K, V, pfDefault) then
+            begin Sub.Free; FreeSubs; PopRoots(1); Exit(False); end;
             if J.Recs then
             begin
               SetLength(Ents, NE + 1); SetLength(Keys, NE + 1);
