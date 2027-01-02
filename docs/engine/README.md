@@ -344,7 +344,7 @@ fires after the request settles, but a request that a [host's function](../embed
 
 `--coverage` (and `--coverage-format`, `--coverage-output`) report through GocciaScript's tracker and writers
 (`Goccia.Coverage`, `Goccia.Coverage.Report`), with Istanbul's definitions of a statement, a line, a branch and a
-function ([docs/testing.md](../testing.md#coverage)). Under coverage the compiler registers each Istanbul site of a
+function ([Coverage](../coverage.md)). Under coverage the compiler registers each Istanbul site of a
 covered source with the thread's tracker (by source name and location, so compiling a site again finds the same
 index) and emits a counter at it: `opCovStmt` at a statement, `opCovBranch` at the start of a branch path and
 `opCovFn` at the start of a function's body; every function compiles eagerly, so one never called still lists its
