@@ -13,37 +13,31 @@ procedure InitBuiltins5;
 implementation
 
 uses
-  SysUtils, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Snapshot, Goccia.RegExpV, Goccia.Weak;
+  SysUtils, Goccia.Core, Goccia.Instructions, Goccia.NativeArguments, Goccia.VM, Goccia.Snapshot, Goccia.RegExpV, Goccia.Weak;
 
 {$I Goccia.Builtins5.inc}
-
-{ argument I (1-based; Args[0] is this) }
-function ArgAt(Args: PValue; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := PValue(PByte(Args) + I * SizeOf(TValue))^ else Result := VUndefined;
-end;
 
 { privGet(o, privateName), privSet(o, privateName, v), privHas(o, privateName): a private element's read, write and
   presence test (as o.#x, o.#x = v and #x in o), for the decorator runtime's context.access }
 function Priv_Get(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Result := PrivateGet(ArgAt(Args, Argc, 1), PStr(PtrOf(ArgAt(Args, Argc, 2))), Res);
+  Result := PrivateGet(Arg(Args, Argc, 1), PStr(PtrOf(Arg(Args, Argc, 2))), Res);
 end;
 
 function Priv_Set(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   Res := VUndefined;
-  Result := PrivateSet(ArgAt(Args, Argc, 1), PStr(PtrOf(ArgAt(Args, Argc, 2))), ArgAt(Args, Argc, 3));
+  Result := PrivateSet(Arg(Args, Argc, 1), PStr(PtrOf(Arg(Args, Argc, 2))), Arg(Args, Argc, 3));
 end;
 
 function Priv_Has(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var O: TValue;
 begin
-  O := ArgAt(Args, Argc, 1);
+  O := Arg(Args, Argc, 1);
   if not IsObject(O) then
     Exit(ThrowTypeError('Cannot use ''in'' operator to search for ''' +
-      StrToUnicode(PStr(PtrOf(ArgAt(Args, Argc, 2)))) + ''' in ' + ValueDisplayText(O)));
-  Res := MkBool(ShapeLookup(ObjOf(O)^.Shape, PStr(PtrOf(ArgAt(Args, Argc, 2)))) >= 0);
+      StrToUnicode(PStr(PtrOf(Arg(Args, Argc, 2)))) + ''' in ' + ValueDisplayText(O)));
+  Res := MkBool(ShapeLookup(ObjOf(O)^.Shape, PStr(PtrOf(Arg(Args, Argc, 2)))) >= 0);
   Result := True;
 end;
 

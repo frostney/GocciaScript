@@ -88,7 +88,8 @@ const
   { reserved, not committed: room for native recursion, more than the main thread usually has }
   FILE_THREAD_STACK = 64 * 1024 * 1024;
 
-{ the host config the preludes read (Goccia.Embed ConfigJson): experimental-ast installs goccia:ast }
+{ the host config the preludes read (Goccia.Embed ConfigJson): each switch that is on, under its option's name.
+  experimental-ast installs goccia:ast }
 function HostConfigJson(const AEngineOptions: TGocciaEngineOptions; const AFileConfig: TConfigEntryArray): UnicodeString;
 { a file's resolved settings on its engine: the language profile, the source type and the per-file limits; on a
   host without sockets, the fetch transport of the host's device when it offers one (Goccia.CLI.FetchDevice) }
@@ -198,11 +199,22 @@ uses
   Goccia.TextSemantics;
 
 function HostConfigJson(const AEngineOptions: TGocciaEngineOptions; const AFileConfig: TConfigEntryArray): UnicodeString;
+var
+  Flags: UnicodeString;
+
+  procedure Add(const AOption: TFlagOption);
+  begin
+    if not ResolveFlagOption(AOption, AFileConfig) then
+      Exit;
+    if Flags <> '' then
+      Flags := Flags + ',';
+    Flags := Flags + '"' + UnicodeString(AOption.LongName) + '":"true"';
+  end;
+
 begin
-  if ResolveFlagOption(AEngineOptions.ExperimentalAST, AFileConfig) then
-    Result := '{"experimental-ast":"true"}'
-  else
-    Result := '{}';
+  Flags := '';
+  Add(AEngineOptions.ExperimentalAST);
+  Result := '{' + Flags + '}';
 end;
 
 procedure ApplySettings(const AEngine: TGocciaEngine;

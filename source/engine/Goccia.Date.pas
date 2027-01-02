@@ -24,7 +24,7 @@ function NewDate(Time: Double): TValue;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Temporal, Goccia.Temporal.TimeZone, Goccia.VM,
+  SysUtils, Math, Goccia.Temporal, Goccia.Temporal.TimeZone, Goccia.NativeArguments, Goccia.VM,
   Goccia.NumberBits, Goccia.ThreadState;
 
 {$IFDEF UNIX}{$linklib c}{$ENDIF}
@@ -59,11 +59,6 @@ const
   DayNames: array[0..6] of UnicodeString = ('Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat');
   MonthNames: array[0..11] of UnicodeString = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep',
     'Oct', 'Nov', 'Dec');
-
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
 
 { ---------------- 21.4.1 time arithmetic ---------------- }
 
@@ -889,11 +884,6 @@ begin
 end;
 
 { ---------------- constructor and statics ---------------- }
-
-function NumArg(Args: TArgs; Argc, I: Integer; var D: Double): Boolean; inline;
-begin
-  Result := ToNumberV(Arg(Args, Argc, I), D);
-end;
 
 { the year of the multi-argument forms: 0..99 mean 1900..1999 }
 function FullYear(Y: Double): Double;

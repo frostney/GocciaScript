@@ -43,7 +43,7 @@ implementation
 
 uses
   SysUtils, HTTPClient.Types, Goccia.FetchDevice.Protocol, Goccia.HTTP, Goccia.NativeLimits, Goccia.Promise, Goccia.TextEncoding,
-  Goccia.ThreadCleanupRegistry, Goccia.ThreadState, Goccia.Thrown, Goccia.Typed, Goccia.TypedArrays, Goccia.VM;
+  Goccia.ThreadCleanupRegistry, Goccia.ThreadState, Goccia.Thrown, Goccia.Typed, Goccia.TypedArrays, Goccia.NativeArguments, Goccia.VM;
 
 const
   REDIRECT_NAMES: array[THTTPRedirectMode] of UnicodeString = ('follow', 'error', 'manual');
@@ -254,11 +254,6 @@ end;
 
 { ---- the answer ---- }
 
-function ArgOf(AArgs: PValue; AArgc, AIndex: Integer): TValue; inline;
-begin
-  if AIndex <= AArgc then Result := AArgs[AIndex] else Result := VUndefined;
-end;
-
 function TextOf(AValue: TValue): string;
 begin
   if IsString(AValue) then Result := string(StrToUnicode(StrOf(AValue))) else Result := '';
@@ -281,7 +276,7 @@ end;
 
 { a string is its UTF-8, as a Response made of one has it }
 function BodyOf(AValue: TValue): TBytes;
-var P: PByte; N: Int64; S: PStr;
+var S: PStr;
 begin
   Result := nil;
   if IsString(AValue) then
@@ -290,11 +285,8 @@ begin
     SetLength(Result, UTF8CharsLength(StrChars(S), S^.Len));
     if Length(Result) > 0 then WriteUTF8Chars(StrChars(S), S^.Len, @Result[0]);
   end
-  else if IsObject(AValue) and (ReadBytesOf(AValue, P, N) = brRead) and (N > 0) then
-  begin
-    SetLength(Result, N);
-    Move(P^, Result[0], N);
-  end;
+  else
+    CopyBytesOf(AValue, Result);
 end;
 
 function FetchAnswerNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
@@ -302,15 +294,15 @@ var I: Integer; Asked: TFetchQuestion; Response: THTTPResponse; Scope, Reason: s
 begin
   ARes := VUndefined;
   Result := True;
-  I := QuestionIndex(Trunc(NumOf(ArgOf(AArgs, AArgc, 1))));
+  I := QuestionIndex(Trunc(NumOf(Arg(AArgs, AArgc, 1))));
   if I < 0 then Exit;
   Asked := Questions[I];
   Response := Default(THTTPResponse);
-  Response.StatusCode := Trunc(NumOf(ArgOf(AArgs, AArgc, 2)));
-  Response.StatusText := TextOf(ArgOf(AArgs, AArgc, 3));
-  Response.Headers := HeadersOf(ArgOf(AArgs, AArgc, 4));
-  Response.Body := BodyOf(ArgOf(AArgs, AArgc, 5));
-  Response.FinalURL := TextOf(ArgOf(AArgs, AArgc, 6));
+  Response.StatusCode := Trunc(NumOf(Arg(AArgs, AArgc, 2)));
+  Response.StatusText := TextOf(Arg(AArgs, AArgc, 3));
+  Response.Headers := HeadersOf(Arg(AArgs, AArgc, 4));
+  Response.Body := BodyOf(Arg(AArgs, AArgc, 5));
+  Response.FinalURL := TextOf(Arg(AArgs, AArgc, 6));
   if Response.FinalURL <> '' then
     try
       Response.FinalURL := NormalizeHTTPRequestURL(Response.FinalURL);
@@ -337,11 +329,11 @@ function FetchFailNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boole
 var I: Integer; Responder: IGocciaFetchResponder;
 begin
   ARes := VUndefined;
-  I := QuestionIndex(Trunc(NumOf(ArgOf(AArgs, AArgc, 1))));
+  I := QuestionIndex(Trunc(NumOf(Arg(AArgs, AArgc, 1))));
   if I < 0 then Exit(True);
   Responder := Questions[I].Responder;
   RemoveQuestion(I);
-  Pending := ArgOf(AArgs, AArgc, 2);
+  Pending := Arg(AArgs, AArgc, 2);
   Result := FailWithPending(Responder);
 end;
 
@@ -349,9 +341,9 @@ end;
   becomes of it, and no `then` or `constructor` that a script changed is read on the way }
 function FetchFollowNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
 begin
-  ARes := MkBool(IsPromiseValue(ArgOf(AArgs, AArgc, 1)));
+  ARes := MkBool(IsPromiseValue(Arg(AArgs, AArgc, 1)));
   if ARes = VTrue then
-    PromiseThenNative(AArgs[1], ArgOf(AArgs, AArgc, 2), ArgOf(AArgs, AArgc, 3), VUndefined);
+    PromiseThenNative(AArgs[1], Arg(AArgs, AArgc, 2), Arg(AArgs, AArgc, 3), VUndefined);
   Result := True;
 end;
 

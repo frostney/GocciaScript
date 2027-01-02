@@ -47,7 +47,7 @@ Every native is a `TNativeFn` (`Goccia.Core`):
 TNativeFn = function(Args: PValue; Argc: Integer; var Result: TValue): Boolean;
 ```
 
-`Args[0]` is `this` and `Args[1..Argc]` are the arguments. Each built-in unit declares a small inline `Arg(Args, Argc, I)` that returns `VUndefined` past `Argc`, which is the ECMAScript rule for missing arguments (ES2026 §18: a built-in given fewer arguments than it requires behaves as if the rest were `undefined`). A native that throws sets `Pending` and returns `False`; the helpers it calls (`CallValue`, `Construct`, `GetV`, `SetV`, `ToStringV`, `ToNumberV`, ...) follow the same convention, so a failed step returns at once:
+`Args[0]` is `this` and `Args[1..Argc]` are the arguments. `Arg(Args, Argc, I)` (`Goccia.NativeArguments`, with the [other readers](adding-built-in-types.md#arguments-and-bytes)) returns `VUndefined` past `Argc`, which is the ECMAScript rule for missing arguments (ES2026 §18: a built-in given fewer arguments than it requires behaves as if the rest were `undefined`). A native that throws sets `Pending` and returns `False`; the helpers it calls (`CallValue`, `Construct`, `GetV`, `SetV`, `ToStringV`, `ToNumberV`, ...) follow the same convention, so a failed step returns at once:
 
 ```pascal
 { Goccia.Atomics }
@@ -274,7 +274,7 @@ const
 
 ### Inlining Hot-Path Routines
 
-The engine's units compile with `{$INLINE ON}`, and the small routines every instruction or native uses are `inline`: the value helpers of `Goccia.Core`, `PushRoot` / `RootAt` / `PopRoots`, `WriteBarrier`, the per-unit `Arg`, and the VM's bound checks (`FramesFull`, `StackOver`; in `FastLoop` `FramesShort` and `StackShort`, which never call, [ADR 0437](adr/0437-windows-commits-an-engine-s-stacks-in-steps.md)). Routines on cold paths are marked `noinline` so they stay out of their callers: the abort of a spent limit (`XAbort`), the refusal of a memory limit (`DeliverMemoryRefusal`), a bad operand in code read from a file (`XBadOperand`).
+The engine's units compile with `{$INLINE ON}`, and the small routines every instruction or native uses are `inline`: the value helpers of `Goccia.Core`, `PushRoot` / `RootAt` / `PopRoots`, `WriteBarrier`, `Goccia.NativeArguments`' `Arg`, and the VM's bound checks (`FramesFull`, `StackOver`; in `FastLoop` `FramesShort` and `StackShort`, which never call, [ADR 0437](adr/0437-windows-commits-an-engine-s-stacks-in-steps.md)). Routines on cold paths are marked `noinline` so they stay out of their callers: the abort of a spent limit (`XAbort`), the refusal of a memory limit (`DeliverMemoryRefusal`), a bad operand in code read from a file (`XBadOperand`).
 
 **Why selective inlining?**
 

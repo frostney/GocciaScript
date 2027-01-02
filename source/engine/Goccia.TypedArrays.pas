@@ -32,19 +32,28 @@ function RealmArrayBufferProto: TValue;
   (Goccia.Typed NewArrayBufferOverBytes): an embedder's native object shares its bytes with a script through it.
   False with a RangeError pending past Goccia.Typed's MAX_BUFFER_BYTES, as an ordinary buffer's allocation is. }
 function ExternalArrayBuffer(const Bytes: TBytes; out V: TValue): Boolean;
-{ a Uint8Array of the running realm (its %Uint8Array.prototype%) with a copy of Bytes. False with a RangeError pending
-  past MAX_BUFFER_BYTES or when the copy does not fit the memory limit }
+{ a new ArrayBuffer, or typed array of Kind (Goccia.Typed taUint8 and the others), of the running realm with a copy of
+  the Len bytes at Bytes, which are the elements as the machine stores them. The prototype is the realm's own, whatever
+  a script made of the global. The memory is reserved before it is made: False with a RangeError pending when it does
+  not fit the memory limit, as `new ArrayBuffer(n)` and `new Uint8Array(n)` throw it. MAX_BUFFER_BYTES is no limit here,
+  since a file a script reads can be larger. A typed array of 2 GiB or more, which its length cannot say, is refused, and
+  so is a Len that is not a whole number of elements. They can collect: Bytes is memory outside the heap, never a
+  pointer into another buffer (CopyBytesOf takes one's bytes out), and the caller's values are rooted }
+function NewArrayBufferOf(Bytes: PByte; Len: Int64; out V: TValue): Boolean;
+function NewTypedArrayOf(Kind: Integer; Bytes: PByte; Len: Int64; out V: TValue): Boolean;
+{ NewTypedArrayOf for the Uint8Array of a host's bytes, which MAX_BUFFER_BYTES does limit }
 function NewUint8Array(const Bytes: TBytes; out V: TValue): Boolean;
 
 implementation
 
 uses
-  Math, Goccia.BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel,
+  Math, Goccia.BigInteger, Goccia.NativeArguments, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel,
   Goccia.NumberBits, Goccia.ThreadState;
 
 const
   MAX_SAFE = 9007199254740991.0;
   MAX_ALLOC = MAX_BUFFER_BYTES;   { larger buffers are a RangeError (Goccia.Typed) }
+  MAX_VIEW_BYTES = High(Int32);   { a view keeps its offset and length in 32 bits }
 
 type
   TArgs = PValue;
@@ -62,11 +71,6 @@ begin
   if B = nil then Exit(ThrowError('RangeError', 'Array buffer allocation failed'));
   V := MkPtr(B);
   Result := True;
-end;
-
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
 end;
 
 { 7.1.22 ToIndex }
@@ -167,13 +171,13 @@ end;
 
 { ---------------- ArrayBuffer ---------------- }
 
-{ 25.1.3.1 AllocateArrayBuffer (MaxLen < 0: fixed length) }
-function AllocBuffer(C: TValue; Len, MaxLen: Int64; var B: TValue): Boolean;
+{ 25.1.3.1 AllocateArrayBuffer (MaxLen < 0: fixed length); more than Largest bytes are a RangeError }
+function AllocBuffer(C: TValue; Len, MaxLen: Int64; var B: TValue; Largest: Int64 = MAX_ALLOC): Boolean;
 var P: TValue;
 begin
   if (MaxLen >= 0) and (Len > MaxLen) then Exit(ThrowError('RangeError', 'byteLength exceeds maxByteLength'));
   if not ProtoFromCtor(C, ArrayBufferProtoV, P) then Exit(False);
-  if (Len > MAX_ALLOC) or (MaxLen > MAX_ALLOC) then Exit(ThrowError('RangeError', 'Array buffer allocation failed'));
+  if (Len > Largest) or (MaxLen > Largest) then Exit(ThrowError('RangeError', 'Array buffer allocation failed'));
   { the bytes count against Goccia.gc.maxBytes (a resizable buffer's up to its maximum, which it holds),
     including the TBytesCell header and ArrayBuffer object cell NewBuffer allocates }
   PushRoot(P);
@@ -387,10 +391,10 @@ end;
 
 { ---------------- typed array creation ---------------- }
 
-function NewTAOf(Kind: Integer; Len: Int64; Proto: TValue; var T: TValue): Boolean;
+function NewTAOf(Kind: Integer; Len: Int64; Proto: TValue; var T: TValue; Largest: Int64 = MAX_ALLOC): Boolean;
 var B: TValue;
 begin
-  if Len * TAElemSize[Kind] > MAX_ALLOC then Exit(ThrowError('RangeError', 'Invalid typed array length: ' + IntToStr(Len)));
+  if Len * TAElemSize[Kind] > Largest then Exit(ThrowError('RangeError', 'Invalid typed array length: ' + IntToStr(Len)));
   PushRoot(Proto);
   RootShapeFor(ArrayBufferProtoV);
   RootShapeFor(RootAt(TempTop - 1));

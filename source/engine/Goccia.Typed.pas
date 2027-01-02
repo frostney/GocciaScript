@@ -106,8 +106,14 @@ type
     brNoBytes,
     { a view of a detached buffer, or of one that no longer covers it }
     brOutOfBounds);
-{ the bytes V shows: an ArrayBuffer's whole, a typed array's or a DataView's. P is right until the next allocation }
+{ the bytes V shows: an ArrayBuffer's or a SharedArrayBuffer's whole, or the part a typed array or a DataView covers. P
+  points at the first of the Len bytes, nil when there is none, and is right until the next allocation: a reader that
+  allocates, collects or runs script code before its last byte asks again, or takes a copy (CopyBytesOf). Len is 0
+  unless the result is brRead }
 function ReadBytesOf(V: TValue; out P: PByte; out Len: Int64): TBytesRead;
+{ ReadBytesOf's bytes, copied: Bytes stay as they were read whatever runs next. They are native memory, which the memory
+  limit does not see: a native that keeps them charges them first (Goccia.Core THeapExternalCharge) }
+function CopyBytesOf(V: TValue; out Bytes: TBytes): TBytesRead;
 
 { IEEE 754 binary16 (Float16Array, DataView, Math.f16round): round to nearest, ties to even }
 function DoubleToHalf(D: Double): Word;
@@ -543,6 +549,16 @@ begin
     Exit;
   end;
   Result := brRead;
+end;
+
+function CopyBytesOf(V: TValue; out Bytes: TBytes): TBytesRead;
+var P: PByte; Len: Int64;
+begin
+  Bytes := nil;
+  Result := ReadBytesOf(V, P, Len);
+  if Len = 0 then Exit;
+  SetLength(Bytes, Len);
+  Move(P^, Bytes[0], Len);
 end;
 
 initialization

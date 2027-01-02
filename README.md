@@ -656,6 +656,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Value System](docs/value-system.md) | NaN-boxed values, heap cells, shapes, property access and conversions |
 | [Garbage Collector](docs/garbage-collector.md) | Generational GC: moving nursery, mark-and-sweep old space, contributor rules, stress tooling |
 | [Adding Built-in Types](docs/adding-built-in-types.md) | Step-by-step guide for adding new built-in types |
+| [Adding a `goccia:` Module](docs/adding-host-modules.md) | One worked example of a module that scripts import, from its natives to its tests |
 | [Embedding the Engine](docs/embedding.md) | Embedding GocciaScript in FreePascal applications |
 | [Your First Program with libgoccia](docs/libgoccia-tutorial.md) | From the download of the shared library to a script that calls a function of your C program, and the same in Rust, C# and Nim |
 | [Embedding with libgoccia](docs/libgoccia.md) | Hosts in C and languages that call C: ownership, errors, threads, async programs, limits, permissions, modules, unloading and versions |

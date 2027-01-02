@@ -303,6 +303,10 @@ const WORK: DocsGroup[] = [
         text: "Add a built-in type in Pascal or in JavaScript.",
       },
       {
+        path: "docs/adding-host-modules.md",
+        text: "Add a module that scripts import as goccia:<name>.",
+      },
+      {
         path: "docs/contributing/cli-conventions.md",
         text: "See how the programs treat arguments, streams and exit codes.",
       },
