@@ -7,6 +7,8 @@
 **Refined by [ADR 0387](0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md):** what a host sets before the engine exists is marked `pre-engine`: an image still does
 not hold it, but it moves with its engine. `thread-owned` is now only what is the same for every engine of the thread.
 
+**Refined by [ADR 0452](0452-an-engine-image-s-arenas-lie-where-no-sparse-number-points.md):** the arenas start at another address than 2^44.
+
 **Superseded in part by [ADR 0399](0399-every-thread-compiles-its-own-code.md):** every thread compiles. A capture thread
 stays in the interpreter, so an image still holds no compiled code.
 

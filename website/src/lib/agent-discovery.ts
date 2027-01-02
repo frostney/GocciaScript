@@ -213,6 +213,7 @@ ${facts(origin)}
 - Concise live compatibility summary: ${absoluteUrl(origin, COMPATIBILITY_MARKDOWN_PATH)}
 - WebAssembly module and npm package, to run scripts inside a Node, Bun or browser program or in a WebAssembly runtime: ${absoluteUrl(origin, "/webassembly")}
 - FreePascal embedding API: ${absoluteUrl(origin, "/docs/embedding")}
+- Embedding from C, Rust, C# and other languages, through a shared library: ${absoluteUrl(origin, "/docs/libgoccia")}
 - Source repository: https://github.com/frostney/GocciaScript
 
 Use the compatibility dashboard or its Markdown alternate for current test262 results. Do not copy a historical pass rate from this file.

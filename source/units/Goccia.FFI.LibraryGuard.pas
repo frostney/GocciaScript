@@ -19,10 +19,12 @@ type
     FClosed: Boolean;
     FInUse: Boolean;
   public
-    constructor Create(const APath: string); overload;
     { Loads ALoadPath — the path a capability check approved — while
-      reporting APath, the spelling the script used, in Path and in errors. }
-    constructor Create(const APath, ALoadPath: string); overload;
+      reporting APath, the spelling the script used, in Path and in errors.
+      AWithNeighbours: LoadLibraryWithNeighbours loads it, for which ALoadPath
+      must be absolute. }
+    constructor Create(const APath, ALoadPath: string;
+      const AWithNeighbours: Boolean);
 
     function FindSymbol(const AName: string): Pointer;
     { The file the platform loader mapped, where it can say; see
@@ -67,16 +69,15 @@ begin
   if Result <> '' then Result := ' (' + Result + ')';
 end;
 
-constructor TGocciaFFILibraryGuard.Create(const APath: string);
-begin
-  Create(APath, APath);
-end;
-
-constructor TGocciaFFILibraryGuard.Create(const APath, ALoadPath: string);
+constructor TGocciaFFILibraryGuard.Create(const APath, ALoadPath: string;
+  const AWithNeighbours: Boolean);
 begin
   inherited Create;
   FPath := APath;
-  FHandle := LoadLibrary(ALoadPath);
+  if AWithNeighbours then
+    FHandle := LoadLibraryWithNeighbours(ALoadPath)
+  else
+    FHandle := LoadLibrary(ALoadPath);
   if FHandle = NilHandle then
     raise Exception.Create('Failed to load library: ' +
       ShownLibraryPath(APath) + ShownLoadError(ALoadPath));

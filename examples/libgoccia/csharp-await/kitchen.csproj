@@ -1,0 +1,14 @@
+<Project>
+
+  <!-- the engine's class and declarations come from the program beside this one -->
+  <Import Project="../csharp/checkout.csproj" />
+
+  <PropertyGroup>
+    <StartupObject>Kitchen.Program</StartupObject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../csharp/*.cs" />
+  </ItemGroup>
+
+</Project>
