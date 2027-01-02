@@ -1245,7 +1245,6 @@ type
     FTopLevelAwaitExpression: Boolean;
     FTopLevelAwaitStatement: Boolean;
     FPrivateClassContexts: TObjectList<TGocciaPrivateClassContext>;
-    FPrivateNameReferences: TGocciaPrivateNameReferences;
     FActiveLabels: TUnicodeStringList;
     FActiveIterationLabels: TUnicodeStringList;
     FDirectLabelStart: Integer;
@@ -1267,6 +1266,7 @@ type
       declaration that is built after them (RecordSpecifierRanges). }
     FSpecifiers: TGocciaModuleSpecifierArray;
     FSkipPrivateNameValidation: Integer;
+    FPrivateNameReferences: TGocciaPrivateNameReferences;
     FAutomaticSemicolonInsertion: Boolean;
     FVarDeclarationsEnabled: Boolean;
     FFunctionDeclarationsEnabled: Boolean;
@@ -2584,6 +2584,76 @@ const
     gttLogicalOrAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
     gttBitwiseXorAssign];
 
+{ TGocciaPrivateClassContext }
+
+constructor TGocciaPrivateClassContext.Create(const AFirstReference: Integer);
+begin
+  inherited Create;
+  FFirstReference := AFirstReference;
+  FDeclaredNames := TOrderedStringMap<TGocciaPrivateNameDeclaration>.Create;
+end;
+
+destructor TGocciaPrivateClassContext.Destroy;
+begin
+  FDeclaredNames.Free;
+  inherited;
+end;
+
+function TGocciaPrivateClassContext.IsAccessorPair(
+  const AExistingKind, ANewKind: TGocciaPrivateNameDeclarationKind;
+  const AExistingStatic, ANewStatic: Boolean): Boolean;
+begin
+  Result := (AExistingStatic = ANewStatic) and
+    (((AExistingKind = pndGetter) and (ANewKind = pndSetter)) or
+     ((AExistingKind = pndSetter) and (ANewKind = pndGetter)));
+end;
+
+// ES2026 §15.7.1 Static Semantics: Early Errors (ClassBody): a private name
+// may be declared twice only as a getter and a setter that are both static or
+// both not, and in no other declaration.
+function TGocciaPrivateClassContext.DeclareName(const AName: string;
+  const AKind: TGocciaPrivateNameDeclarationKind;
+  const AIsStatic: Boolean): Boolean;
+var
+  Existing: TGocciaPrivateNameDeclaration;
+begin
+  // A class declares as many names as its source has, and settles the uses of
+  // each of them without reading another token: a look at the run's limits for
+  // each (ADR 0277).
+  CheckCompileLimitsNow;
+  if FDeclaredNames.TryGetValue(AName, Existing) then
+  begin
+    // a pair is already complete, or this one does not pair with the first
+    if (Existing.Count > 1) or
+       not IsAccessorPair(Existing.Kind, AKind, Existing.IsStatic, AIsStatic) then
+      Exit(False);
+    Inc(Existing.Count);
+    FDeclaredNames[AName] := Existing;
+    Exit(True);
+  end;
+
+  Existing.Kind := AKind;
+  Existing.IsStatic := AIsStatic;
+  Existing.Count := 1;
+  FDeclaredNames.Add(AName, Existing);
+  Result := True;
+end;
+
+procedure TGocciaPrivateClassContext.SettleReferences(
+  const AReferences: TGocciaPrivateNameReferences);
+var
+  Declared: TOrderedStringMap<TGocciaPrivateNameDeclaration>.TKeyValuePair;
+begin
+  if AReferences.Count = FFirstReference then
+    Exit;
+  for Declared in FDeclaredNames do
+  begin
+    // as DeclareName
+    CheckCompileLimitsNow;
+    AReferences.Settle(Declared.Key, FFirstReference);
+  end;
+end;
+
 { TGocciaPrivateNameReferences }
 
 constructor TGocciaPrivateNameReferences.Create;
@@ -2667,76 +2737,6 @@ function TGocciaPrivateNameReferences.Item(
   const AIndex: Integer): TGocciaPrivateNameReference;
 begin
   Result := FItems[AIndex];
-end;
-
-{ TGocciaPrivateClassContext }
-
-constructor TGocciaPrivateClassContext.Create(const AFirstReference: Integer);
-begin
-  inherited Create;
-  FFirstReference := AFirstReference;
-  FDeclaredNames := TOrderedStringMap<TGocciaPrivateNameDeclaration>.Create;
-end;
-
-destructor TGocciaPrivateClassContext.Destroy;
-begin
-  FDeclaredNames.Free;
-  inherited;
-end;
-
-function TGocciaPrivateClassContext.IsAccessorPair(
-  const AExistingKind, ANewKind: TGocciaPrivateNameDeclarationKind;
-  const AExistingStatic, ANewStatic: Boolean): Boolean;
-begin
-  Result := (AExistingStatic = ANewStatic) and
-    (((AExistingKind = pndGetter) and (ANewKind = pndSetter)) or
-     ((AExistingKind = pndSetter) and (ANewKind = pndGetter)));
-end;
-
-// ES2026 §15.7.1 Static Semantics: Early Errors (ClassBody): a private name
-// may be declared twice only as a getter and a setter that are both static or
-// both not, and in no other declaration.
-function TGocciaPrivateClassContext.DeclareName(const AName: string;
-  const AKind: TGocciaPrivateNameDeclarationKind;
-  const AIsStatic: Boolean): Boolean;
-var
-  Existing: TGocciaPrivateNameDeclaration;
-begin
-  // A class declares as many names as its source has, and settles the uses of
-  // each of them without reading another token: a look at the run's limits for
-  // each (ADR 0277).
-  CheckCompileLimitsNow;
-  if FDeclaredNames.TryGetValue(AName, Existing) then
-  begin
-    // a pair is already complete, or this one does not pair with the first
-    if (Existing.Count > 1) or
-       not IsAccessorPair(Existing.Kind, AKind, Existing.IsStatic, AIsStatic) then
-      Exit(False);
-    Inc(Existing.Count);
-    FDeclaredNames[AName] := Existing;
-    Exit(True);
-  end;
-
-  Existing.Kind := AKind;
-  Existing.IsStatic := AIsStatic;
-  Existing.Count := 1;
-  FDeclaredNames.Add(AName, Existing);
-  Result := True;
-end;
-
-procedure TGocciaPrivateClassContext.SettleReferences(
-  const AReferences: TGocciaPrivateNameReferences);
-var
-  Declared: TOrderedStringMap<TGocciaPrivateNameDeclaration>.TKeyValuePair;
-begin
-  if AReferences.Count = FFirstReference then
-    Exit;
-  for Declared in FDeclaredNames do
-  begin
-    // as DeclareName
-    CheckCompileLimitsNow;
-    AReferences.Settle(Declared.Key, FFirstReference);
-  end;
 end;
 
 constructor TGocciaParser.Create(const ATokens: TGocciaTokenList;
