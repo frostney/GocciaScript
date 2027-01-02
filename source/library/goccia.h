@@ -727,6 +727,8 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_on_fault(goccia_engine engine, gocci
    aborts when nobody wants the answer any more. It returns an object with status, statusText, headers, body (a string
    or bytes) and url, or a promise of one. What the object leaves out is 200, "", none, empty and the request's url. When
    the handler throws or its promise is rejected, the script's fetch is rejected with a TypeError that has the message.
+   After a call that returned GOCCIA_OUT_OF_MEMORY, so is each fetch that the handler has not answered yet: the script
+   that the call ended may have been about to answer it.
    goccia_run_pending calls the handler, for at most 16 requests at a time. Set it before the engine's first run.
    Pass no value, which is all zeros, to take it away.
 

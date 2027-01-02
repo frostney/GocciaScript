@@ -24,6 +24,8 @@ function NewSymbolOfChecked(Desc: PStr; var Res: TValue): Boolean;
 { empties an internal map without allocation or JS dispatch, even after a spent execution limit }
 procedure DiscardMapEntries(Map: TValue);
 function MapCount(M: TValue): Integer; inline;
+{ whether the internal map M has the key K, without allocation or JS dispatch }
+function MapHolds(M, K: TValue): Boolean;
 
 threadvar
   { set by an embedder (Goccia.Engine) to take this thread's console output; nil writes to stdout }
@@ -3582,6 +3584,15 @@ begin
   Result := (Ix^.Data[MIX_ADDR] = MkInt(0)) or (IntOf(Ix^.Data[MIX_EPOCH]) = Int32(GCMinorCount));
 end;
 
+{ M's entries are about to move. Until MapRebuild has the memory for a new index, M is searched without one }
+procedure MapIndexOutdated(M: TValue);
+var Ix: PValueArray;
+begin
+  Ix := MapIndex(M);
+  Ix^.Data[MIX_ADDR] := MkInt(1);
+  Ix^.Data[MIX_EPOCH] := MkInt(Int32(GCMinorCount - 1));
+end;
+
 { makes the hash of a long string key ahead of MapFind and MapAppend, which cannot stop inside it. False with the
   abort of a run that is to stop pending. It allocates only that abort's error }
 function MapKeyHashed(K: TValue): Boolean; inline;
@@ -3615,6 +3626,11 @@ begin
     Inc(I, 2);
   end;
   Result := -1;
+end;
+
+function MapHolds(M, K: TValue): Boolean;
+begin
+  Result := MapFind(M, K) >= 0;
 end;
 
 { entry number N (key at 2N) into an index with room }
@@ -3696,6 +3712,7 @@ begin
     NE := NewValueArray(E^.Cap);
     M := RootAt(TempTop - 1);
     PopRoots(1);
+    MapIndexOutdated(M);
     E := MapEntries(M);
     J := 0;
     for I := 0 to N - 1 do
@@ -3713,6 +3730,7 @@ begin
     MapRebuild(M, J);
     Exit;
   end;
+  MapIndexOutdated(M);
   J := 0;
   for I := 0 to N - 1 do
     if E^.Data[I * 2] <> VHole then

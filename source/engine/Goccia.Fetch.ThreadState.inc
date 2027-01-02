@@ -5,6 +5,7 @@ ThreadStateAdd(MaxResponseBytes, SizeOf(MaxResponseBytes), 'Goccia.Fetch.MaxResp
 ThreadStateAdd(Transport, SizeOf(Transport), 'Goccia.Fetch.Transport');
 ThreadStateAdd(Owner, SizeOf(Owner), 'Goccia.Fetch.Owner');
 ThreadStateAdd(Pendings, SizeOf(Pendings), 'Goccia.Fetch.Pendings');
+ThreadStateAdd(PendingCount, SizeOf(PendingCount), 'Goccia.Fetch.PendingCount');
 ThreadStateAdd(NextId, SizeOf(NextId), 'Goccia.Fetch.NextId');
 ThreadStateAdd(SettleFn, SizeOf(SettleFn), 'Goccia.Fetch.SettleFn');
 ThreadStateAdd(PendingCompletions, SizeOf(PendingCompletions), 'Goccia.Fetch.PendingCompletions');
@@ -13,5 +14,6 @@ ThreadStateAdd(FetchTasksGone, SizeOf(FetchTasksGone), 'Goccia.Fetch.FetchTasksG
 ThreadStateAdd(RootedGen, SizeOf(RootedGen), 'Goccia.Fetch.RootedGen');
 ThreadStateAdd(Charge, SizeOf(Charge), 'Goccia.Fetch.Charge');
 ThreadStateAdd(OutlivesCall, SizeOf(OutlivesCall), 'Goccia.Fetch.OutlivesCall');
+ThreadStateAdd(StepRefused, SizeOf(StepRefused), 'Goccia.Fetch.StepRefused');
 ThreadStateAdd(CheckedURL, SizeOf(CheckedURL), 'Goccia.Fetch.CheckedURL');
 ThreadStateAdd(CheckedNormalizedURL, SizeOf(CheckedNormalizedURL), 'Goccia.Fetch.CheckedNormalizedURL');

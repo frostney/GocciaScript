@@ -2888,6 +2888,7 @@ begin
 end;
 
 procedure HoldHostException(AException: TObject; AAddr: CodePointer);
+var Kept: TActivation;
 begin
   if HostException <> nil then
   begin
@@ -2897,7 +2898,14 @@ begin
   HostExceptionAddr := AAddr;
   HostException := AException;
   HostExceptionAborts := AbortKind = 0;
-  HostAbort(SHostCallbackRaised);
+  Kept := ActivationNow;
+  try
+    HostAbort(SHostCallbackRaised);
+  except
+    { without the memory for the abort's error, which no script sees: the abort stands, and this exception ends the run.
+      The caller may be in native code's way, where none may leave }
+    on EOutOfMemory do UnwindActivation(Kept);
+  end;
 end;
 
 function HostExceptionHeld: Boolean;
@@ -10772,6 +10780,8 @@ begin
   { reopen the frame's upvalues on the new registers; a closure may have changed a variable meanwhile: its cell
     has the current value }
   NU := IntOf(State^.Data[T^.MaxRegs + 3 + NH * 2]);
+  { their room first: one that is open but in no list would stay open when the memory is refused }
+  if OpenCount + NU > OpenCap then GrowOpenUpvals(NU);
   for I := 0 to NU - 1 do
   begin
     U := PUpval(PtrOf(State^.Data[T^.MaxRegs + 4 + NH * 2 + I * 2]));
@@ -10781,7 +10791,6 @@ begin
       VStack[Base + J] := U^.Value;
       U^.Value := VUndefined;   { (stale from here on, and a collection would keep what it was) }
       U^.StackIndex := Base + J;
-      if OpenCount >= OpenCap then GrowOpenUpvals;
       OpenUpvals[OpenCount] := MkPtr(U);
       Inc(OpenCount);
     end;
@@ -10952,6 +10961,7 @@ begin
     Inc(HandlerTop);
   end;
   NU := IntOf(State^.Data[T^.MaxRegs + 3 + NH * 2]);
+  if OpenCount + NU > OpenCap then GrowOpenUpvals(NU);   { (first, as in GeneratorResume) }
   for I := 0 to NU - 1 do
   begin
     U := PUpval(PtrOf(State^.Data[T^.MaxRegs + 4 + NH * 2 + I * 2]));
@@ -10961,7 +10971,6 @@ begin
       VStack[Base + J] := U^.Value;
       U^.Value := VUndefined;   { (stale from here on, and a collection would keep what it was) }
       U^.StackIndex := Base + J;
-      if OpenCount >= OpenCap then GrowOpenUpvals;
       OpenUpvals[OpenCount] := MkPtr(U);
       Inc(OpenCount);
     end;

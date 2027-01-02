@@ -26,7 +26,7 @@ type
   end;
 
 const
-  CASES: array[0..14] of TCase = (
+  CASES: array[0..15] of TCase = (
     (Name: 'properties added and deleted';
      Source: 'let r = ""; for (let n = 0; n < 3; n++) { const o = {}; for (let i = 0; i < 12; i++) o["p" + i] = i * 10; ' +
        'delete o.p4; o.q = 1; o.p4 = 2; r += JSON.stringify(o); for (const k in o) r += k + o[k]; } return r;'),
@@ -92,7 +92,16 @@ const
      Source: 'const fs = []; for (let i = 0; i < 40; i++) { let c = i; fs.push(() => c++); } let s = 0n; for (const f of fs) { f(); ' +
        's = s * 3n + BigInt(f()); } const p = new Proxy({ q: 1 }, { get: (t, k) => k in t ? t[k] : k, ownKeys: () => ["q", "r"], ' +
        'getOwnPropertyDescriptor: () => ({ value: 1, enumerable: true, configurable: true }) }); ' +
-       'return String(s) + p.q + p.zz + Object.keys(p) + new Date(86400000).toISOString() + `t${s}`;')
+       'return String(s) + p.q + p.zz + Object.keys(p) + new Date(86400000).toISOString() + `t${s}`;'),
+    { each call adds one open variable to the engine's list of them, which has room for 256, then for 576. Where it is
+      full, a generator that goes on puts its own captured variable into it again: by next() the first time, by for-of
+      the second. What a refused run left in such a variable is still there in the next }
+    (Name: 'variables of generators that go on deep in calls';
+     Source: 'const kept = globalThis.kept ??= []; if (!kept.every((f) => f() === "kept")) return "lost: " + kept.map((f) => String(f())).join(); ' +
+       'const gen = function* () { let c = "kept"; kept.push(() => c); yield 1; yield c.length; yield 2; }; ' +
+       'const gens = []; for (let i = 0; i < 600; i++) { const g = gen(); g.next(); gens.push(g); } ' +
+       'const down = (n) => { let v = n; const f = () => v; let s = 0; if (n < 400) s = gens[n].next().value; else for (const x of gens[n]) s += x; ' +
+       'return s + (n < 599 ? down(n + 1) : 0) + f(); }; return String(down(0));')
   );
   { a script in a loop that does not end is a failure. A right one takes a fraction of a second }
   TIMEOUT_MS = 60 * 1000;

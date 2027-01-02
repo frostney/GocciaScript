@@ -348,6 +348,8 @@ type
     { the entries whose module evaluation still waits, or ended without RunPending having seen it, and their promises, a
       root of the engine }
     FWaiting: array of TWaitingEntry;
+    { those of them in use, from the first on }
+    FWaitingCount: Integer;
     FWaitingPromises: TValue;
     FWaitingRooted: Boolean;
     { when the step under way began, its wait left out }
@@ -504,6 +506,7 @@ type
     { around a call or a turn }
     function BeginStep(var R: TGocciaRunResult; Stepping: Boolean = True): Boolean;
     procedure EndStep(var R: TGocciaRunResult; const EntryKey: UnicodeString; const FileName: string);
+    procedure SupersedeCutStep;
     procedure LeaveStep;
     function RunReadyCallbacks(Ok: Boolean): Boolean;
     procedure AddWaiting(const Key: UnicodeString; const FileName: string; Template: PFuncTemplate; Imports: TObject;
@@ -2005,7 +2008,7 @@ var I: Integer; V: TValue;
 begin
   if FResultForm <> grfValue then Exit(False);
   if JobErrorIs(P, FJobErrorAt) then Exit(True);
-  for I := 0 to High(FWaiting) do
+  for I := 0 to FWaitingCount - 1 do
     if (PromiseStatus(ObjOf(FWaitingPromises)^.Elements^.Data[I], V) = 2) and (V = P) then Exit(True);
   Result := False;
 end;
@@ -4009,7 +4012,7 @@ begin
           run that failed on its own throw leaves its error in them (DiscardFailedRunWork), as ECMA-262 does. It reads
           the abort, which DisarmLimits clears }
         if (AbortKind <> 0) or not (Reported or Steps) then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark)
-        else if not Reported then SupersedeStoppedModules(FStepEvaluationMark);
+        else if not Reported then SupersedeCutStep;
       finally
         ProfileStop;
         SetProvidedSource('', '');
@@ -4025,7 +4028,7 @@ begin
           FSuiteLimits := True;
         end;
         { the modules that still wait are the steps', and so may the imports be that wait for one }
-        if not Steps and (Length(FWaiting) = 0) and not ImportsWaiting then FStepsLeft := False;
+        if not Steps and (FWaitingCount = 0) and not ImportsWaiting then FStepsLeft := False;
       end;
     end;
   end;
@@ -4140,6 +4143,14 @@ begin
   Pending := VUndefined;
 end;
 
+{ (while the exception that ended a step in the middle goes on to the host) what the step cut: a module's evaluation
+  starts again, and a request does not wait for what is not coming }
+procedure TGocciaEngine.SupersedeCutStep;
+begin
+  if (ExceptObject <> nil) and (ExceptObject is EOutOfMemory) then FetchStepRefused;
+  SupersedeStoppedModules(FStepEvaluationMark);
+end;
+
 procedure TGocciaEngine.LeaveStep;
 begin
   { each step runs whatever the one before it did, as at the end of RunEntry }
@@ -4149,7 +4160,7 @@ begin
   finally
     try
       if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark)
-      else if not FStepReported then SupersedeStoppedModules(FStepEvaluationMark);
+      else if not FStepReported then SupersedeCutStep;
     finally
       ProfileStop;
       DisarmLimits;
@@ -4228,6 +4239,7 @@ end;
 procedure TGocciaEngine.DiscardWork(Thrown: TValue; const FailText: UnicodeString; HasThrown: Boolean);
 begin
   FWaiting := nil;
+  FWaitingCount := 0;
   FStepsLeft := False;
   if FWaitingRooted then FWaitingPromises := VUndefined;
   if AbortKind <> 0 then FTimersStopped := True;
@@ -4280,10 +4292,12 @@ begin
     FWaitingRooted := True;
   end;
   if not IsObject(FWaitingPromises) then FWaitingPromises := MkPtr(NewArray(0, 4));
+  { the places in both lists, before the count says that there is one more }
+  N := FWaitingCount;
+  if N = Length(FWaiting) then SetLength(FWaiting, N * 2 + 4);
   ArrayPush(ObjOf(FWaitingPromises), RootAt(TempTop - 1));
   PopRoots(1);
-  N := Length(FWaiting);
-  SetLength(FWaiting, N + 1);
+  FWaitingCount := N + 1;
   FWaiting[N].Key := Key;
   FWaiting[N].FileName := FileName;
   FWaiting[N].Template := Template;
@@ -4294,22 +4308,25 @@ end;
 function TGocciaEngine.AnyWaiting(Settled: Boolean): Boolean;
 var I: Integer; V: TValue;
 begin
-  for I := 0 to High(FWaiting) do
+  for I := 0 to FWaitingCount - 1 do
     if (PromiseStatus(ObjOf(FWaitingPromises)^.Elements^.Data[I], V) <> 0) = Settled then Exit(True);
   Result := False;
 end;
 
+{ taking one out asks for no memory, as SetLength to a smaller length would: this happens while an ended run is
+  cleared up, possibly one that the system had none for }
 procedure TGocciaEngine.RemoveWaiting(Index: Integer);
 var I: Integer; D: PValueArray;
 begin
   D := ObjOf(FWaitingPromises)^.Elements;
-  for I := Index + 1 to High(FWaiting) do
+  for I := Index + 1 to FWaitingCount - 1 do
   begin
     FWaiting[I - 1] := FWaiting[I];
     D^.Data[I - 1] := D^.Data[I];
   end;
-  SetLength(FWaiting, Length(FWaiting) - 1);
-  ArraySetLength(ObjOf(FWaitingPromises), Length(FWaiting));
+  Dec(FWaitingCount);
+  FWaiting[FWaitingCount] := Default(TWaitingEntry);
+  ArraySetLength(ObjOf(FWaitingPromises), FWaitingCount);
 end;
 
 { the modules that ended without an error, and the entries that an exception of the host's ended: nothing is left to do for
@@ -4317,7 +4334,7 @@ end;
 procedure TGocciaEngine.DropFinished;
 var I: Integer; P, V: TValue;
 begin
-  for I := High(FWaiting) downto 0 do
+  for I := FWaitingCount - 1 downto 0 do
   begin
     P := ObjOf(FWaitingPromises)^.Elements^.Data[I];
     if PromiseCutShort(P) or ((FWaiting[I].Template = nil) and (PromiseStatus(P, V) = 1)) then RemoveWaiting(I);
@@ -4330,7 +4347,7 @@ function TGocciaEngine.RunWaiting(var Key: UnicodeString; var FileName: string):
 var I: Integer; V: TValue; Waited: TWaitingEntry;
 begin
   I := 0;
-  while I < Length(FWaiting) do
+  while I < FWaitingCount do
   begin
     PushRoot(ObjOf(FWaitingPromises)^.Elements^.Data[I]);
     if PromiseStatus(RootAt(TempTop - 1), V) = 0 then

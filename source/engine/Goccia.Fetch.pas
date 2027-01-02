@@ -89,6 +89,10 @@ procedure FetchAlsoWakes(E: PRTLEvent);
 { On: the time limit of the call or step that starts a request ends that call alone, and the request goes on after it
   (a host that runs pending work in steps); off, a request has the time its run has left }
 procedure SetFetchOutlivesCall(On: Boolean);
+{ a step of a host that runs pending work in steps was refused memory in the middle. Its work stays, and what it cut may
+  have been what a request waits for: the next pump sees to it, and the fetch handler's requests that are not answered
+  yet fail. Asks for no memory }
+procedure FetchStepRefused;
 { the engine is torn down: its requests in flight are detached, their answers dropped }
 procedure FetchDone;
 { performs ARequest over the network as fetch() does with no transport (the net capability checked on every redirect
@@ -112,7 +116,7 @@ uses
   SysUtils, Classes, Math, HTTPClient, HTTPClient.Connections, HTTPClient.NetworkAddress, Goccia.HTTP, Goccia.ThreadLaunch,
   Goccia.Builtins, Goccia.FetchHandler, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection, {$ENDIF}
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.FloatingPoint, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
+  Goccia.Error.Suggestions, Goccia.FloatingPoint, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.Promise, Goccia.CriticalSections, Goccia.TextEncoding,
   Goccia.TimingUtils, Goccia.ThreadState;
 
 const
@@ -138,7 +142,6 @@ const
   RESPONSE_BODY_LIMIT = 'HTTP response body exceeds %d byte limit';
   REQUEST_TIMED_OUT = 'HTTP request timed out';
   REQUEST_CANCELLED = 'HTTP request cancelled';
-  REQUEST_WITHOUT_ANSWER = 'fetch failed: the request ended without an answer';
   { an exchange's answer: none yet, taken, or refused for good (cancelled) }
   EXCHANGE_OPEN = 0;
   EXCHANGE_ANSWERED = 1;
@@ -168,6 +171,8 @@ type
     { cancelled with Cancelled: the request ends wherever it waits on the network. The worker's own reference }
     Cancellation: TNetworkCancellation;
     Ok: Boolean;
+    { the system had no memory for the request }
+    NoMemory: Boolean;
     Response: THTTPResponse;
     ErrorMessage, DeniedScope: string;
     Hops: array of THop;
@@ -188,15 +193,23 @@ type
     Wake: PRTLEvent;
     { FetchAlsoWakes' event, read and set under Lock }
     AlsoWakes: PRTLEvent;
-    Done: TList;
+    Done: TFPList;
     { closed when the engine ends; a worker still running then closes its own as it finishes }
     Connections: THTTPConnections;
     Detached: Boolean;
     Refs: LongInt;
     constructor Create;
     destructor Destroy; override;
+    procedure Reserve(ACount: Integer);
     procedure List(Finished: TObject);
+    procedure Unlist(AIndex: Integer);
     procedure Release;
+  end;
+
+  { the engine's own responder, for FetchOverNetwork: the system had no memory for the request, which ends the run }
+  IRefusedFetch = interface
+    ['{2E7B0C64-51D9-4F0B-8C3A-96D1E4A7F852}']
+    procedure FailWithoutMemory;
   end;
 
   { a request the engine's transport answers: its responder, which the transport may call from any thread. An answer
@@ -204,7 +217,7 @@ type
     engine's entry holds one reference (Hold, Drop), the finished list another while it lists the exchange, and the
     transport what it keeps; the exchange keeps its owner, so an answer that arrives after the engine is gone is
     dropped, not delivered to freed state }
-  TFetchExchange = class(TInterfacedObject, IGocciaFetchResponder)
+  TFetchExchange = class(TInterfacedObject, IGocciaFetchResponder, IRefusedFetch)
   private
     { EXCHANGE_OPEN, EXCHANGE_ANSWERED or EXCHANGE_CLOSED: the first answer takes it }
     FState: LongInt;
@@ -212,7 +225,7 @@ type
     FCancelled: LongInt;
     function Claim: Boolean;
     { under the owner's lock: the answer recorded and listed unless the request is cancelled or its engine gone }
-    procedure Post(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string);
+    procedure Post(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string; ANoMemory: Boolean = False);
   public
     Owner: TFetchOwner;
     Id: Integer;
@@ -225,6 +238,8 @@ type
     Ok: Boolean;
     Response: THTTPResponse;
     ErrorMessage, DeniedScope: string;
+    { the system had no memory for the answer, written with it }
+    NoMemory: Boolean;
     { set on the engine's thread before it fails the request itself, as the built-in client would refuse it: that
       refusal is not audited (RequestRefusal), where a destination the transport refused is }
     RefusedByEngine: Boolean;
@@ -242,6 +257,7 @@ type
     procedure ReleaseAnswer;
     function Respond(const AResponse: THTTPResponse): Boolean;
     function Fail(const AMessage: string; const ADeniedScope: string = ''): Boolean;
+    procedure FailWithoutMemory;
     function IsCancelled: Boolean;
   end;
 
@@ -282,7 +298,9 @@ threadvar
   { the engine's fetch transport (nil: none) }
   Transport: IGocciaFetchTransport;
   Owner: TFetchOwner;
+  { the first PendingCount are in use }
   Pendings: array of TPendingFetch;
+  PendingCount: Integer;
   NextId: Integer;
   SettleFn, PendingCompletions: TValue;
   { the prelude's fetch tasks, a JS array of functions (fetchRegister's third argument) }
@@ -294,6 +312,8 @@ threadvar
   Charge: THeapExternalCharge;
   { SetFetchOutlivesCall }
   OutlivesCall: Boolean;
+  { FetchStepRefused }
+  StepRefused: Boolean;
   { the URL fetchCheck last allowed, as the script gave it and normalized: fetchStart, called next for the same
     fetch(), takes the normalized one rather than normalizing the URL again (#2466) }
   CheckedURL, CheckedNormalizedURL: string;
@@ -305,7 +325,7 @@ begin
   inherited Create;
   InitCriticalSection(Lock);
   Wake := RTLEventCreate;
-  Done := TList.Create;
+  Done := TFPList.Create;
   Connections := THTTPConnectionPool.Create;
   Refs := 1;
 end;
@@ -314,16 +334,38 @@ destructor TFetchOwner.Destroy;
 begin
   Connections.Free;
   Done.Free;
-  RTLEventDestroy(Wake);
+  { nil when the system had no memory for it }
+  if Wake <> nil then RTLEventDestroy(Wake);
   DoneCriticalSection(Lock);
   inherited Destroy;
 end;
 
-{ a finished request listed, under Lock }
+{ room in Done for ACount finished requests }
+procedure TFetchOwner.Reserve(ACount: Integer);
+begin
+  EnterCriticalSection(Lock);
+  try
+    if Done.Capacity < ACount then Done.Capacity := ACount * 2 + 4;
+  finally
+    LeaveCriticalSection(Lock);
+  end;
+end;
+
+{ a finished request listed, under Lock. Each is an entry's of Pendings, which reserved its place (Fetch_Start): a worker
+  that the system had no memory for a place would leave its fetch waiting without end }
 procedure TFetchOwner.List(Finished: TObject);
 begin
   Done.Add(Finished);
   if AlsoWakes <> nil then RTLEventSetEvent(AlsoWakes);
+end;
+
+{ one taken off the list, under Lock. Delete makes a long list that got short smaller, which asks for memory and gives
+  back the places of the requests that still run. So does lowering a TList's Count, but not a TFPList's }
+procedure TFetchOwner.Unlist(AIndex: Integer);
+var I: Integer;
+begin
+  for I := AIndex to Done.Count - 2 do Done[I] := Done[I + 1];
+  Done.Count := Done.Count - 1;
 end;
 
 procedure TFetchOwner.Release;
@@ -412,6 +454,8 @@ begin
     AResponse := HTTPRequest(AMethod, AURL, ABody, WithGocciaUserAgent(AHeaders), Options);
     AOk := True;
   except
+    { the caller's: the run ends with it, and it is no answer of the network's }
+    on EOutOfMemory do raise;
     on E: EHTTPDestinationDenied do
     begin
       AError := E.Message;
@@ -497,12 +541,13 @@ begin
       PerformRequest(URL, Method, Headers, Body, Redirect, TimeoutMs, MaxBytes, CheckDestination, Owner.Connections,
         Cancellation, nil, Ok, Response, ErrorMessage, DeniedScope);
     except
-      { PerformRequest answers every error, but can run out of memory while it writes the message. The thread goes on, or
-        the fetch would never settle and JoinLeftFetches would wait for ever }
+      { the system had no memory for the request, or for the message of its error. The thread goes on, or the fetch
+        would never settle and JoinLeftFetches would wait for ever }
       on E: Exception do
       begin
         if IsEngineFault(E) then AbortOnEngineFault('<fetch>', E);
         Ok := False;
+        NoMemory := E is EOutOfMemory;
         ErrorMessage := REQUEST_WITHOUT_ANSWER;
       end;
     end;
@@ -677,7 +722,8 @@ begin
   Result := InterlockedCompareExchange(FCancelled, 0, 0) <> 0;
 end;
 
-procedure TFetchExchange.Post(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string);
+procedure TFetchExchange.Post(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string;
+  ANoMemory: Boolean);
 var Listed: Boolean;
 begin
   Listed := False;
@@ -687,6 +733,7 @@ begin
     if not Owner.Detached and not Dropped and not IsCancelled then
     begin
       Ok := AOk;
+      NoMemory := ANoMemory;
       Response := AResponse;
       ErrorMessage := AError;
       DeniedScope := AScope;
@@ -708,6 +755,7 @@ begin
   try
     I := Owner.Done.IndexOf(Self);
     Ok := False;
+    NoMemory := False;
     Response := Default(THTTPResponse);
     ErrorMessage := AError;
     DeniedScope := '';
@@ -731,30 +779,41 @@ begin
 end;
 
 function TFetchExchange.Respond(const AResponse: THTTPResponse): Boolean;
-var R: THTTPResponse; Err: string;
+var R: THTTPResponse; Err: string; Refused: Boolean;
 begin
   Result := Claim;
   if not Result then Exit;
-  Err := TransportResponseError(AResponse, IsHead, MaxBytes);
+  Refused := False;
   R := Default(THTTPResponse);
-  if Err = '' then
-  begin
-    R.StatusCode := AResponse.StatusCode;
-    R.StatusText := AResponse.StatusText;
-    { copies of its own: a dynamic array is shared, not copied on write, and the transport may go on using its own on
-      another thread }
-    R.Headers := Copy(AResponse.Headers);
-    { the values are normalized (their surrounding tabs and spaces dropped) where every response's are, in the
-      prelude's Headers }
-    { WHATWG Fetch, HTTP-network fetch: a HEAD response and a null body status's have a null body, whatever the
-      transport gave }
-    if IsHead or IsNullBodyStatus(AResponse.StatusCode) then R.Body := nil else R.Body := Copy(AResponse.Body);
-    { Response.url reads as from the built-in client: its final URL normalized, or refused, when the answer is
-      settled, or (empty) the request's, which SettleAnswer supplies as for a worker }
-    R.FinalURL := AResponse.FinalURL;
-    R.Redirected := AResponse.Redirected;
+  try
+    Err := TransportResponseError(AResponse, IsHead, MaxBytes);
+    if Err = '' then
+    begin
+      R.StatusCode := AResponse.StatusCode;
+      R.StatusText := AResponse.StatusText;
+      { copies of its own: a dynamic array is shared, not copied on write, and the transport may go on using its own on
+        another thread }
+      R.Headers := Copy(AResponse.Headers);
+      { the values are normalized (their surrounding tabs and spaces dropped) where every response's are, in the
+        prelude's Headers }
+      { WHATWG Fetch, HTTP-network fetch: a HEAD response and a null body status's have a null body, whatever the
+        transport gave }
+      if IsHead or IsNullBodyStatus(AResponse.StatusCode) then R.Body := nil else R.Body := Copy(AResponse.Body);
+      { Response.url reads as from the built-in client: its final URL normalized, or refused, when the answer is
+        settled, or (empty) the request's, which SettleAnswer supplies as for a worker }
+      R.FinalURL := AResponse.FinalURL;
+      R.Redirected := AResponse.Redirected;
+    end;
+  except
+    { no other answer is taken after this one, so the run is told, or it would wait for ever }
+    on EOutOfMemory do
+    begin
+      Refused := True;
+      R := Default(THTTPResponse);
+      Err := REQUEST_WITHOUT_ANSWER;
+    end;
   end;
-  Post(Err = '', R, Err, '');
+  Post(Err = '', R, Err, '', Refused);
 end;
 
 function TFetchExchange.Fail(const AMessage: string; const ADeniedScope: string): Boolean;
@@ -762,6 +821,11 @@ begin
   Result := Claim;
   if not Result then Exit;
   Post(False, Default(THTTPResponse), AMessage, ADeniedScope);
+end;
+
+procedure TFetchExchange.FailWithoutMemory;
+begin
+  if Claim then Post(False, Default(THTTPResponse), REQUEST_WITHOUT_ANSWER, '', True);
 end;
 
 { ---------------- FetchOverNetwork ---------------- }
@@ -785,19 +849,31 @@ procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const A
   const AOnExchange: THTTPExchangeEvent; const AConnections: THTTPConnections;
   const ACancellation: TNetworkCancellation);
 var Check: TNetworkHopCheck; Ok: Boolean; Response: THTTPResponse; Error, Scope: string; Timeout, MaxBytes: Integer;
+  Refused: IRefusedFetch;
 begin
   { the slack a worker's socket has: the engine's own deadline ends the request first }
   Timeout := ARequest.TimeoutMilliseconds;
   if Timeout > 0 then Timeout := Integer(Min(Int64(Timeout) + FETCH_DEADLINE_SLACK_MS, High(Integer)));
   MaxBytes := ARequest.MaxResponseBytes;
   if MaxBytes <= 0 then MaxBytes := DEFAULT_FETCH_RESPONSE_BYTES;
-  Check := TNetworkHopCheck.Create;
   try
-    Check.Caps := ARequest.Capabilities;
-    PerformRequest(ARequest.URL, ARequest.Method, ARequest.Headers, ARequest.Body, ARequest.Redirect, Timeout, MaxBytes,
-      Check.CheckDestination, AConnections, ACancellation, AOnExchange, Ok, Response, Error, Scope);
-  finally
-    Check.Free;
+    Check := TNetworkHopCheck.Create;
+    try
+      Check.Caps := ARequest.Capabilities;
+      PerformRequest(ARequest.URL, ARequest.Method, ARequest.Headers, ARequest.Body, ARequest.Redirect, Timeout,
+        MaxBytes, Check.CheckDestination, AConnections, ACancellation, AOnExchange, Ok, Response, Error, Scope);
+    finally
+      Check.Free;
+    end;
+  except
+    { answered all the same: the run waits for it. It ends the run as a worker's would, unless the transport put a
+      responder of its own in between, which knows only failures }
+    on EOutOfMemory do
+    begin
+      if Supports(AResponder, IRefusedFetch, Refused) then Refused.FailWithoutMemory
+      else AResponder.Fail(REQUEST_WITHOUT_ANSWER);
+      Exit;
+    end;
   end;
   if Ok then AResponder.Respond(Response) else AResponder.Fail(Error, Scope);
 end;
@@ -902,6 +978,7 @@ end;
 
 function PendingIndex(Id: Integer): Integer; forward;
 procedure RemovePending(I: Integer); forward;
+function CancelRequest(I: Integer): Boolean; forward;
 
 { the hop decisions a cancelled request's worker made, audited after the abandoned event its cancel recorded,
   attributed to the same fetch() call (docs/capability-audit.md: decisions that arrive while the engine still runs
@@ -925,44 +1002,39 @@ end;
 { the finished workers of cancelled requests freed, with their entries, their hop decisions audited first; False when
   the sink could not record one (every worker is freed all the same) }
 function ReapCancelled: Boolean;
-var I, K: Integer; W: TFetchWorker; Keep, Free_: TList;
+var I, K: Integer; W: TFetchWorker; P: TPendingFetch;
 begin
   Result := True;
   if Owner = nil then Exit;
-  Free_ := TList.Create;
-  try
+  repeat
+    W := nil;
     EnterCriticalSection(Owner.Lock);
     try
-      Keep := TList.Create;
-      try
-        { an exchange is never listed cancelled: an abort takes it off the list }
-        for I := 0 to Owner.Done.Count - 1 do
-          if (TObject(Owner.Done[I]) is TFetchWorker) and TFetchWorker(Owner.Done[I]).Cancelled then
-            Free_.Add(Owner.Done[I])
-          else
-            Keep.Add(Owner.Done[I]);
-        Owner.Done.Assign(Keep);
-      finally
-        Keep.Free;
-      end;
+      { an exchange is never listed cancelled: an abort takes it off the list }
+      for I := 0 to Owner.Done.Count - 1 do
+        if (TObject(Owner.Done[I]) is TFetchWorker) and TFetchWorker(Owner.Done[I]).Cancelled then
+        begin
+          W := TFetchWorker(Owner.Done[I]);
+          Owner.Unlist(I);
+          Break;
+        end;
     finally
       LeaveCriticalSection(Owner.Lock);
     end;
-    for I := 0 to Free_.Count - 1 do
-    begin
-      W := TFetchWorker(Free_[I]);
-      JoinThread(W);
+    if W = nil then Exit;
+    JoinThread(W);
+    try
       K := PendingIndex(W.Id);
       if K >= 0 then
       begin
-        if Result then Result := AuditCancelledHops(W, Pendings[K]);
+        P := Pendings[K];
         RemovePending(K);
+        if Result then Result := AuditCancelledHops(W, P);
       end;
+    finally
       W.Free;
     end;
-  finally
-    Free_.Free;
-  end;
+  until False;
 end;
 
 { whether entry P has started: on its worker, or with the transport }
@@ -976,7 +1048,7 @@ function RunningCount: Integer;
 var I: Integer;
 begin
   Result := 0;
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if Started(Pendings[I]) then Inc(Result);
 end;
 
@@ -986,11 +1058,12 @@ begin
   if OutlivesCall then Result := 0 else Result := LimitRemainingMs;
 end;
 
-{ the waiting request P handed to the engine's transport ATransport, or without one to its fetch handler, with an
-  exchange for its answer: the time left before the run's deadline or the signal's, whichever is sooner. A request the built-in client would refuse to send
-  fails with its error without reaching the transport; a transport that raises cancels the request, which fails with
-  that error. False when a limit of the run stopped the transport, with the engine's error pending }
-function StartExchange(var P: TPendingFetch; const ATransport: IGocciaFetchTransport): Boolean;
+{ StartExchange's hand-over of the waiting request P to the engine's transport ATransport, or without one to its fetch
+  handler, with an exchange for its answer: the time left before the run's deadline or the signal's, whichever is
+  sooner. A request the built-in client would refuse to send fails with its error without reaching the transport; a
+  transport that raises cancels the request, which fails with that error. False when a limit of the run stopped the
+  transport, with the engine's error pending }
+function HandOver(var P: TPendingFetch; const ATransport: IGocciaFetchTransport): Boolean;
 var X: TFetchExchange; Request: TGocciaFetchTransportRequest; Timeout, SignalMs: Int64; Now_: QWord;
   Refusal, Scope: string;
 begin
@@ -1044,10 +1117,26 @@ begin
       X.Cancel;
       Exit(False);
     end;
+    on EOutOfMemory do raise;
     on E: Exception do
     begin
       if IsEngineFault(E) then AbortOnEngineFault('<fetch transport>', E);
       X.FailRaised('fetch failed: ' + E.Message);
+    end;
+  end;
+end;
+
+{ the system refusing it memory ends the run, or the step of one. The work of an engine used in steps stays, so there the
+  next step rejects the fetch: nobody else answers it }
+function StartExchange(var P: TPendingFetch; const ATransport: IGocciaFetchTransport): Boolean;
+begin
+  try
+    Result := HandOver(P, ATransport);
+  except
+    on EOutOfMemory do
+    begin
+      if P.Exchange <> nil then P.Exchange.FailRaised(REQUEST_WITHOUT_ANSWER);
+      raise;
     end;
   end;
 end;
@@ -1061,7 +1150,7 @@ end;
   is set forward on macOS, where the HTTP client reads the wall clock (frostney/lwpt#725). Both are read when the
   request starts: the time it waited for a slot is already off them. False as StartExchange's }
 function StartWorker(var P: TPendingFetch): Boolean;
-var W: TFetchWorker; Timeout, SignalMs: Int64; Now_: QWord; T: IGocciaFetchTransport;
+var W: TFetchWorker; Cancellation: TNetworkCancellation; Timeout, SignalMs: Int64; Now_: QWord; T: IGocciaFetchTransport;
 begin
   if HostFetchSet then T := nil else T := Transport;
   if (T <> nil) or HostFetchSet then Exit(StartExchange(P, T));
@@ -1075,7 +1164,14 @@ begin
     if (Timeout = 0) or (SignalMs + FETCH_DEADLINE_SLACK_MS < Timeout) then
       Timeout := SignalMs + FETCH_DEADLINE_SLACK_MS;
   end;
-  W := TFetchWorker.Create(True, FETCH_WORKER_STACK_SIZE);
+  Cancellation := TNetworkCancellation.Create;
+  try
+    W := TFetchWorker.Create(True, FETCH_WORKER_STACK_SIZE);
+  except
+    Cancellation.Release;
+    raise;
+  end;
+  W.Cancellation := Cancellation;
   W.FreeOnTerminate := False;
   W.Owner := Owner;
   InterlockedIncrement(Owner.Refs);
@@ -1088,7 +1184,6 @@ begin
   W.TimeoutMs := Integer(Min(Timeout, High(Integer)));
   W.MaxBytes := MaxResponseBytes;
   W.Caps := Caps;
-  W.Cancellation := TNetworkCancellation.Create;
   P.Worker := W;
   { the worker has its own copies now }
   P.Headers := nil;
@@ -1107,14 +1202,14 @@ begin
   Result := True;
   if (Interrupt <> 0) or LimitDeadlinePassed then Exit;
   Running := RunningCount;
-  if Running = Length(Pendings) then Exit;
+  if Running = PendingCount then Exit;
   if Running >= MAX_FETCH_WORKERS then
   begin
     Result := ReapCancelled;
     if not Result then Exit;
     Running := RunningCount;
   end;
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
   begin
     if Running >= MAX_FETCH_WORKERS then Exit;
     { read for each request: handing one to a transport takes the time its Fetch takes. The run's deadline is read
@@ -1125,7 +1220,8 @@ begin
     begin
       if not StartWorker(Pendings[I]) then
       begin
-        RemovePending(I);
+        { with an answer that its transport gave before it was stopped }
+        CancelRequest(I);
         Exit(False);
       end;
       Inc(Running);
@@ -1220,31 +1316,39 @@ begin
   { collects when the entry does not fit yet; re-read Args[6] from the rooted stack afterward }
   if not Charge.TryGrow(Bytes) then Exit(ThrowMemoryLimit);
   Body := nil;
-  if BodyLen > 0 then
-  begin
-    B := ArgOf(Args, Argc, 6);
-    if IsString(B) then
+  N := PendingCount;
+  try
+    if BodyLen > 0 then
     begin
-      { a string does not change: the length counted before the collection still holds }
-      SetLength(Body, BodyLen);
-      WriteUTF8Chars(StrChars(StrOf(B)), StrOf(B)^.Len, @Body[0]);
-    end
-    else if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
-    begin
-      O := ObjOf(B);
-      BodyLen := Int64(TALength(O)) * TAElemSize[TAKind(O)];
-      if BodyLen > 0 then
+      B := ArgOf(Args, Argc, 6);
+      if IsString(B) then
       begin
+        { a string does not change: the length counted before the collection still holds }
         SetLength(Body, BodyLen);
-        Move(TAData(O)^, Body[0], BodyLen);
+        WriteUTF8Chars(StrChars(StrOf(B)), StrOf(B)^.Len, @Body[0]);
+      end
+      else if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
+      begin
+        O := ObjOf(B);
+        BodyLen := Int64(TALength(O)) * TAElemSize[TAKind(O)];
+        if BodyLen > 0 then
+        begin
+          SetLength(Body, BodyLen);
+          Move(TAData(O)^, Body[0], BodyLen);
+        end;
       end;
     end;
+    if Owner = nil then Owner := TFetchOwner.Create;
+    if N = Length(Pendings) then SetLength(Pendings, N * 2 + 4);
+    Owner.Reserve(N + 1);
+  except
+    { the system refused it memory: there is no entry yet whose removal gives the bytes back }
+    Charge.Release(Bytes);
+    raise;
   end;
-  if Owner = nil then Owner := TFetchOwner.Create;
   Id := NextId;
   Inc(NextId);
-  N := Length(Pendings);
-  SetLength(Pendings, N + 1);
+  PendingCount := N + 1;
   Pendings[N].Id := Id;
   Pendings[N].Worker := nil;
   Pendings[N].Exchange := nil;
@@ -1274,19 +1378,22 @@ end;
 function PendingIndex(Id: Integer): Integer;
 var I: Integer;
 begin
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if Pendings[I].Id = Id then Exit(I);
   Result := -1;
 end;
 
+{ taking one out asks for no memory, as SetLength to a smaller length would: this happens while an ended run is
+  cleared up, possibly one that the system had none for }
 procedure RemovePending(I: Integer);
 var J: Integer;
 begin
   Charge.Release(Pendings[I].Bytes);
   { the entry's reference to its exchange: the finished list and the transport hold their own }
   if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Drop;
-  for J := I to High(Pendings) - 1 do Pendings[J] := Pendings[J + 1];
-  SetLength(Pendings, Length(Pendings) - 1);
+  for J := I to PendingCount - 2 do Pendings[J] := Pendings[J + 1];
+  Dec(PendingCount);
+  Pendings[PendingCount] := Default(TPendingFetch);
 end;
 
 const
@@ -1317,7 +1424,7 @@ end;
   or would answer makes no hop decisions the engine sees, so it records none. False when the event could not be
   recorded }
 function CancelRequest(I: Integer): Boolean;
-var Request: ^TPendingFetch; X: TFetchExchange; K: Integer;
+var P: TPendingFetch; X: TFetchExchange; K: Integer;
 begin
   Result := True;
   { a request already let go of (a timed-out test's drop, then its signal's abort) keeps its one event }
@@ -1333,7 +1440,7 @@ begin
     try
       X.Dropped := True;
       K := Owner.Done.IndexOf(X);
-      if K >= 0 then Owner.Done.Delete(K);
+      if K >= 0 then Owner.Unlist(K);
     finally
       LeaveCriticalSection(Owner.Lock);
     end;
@@ -1345,25 +1452,24 @@ begin
     RemovePending(I);
     Exit;
   end;
-  if (Transport = nil) and not HostFetchSet then
-    Result := AuditAbandoned(Pendings[I]);
-  if Pendings[I].Worker = nil then
+  P := Pendings[I];
+  if P.Worker = nil then RemovePending(I)
+  else
   begin
-    RemovePending(I);
-    Exit;
+    EnterCriticalSection(Owner.Lock);
+    try
+      P.Worker.Cancel;
+      { a worker that already posted its reply will not see the cancellation itself }
+      if Owner.Done.IndexOf(P.Worker) >= 0 then P.Worker.Response := Default(THTTPResponse);
+    finally
+      LeaveCriticalSection(Owner.Lock);
+    end;
+    { the slot stays taken until the worker finishes, which its cancelled request makes it do at once }
+    Pendings[I].Cancelled := True;
+    Pendings[I].Deadline := 0;
   end;
-  Request := @Pendings[I];
-  EnterCriticalSection(Owner.Lock);
-  try
-    Request^.Worker.Cancel;
-    { a worker that already posted its reply will not see the cancellation itself }
-    if Owner.Done.IndexOf(Request^.Worker) >= 0 then Request^.Worker.Response := Default(THTTPResponse);
-  finally
-    LeaveCriticalSection(Owner.Lock);
-  end;
-  { the slot stays taken until the worker finishes, which its cancelled request makes it do at once }
-  Request^.Cancelled := True;
-  Request^.Deadline := 0;
+  { last, because it asks for memory: the request is let go of without it too }
+  if (Transport = nil) and not HostFetchSet then Result := AuditAbandoned(P);
 end;
 
 { fetchCancel(id): the script stopped waiting (its signal aborted); the worker's answer is dropped }
@@ -1385,20 +1491,34 @@ begin
 end;
 
 function FetchCancelFrom(Mark: Integer): Boolean;
-var I: Integer;
+var I: Integer; First: TObject;
 begin
   Result := True;
-  { from the end: a waiting entry is removed; every request is let go of, whatever the sink answers }
-  for I := High(Pendings) downto 0 do
+  First := nil;
+  { from the end: a waiting entry is removed; every request is let go of, whatever the sink answers or raises }
+  for I := PendingCount - 1 downto 0 do
     if (Pendings[I].Id >= Mark) and not Pendings[I].Cancelled then
-      if not CancelRequest(I) then Result := False;
+      try
+        if not CancelRequest(I) then Result := False;
+      except
+        on E: Exception do
+        begin
+          if IsEngineFault(E) then raise;
+          if First = nil then First := TObject(AcquireExceptionObject);
+        end;
+      end;
+  if First <> nil then raise First;
 end;
 
 procedure DiscardFetches;
 begin
-  FetchCancelFrom(0);
-  if SameEngine(RootedGen) and IsObject(PendingCompletions) then DiscardMapEntries(PendingCompletions);
-  DiscardFetchTasks;
+  try
+    FetchCancelFrom(0);
+  finally
+    if SameEngine(RootedGen) and IsObject(PendingCompletions) then DiscardMapEntries(PendingCompletions);
+    DiscardFetchTasks;
+    StepRefused := False;
+  end;
 end;
 
 procedure DiscardFetchTasks;
@@ -1466,7 +1586,7 @@ end;
 function FetchPendingSince(Mark: Integer): Boolean;
 var I: Integer;
 begin
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if (Pendings[I].Id >= Mark) and not Pendings[I].Cancelled then Exit(True);
   Result := False;
 end;
@@ -1481,7 +1601,7 @@ var I, Inside: Integer; Queued: Boolean;
 begin
   Inside := 0;
   Queued := False;
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if Pendings[I].Inside then Inc(Inside)
     else if (Pendings[I].Id >= Since) and not Pendings[I].Cancelled then
     begin
@@ -1495,7 +1615,7 @@ end;
 function FetchWaitsInside: Boolean;
 var I: Integer;
 begin
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if Pendings[I].Inside then Exit(True);
   Result := HostFetchDue;
 end;
@@ -1513,12 +1633,26 @@ begin
   if not IsCallable(SettleFn) then Exit(True);
   Base := TempTop;
   for I := 0 to High(A) do PushRoot(A[I]);
+  ReserveJobRoom;
   Result := CallValue(SettleFn, VUndefined, @TempRoots[Base], Length(A), R);
   PopRoots(TempTop - Base);
 end;
 
+{ the task T is the queue's first again }
+procedure TaskAgain(T: TValue);
+var E: PValueArray;
+begin
+  PushRoot(T);
+  DefineElemRaw(FetchTasks, ArrayLen(ObjOf(FetchTasks)), VUndefined);
+  E := ObjOf(FetchTasks)^.Elements;
+  Move(E^.Data[0], E^.Data[1], (E^.Len - 1) * SizeOf(TValue));
+  DefineElemRaw(FetchTasks, 0, RootAt(TempTop - 1));
+  PopRoots(1);
+  Dec(FetchTasksGone);
+end;
+
 function RunFetchTask: Boolean;
-var E: PValueArray; T, R: TValue;
+var E: PValueArray; T, R: TValue; Root: Integer;
 begin
   Result := True;
   if not FetchTaskPending then Exit;
@@ -1531,7 +1665,17 @@ begin
   Inc(FetchTasksGone);
   if not IsCallable(T) then Exit;
   PushRoot(T);
-  Result := CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, R);
+  Root := TempTop - 1;
+  try
+    Result := CallValue(RootAt(Root), VUndefined, nil, 0, R);
+  except
+    { refused memory for the response, the promise waits for it still }
+    on EOutOfMemory do
+    begin
+      TaskAgain(RootAt(Root));
+      raise;
+    end;
+  end;
   PopRoots(1);
 end;
 
@@ -1654,7 +1798,7 @@ end;
 function AnyDue(Now_: QWord): Boolean;
 var I: Integer;
 begin
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline <= Now_) then Exit(True);
   Result := False;
 end;
@@ -1666,7 +1810,7 @@ end;
 procedure ObserveDue(Now_: QWord);
 var I: Integer;
 begin
-  for I := 0 to High(Pendings) do
+  for I := 0 to PendingCount - 1 do
     if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline <= Now_) then
       Pendings[I].Deadline := Now_ + SIGNAL_RECHECK_MS;
 end;
@@ -1684,12 +1828,12 @@ var I: Integer;
 begin
   Due := High(QWord);
   if Owner = nil then Exit(False);
-  Result := AnswersThere or HostFetchDue or AnyDue(GetTickMilliseconds);
-  for I := 0 to High(Pendings) do
+  Result := StepRefused or AnswersThere or HostFetchDue or AnyDue(GetTickMilliseconds);
+  for I := 0 to PendingCount - 1 do
     if (Pendings[I].Id >= Since) and (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then
       Due := Pendings[I].Deadline;
   if not Result and (RunningCount < MAX_FETCH_WORKERS) then
-    for I := 0 to High(Pendings) do
+    for I := 0 to PendingCount - 1 do
       if not Started(Pendings[I]) then Exit(True);
 end;
 
@@ -1697,7 +1841,7 @@ function FetchSettleReady: Boolean;
 var Passes: Integer;
 begin
   { a pump that observes a signal leaves the answers to the next one }
-  for Passes := 0 to Length(Pendings) do
+  for Passes := 0 to PendingCount do
   begin
     if not FetchPump(True, GetTickMilliseconds) then Exit(False);
     if not AnswersThere then Break;
@@ -1718,6 +1862,58 @@ begin
   OutlivesCall := On;
 end;
 
+{ the script is getting the answer of the request at I: nothing of it is waited for or charged any more. The entry stays
+  until the promise is settled. Refused memory for that, the request is the script's still, and the next pump fails it }
+procedure BeginSettling(I: Integer);
+begin
+  Charge.Release(Pendings[I].Bytes);
+  Pendings[I].Bytes := 0;
+  Pendings[I].Deadline := 0;
+  Pendings[I].SignalDeadline := 0;
+end;
+
+procedure EndSettling(AId: Integer);
+var I: Integer;
+begin
+  I := PendingIndex(AId);
+  if I >= 0 then RemovePending(I);
+end;
+
+{ the system had no memory for an answer, which ends the run that waits for it. Only once: the answer goes back to the
+  list, and the next step of an engine used in steps rejects the fetch with it }
+procedure RaiseForAnswer(var ANoMemory: Boolean);
+begin
+  ANoMemory := False;
+  raise EOutOfMemory.Create('Out of memory');
+end;
+
+{ fetch() records its request once fetchStart returns. A call that was refused memory between the two gave the script no
+  promise, and nobody waits for the request: it is let go of. False when the audit sink could not record it }
+function DropUnkept: Boolean;
+var I: Integer;
+begin
+  Result := True;
+  if not IsObject(PendingCompletions) then Exit;
+  for I := PendingCount - 1 downto 0 do
+    if not Pendings[I].Cancelled and not MapHolds(PendingCompletions, MkInt(Pendings[I].Id)) and not CancelRequest(I) then
+      Result := False;
+end;
+
+procedure FetchStepRefused;
+begin
+  if Owner = nil then Exit;
+  StepRefused := True;
+  FailAskedQuestions;
+end;
+
+{ what is left of a step that was refused memory: the requests without a promise go, and an abort that it cut reaches the
+  requests that it was for. Refused memory too, it is made again }
+function MendRefusedStep: Boolean;
+begin
+  Result := DropUnkept and Settle([MkInt(-1), MkInt(2)]);
+  StepRefused := False;
+end;
+
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;
 var Taken: TList; I, K: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
   Refused: array of THop;
@@ -1726,6 +1922,8 @@ var Taken: TList; I, K: Integer; W: TFetchWorker; X: TFetchExchange; P: TPending
 begin
   Result := True;
   if Owner = nil then Exit;
+  { the answers wait for the next pump }
+  if StepRefused then Exit(MendRefusedStep);
   { a slot a failed pump left free }
   if not StartWaiting then Exit(False);
   { the caller runs the promise callbacks that this queues before it waits for the answers }
@@ -1740,7 +1938,7 @@ begin
       if InterruptPending then Exit(Settle([MkInt(-1), MkInt(3)]));
       Now_ := GetTickMilliseconds;
       Earliest := 0;
-      for I := 0 to High(Pendings) do
+      for I := 0 to PendingCount - 1 do
         if (Pendings[I].Deadline <> 0) and ((Earliest = 0) or (Pendings[I].Deadline < Earliest)) then
           Earliest := Pendings[I].Deadline;
       { a signal's deadline passed: its signal aborts when observed, which rejects and cancels its request. A waiting
@@ -1767,11 +1965,17 @@ begin
     ObserveDue(Now_);
     Exit(Settle([MkInt(-1), MkInt(2)]));
   end;
-  EnterCriticalSection(Owner.Lock);
   Taken := TList.Create;
+  EnterCriticalSection(Owner.Lock);
   try
-    for I := 0 to Owner.Done.Count - 1 do Taken.Add(Owner.Done[I]);
-    Owner.Done.Clear;
+    try
+      for I := 0 to Owner.Done.Count - 1 do Taken.Add(Owner.Done[I]);
+    except
+      Taken.Free;
+      raise;
+    end;
+    { not Clear, which gives back the room too (Reserve) }
+    Owner.Done.Count := 0;
   finally
     LeaveCriticalSection(Owner.Lock);
   end;
@@ -1795,8 +1999,9 @@ begin
       begin
         { the transport's answer: the list's reference is released once it settled }
         X := TFetchExchange(Taken[I]);
-        Taken[I] := nil;
         K := PendingIndex(X.Id);
+        if X.NoMemory and not X.Dropped and (K >= 0) then RaiseForAnswer(X.NoMemory);
+        Taken[I] := nil;
         if X.Dropped or (K < 0) then
         begin
           X.ReleaseAnswer;
@@ -1804,7 +2009,8 @@ begin
           Continue;
         end;
         P := Pendings[K];
-        RemovePending(K);
+        BeginSettling(K);
+        Settled := False;
         try
           try
             if X.Ok and (X.Response.FinalURL <> '') then
@@ -1833,46 +2039,76 @@ begin
             Settled := SettleAnswer(X.Ok, X.Response, X.ErrorMessage, X.DeniedScope, Refused, P);
           except
             { the final URL's IDNA met the run's limits: the engine's error is pending }
-            on ENativeWorkStopped do Settled := False;
+            on ENativeWorkStopped do ;
+            on EOutOfMemory do
+            begin
+              X.ReleaseAnswer;
+              X.Ok := False;
+              X.ErrorMessage := REQUEST_WITHOUT_ANSWER;
+              Taken[I] := X;
+              raise;
+            end;
           end;
-          if not Settled then
-          begin
-            { the script did not get it (the run's interrupt, or script failed): the entry is gone, so the run's
-              discard cannot cancel it, and a recording host must still see it was not delivered }
-            X.Cancel;
-            Result := False;
-          end;
+          Result := Settled;
         finally
-          X.ReleaseAnswer;
-          X.Drop;
+          { the script did not get it (the run's interrupt, or script failed): the entry is gone, so the run's discard
+            cannot cancel it, and a recording host must still see it was not delivered }
+          if Taken[I] = nil then
+          begin
+            EndSettling(P.Id);
+            if not Settled then X.Cancel;
+            X.ReleaseAnswer;
+            X.Drop;
+          end;
         end;
         if not Result then Break;
         Continue;
       end;
       W := TFetchWorker(Taken[I]);
+      K := PendingIndex(W.Id);
+      if W.NoMemory and not W.Cancelled and (K >= 0) then RaiseForAnswer(W.NoMemory);
       Taken[I] := nil;
       JoinThread(W);
-      K := PendingIndex(W.Id);
       if W.Cancelled or (K < 0) then
       begin
         { a cancelled request's worker finished: the hop decisions it made follow the abandoned event its abort
           recorded, attributed to the same fetch() call, and its slot frees now }
-        if K >= 0 then
-        begin
-          P := Pendings[K];
-          RemovePending(K);
-          Result := AuditCancelledHops(W, P);
+        try
+          if K >= 0 then
+          begin
+            P := Pendings[K];
+            RemovePending(K);
+            Result := AuditCancelledHops(W, P);
+          end;
+        finally
+          W.Free;
         end;
-        W.Free;
         if not Result then Break;
         Continue;
       end;
       P := Pendings[K];
-      RemovePending(K);
+      BeginSettling(K);
       try
-        if not SettleAnswer(W.Ok, W.Response, W.ErrorMessage, W.DeniedScope, W.Hops, P) then Result := False;
+        try
+          Result := SettleAnswer(W.Ok, W.Response, W.ErrorMessage, W.DeniedScope, W.Hops, P);
+        except
+          on EOutOfMemory do
+          begin
+            W.Ok := False;
+            W.Response := Default(THTTPResponse);
+            W.ErrorMessage := REQUEST_WITHOUT_ANSWER;
+            W.DeniedScope := '';
+            W.Hops := nil;
+            Taken[I] := W;
+            raise;
+          end;
+        end;
       finally
-        W.Free;
+        if Taken[I] = nil then
+        begin
+          EndSettling(P.Id);
+          W.Free;
+        end;
       end;
       if not Result then Break;
     end;
@@ -1902,7 +2138,7 @@ begin
 end;
 
 procedure FetchDone;
-var I: Integer; W: TFetchWorker; Listed: TList;
+var I: Integer; W: TFetchWorker; X: TFetchExchange;
 begin
   SettleFn := VUndefined;
   PendingCompletions := VUndefined;
@@ -1911,53 +2147,51 @@ begin
   Transport := nil;
   HostFetchDone;
   OutlivesCall := False;
+  StepRefused := False;
   { so does a URL fetchCheck kept for a fetch() that never started }
   CheckedURL := '';
   CheckedNormalizedURL := '';
   if Owner = nil then Exit;
-  Listed := TList.Create;
+  EnterCriticalSection(Owner.Lock);
   try
-    EnterCriticalSection(Owner.Lock);
-    try
-      Owner.Detached := True;
-      for I := 0 to High(Pendings) do
-        if Pendings[I].Worker <> nil then
+    { nothing is listed from here on }
+    Owner.Detached := True;
+    for I := 0 to PendingCount - 1 do
+      if Pendings[I].Worker <> nil then
+      begin
+        Pendings[I].Worker.Cancel;
+        if Owner.Done.IndexOf(Pendings[I].Worker) < 0 then
         begin
-          Pendings[I].Worker.Cancel;
-          if Owner.Done.IndexOf(Pendings[I].Worker) < 0 then
-          begin
-            EnterCriticalSection(LeftLock);
-            Inc(LeftRunning);
-            LeaveCriticalSection(LeftLock);
-          end;
-        end
-        else if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Cancel;
-      for I := 0 to Owner.Done.Count - 1 do
-        if TObject(Owner.Done[I]) is TFetchExchange then Listed.Add(Owner.Done[I])
-        else
-        begin
-          W := TFetchWorker(Owner.Done[I]);
-          JoinThread(W);
-          W.Free;
+          EnterCriticalSection(LeftLock);
+          Inc(LeftRunning);
+          LeaveCriticalSection(LeftLock);
         end;
-      Owner.Done.Clear;
-    finally
-      LeaveCriticalSection(Owner.Lock);
-    end;
-    if Owner.Connections <> nil then Owner.Connections.Close;
-    { the references of the finished list and of the entries to their exchanges, outside the lock: an exchange's end
-      releases the owner }
-    for I := 0 to Listed.Count - 1 do
-    begin
-      TFetchExchange(Listed[I]).ReleaseAnswer;
-      TFetchExchange(Listed[I]).Drop;
-    end;
+      end
+      else if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Cancel;
   finally
-    Listed.Free;
+    LeaveCriticalSection(Owner.Lock);
   end;
-  for I := 0 to High(Pendings) do
+  if Owner.Connections <> nil then Owner.Connections.Close;
+  { the finished workers, and the references of the finished list and of the entries to their exchanges, outside the
+    lock: an exchange's end releases the owner }
+  for I := 0 to Owner.Done.Count - 1 do
+    if TObject(Owner.Done[I]) is TFetchExchange then
+    begin
+      X := TFetchExchange(Owner.Done[I]);
+      X.ReleaseAnswer;
+      X.Drop;
+    end
+    else
+    begin
+      W := TFetchWorker(Owner.Done[I]);
+      JoinThread(W);
+      W.Free;
+    end;
+  Owner.Done.Count := 0;
+  for I := 0 to PendingCount - 1 do
     if Pendings[I].Exchange <> nil then Pendings[I].Exchange.Drop;
   Pendings := nil;
+  PendingCount := 0;
   Charge.Clear;
   Owner.Release;
   Owner := nil;
@@ -1970,6 +2204,7 @@ begin
   Caps := Default(TGocciaCapabilities);
   Transport := nil;
   Pendings := nil;
+  PendingCount := 0;
   CheckedURL := '';
   CheckedNormalizedURL := '';
 end;

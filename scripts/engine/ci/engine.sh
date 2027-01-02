@@ -688,6 +688,17 @@ for settings in "GOCCIA_JIT=0 GOCCIA_GC_VERIFY=1" "GOCCIA_JIT=1 GOCCIA_JIT_HOT=2
 done
 STEP
 
+# their tests of native calls open the library of fixtures/ffi
+step "Memory refused to requests, agents, waits and native calls leaves the engine whole" <<'STEP'
+./fixtures/ffi/build.sh
+scripts/engine/unit-fpc.sh runner \
+  -obuild/hosts-no-memory-test scripts/engine/hosts-no-memory-test.pas
+# a case each, side by side: in the interpreter with the heap checked, then compiled at once
+for settings in "GOCCIA_JIT=0 GOCCIA_GC_VERIFY=1" "GOCCIA_JIT=1 GOCCIA_JIT_HOT=2"; do
+  build/hosts-no-memory-test cases | env $settings xargs -P "$(nproc)" -I '{}' timeout 600 build/hosts-no-memory-test '{}'
+done
+STEP
+
 step "An embedder holds a deferred global before any script runs without building it, and gets the realm's own value" <<'STEP'
 scripts/engine/unit-fpc.sh engine \
   -obuild/lazy-hold-test scripts/engine/lazy-hold-test.pas
