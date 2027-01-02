@@ -98,11 +98,13 @@ type
     FFirst: array[0..7] of UInt32;
     FFirstScan: TScanSet;            { FFirst, as a scan reads it }
     FPrefix: UnicodeString;          { what every match starts with, '' when that is not known }
+    FPrefixPair: Int64;              { its first two code units as they stand in the subject, -1 when it has fewer }
     FUseBits: Boolean;               { the current subject uses the bit-set memo }
     FStride: Integer;
     FEmpty: Boolean;
     FIn: PWideChar;
     FLen: Integer;
+    FLastStart: Integer;             { a search tries no start after this: FLen, or FLen - 1 (BeforeEnd) }
     FStepLimit: Int64;
     FMatchIndex, FMatchEnd: Integer;
     { the steps left before the next look at the thread's Interrupt when a run of the matcher ended: the next run goes
@@ -128,12 +130,13 @@ type
     procedure AnalyzeFirst(TableBytes: Int64);
     procedure AnalyzeLoops(var TableBytes: Int64);
     procedure Peephole(WorkspaceBytes: Int64; var SynthesizedRangeBytes: Int64);
-    function Execute(Chars: PWideChar; Len, Start: Integer; RequireStart: Boolean): Boolean;
+    function Execute(Chars: PWideChar; Len, Start: Integer; RequireStart, BeforeEnd: Boolean): Boolean;
   public
     constructor Create(const AProg: TRegExpProgram; const APattern: UnicodeString);
     destructor Destroy; override;
-    { the first match at Start or later (only at Start when RequireStart); Chars/Len: the subject }
-    function Exec(Chars: PWideChar; Len, Start: Integer; RequireStart: Boolean): Boolean;
+    { the first match at Start or later (only at Start when RequireStart); Chars/Len: the subject. With BeforeEnd the
+      search makes no attempt at Len, where a pattern such as $ can start }
+    function Exec(Chars: PWideChar; Len, Start: Integer; RequireStart: Boolean; BeforeEnd: Boolean = False): Boolean;
     function TryGetGroup(G: Integer; out St, En: Integer): Boolean;
     function CaptureCount: Integer; inline;
     function HasNamedGroups: Boolean; inline;
@@ -1666,6 +1669,7 @@ var Seen: array of Boolean; Paths: TPathsToFollow; I: Integer;
     end;
   end;
 begin
+  FPrefixPair := -1;
   FFirstOn := False;
   FFirstHigh := False;
   FillChar(FFirst, SizeOf(FFirst), 0);
@@ -1697,6 +1701,7 @@ begin
     Exit;
   end;
   FPrefix := TextFrom(0);
+  if Length(FPrefix) >= 2 then FPrefixPair := Unaligned(PUInt32(PWideChar(FPrefix))^);
   for I := 0 to $FF do FFirstScan.Has[I] := ((FFirst[I shr 5] shr (I and 31)) and 1) <> 0;
   if FFirstHigh then FFirstScan.High := shAll else FFirstScan.High := shNone;
   ListScanValues(FFirstScan);
@@ -2086,29 +2091,34 @@ end;
 { the first position at or after P where an attempt can succeed; FLen + 1 when there is none, or when the thread's
   Interrupt stopped the search on the way there (FErr) }
 function TRegexMatcher.Candidate(P: Integer): Integer;
-var Near: Integer; U: Cardinal; Possible: Boolean;
+var Near, Last: Integer; U, Pair: Cardinal; Possible: Boolean;
 begin
-  if FAnchor <> 2 then
+  if FAnchor = 2 then Exit(ScanToCandidate(P));
+  if not FFirstOn then Exit(P);
+  { often one of the next positions can start a match, sooner than a scan pays off }
+  Near := P + NEAR_UNITS;
+  if FPrefixPair >= 0 then
   begin
-    if not FFirstOn then Exit(P);
-    { often one of the next positions can start a match, sooner than a scan pays off }
-    Near := P + NEAR_UNITS;
-    while P < FLen do
+    { the attempt compares the rest of the prefix }
+    Pair := Cardinal(FPrefixPair);
+    Last := FLen - 1;
+    while P < Last do
     begin
-      U := Ord(FIn[P]);
-      if U > $FF then Possible := FFirstHigh else Possible := FFirstScan.Has[U];
-      if Possible then
-      begin
-        if FPrefix = '' then Exit(P);
-        if (FIn[P] = FPrefix[1]) and ((Length(FPrefix) = 1) or ((P + 1 < FLen) and (FIn[P + 1] = FPrefix[2]) and
-           ((Length(FPrefix) = 2) or StartsWith(FPrefix, P)))) then Exit(P);
-      end;
+      if Unaligned(PUInt32(FIn + P)^) = Pair then Exit(P);
       Inc(P);
       if P = Near then Exit(ScanToCandidate(P));
     end;
     Exit(FLen + 1);
   end;
-  Result := ScanToCandidate(P);
+  while P < FLen do
+  begin
+    U := Ord(FIn[P]);
+    if U > $FF then Possible := FFirstHigh else Possible := FFirstScan.Has[U];
+    if Possible and ((FPrefix = '') or (FIn[P] = FPrefix[1])) then Exit(P);
+    Inc(P);
+    if P = Near then Exit(ScanToCandidate(P));
+  end;
+  Result := FLen + 1;
 end;
 
 { Candidate's scan. It looks at the thread's Interrupt every SCAN_POLL_UNITS code units }
@@ -2714,13 +2724,13 @@ LAttempt:
     begin
       if not Scan then begin FPollLeft := NextPoll - StepCount; Exit(False); end;
       { the next start position }
-      if ScanPos >= Len then begin FPollLeft := NextPoll - StepCount; Exit(False); end;
+      if ScanPos >= FLastStart then begin FPollLeft := NextPoll - StepCount; Exit(False); end;
       if Uni and IsHigh(Ord(Inp[ScanPos])) and (ScanPos + 1 < Len) and IsLow(Ord(Inp[ScanPos + 1])) then Inc(ScanPos, 2)
       else Inc(ScanPos);
       J := ScanPos;
       ScanPos := Candidate(J);
       Dec(NextPoll, (ScanPos - J) shr SCAN_STEP_SHIFT);
-      if ScanPos > Len then begin FPollLeft := NextPoll - StepCount; Exit(False); end;
+      if ScanPos > FLastStart then begin FPollLeft := NextPoll - StepCount; Exit(False); end;
       goto LAttempt;
     end;
     H := Top - 4;
@@ -2791,11 +2801,11 @@ begin
   end;
 end;
 
-function TRegexMatcher.Exec(Chars: PWideChar; Len, Start: Integer; RequireStart: Boolean): Boolean;
+function TRegexMatcher.Exec(Chars: PWideChar; Len, Start: Integer; RequireStart: Boolean; BeforeEnd: Boolean): Boolean;
 begin
   FGrowthWanted := 0;
   try
-    Result := Execute(Chars, Len, Start, RequireStart);
+    Result := Execute(Chars, Len, Start, RequireStart, BeforeEnd);
   except
     on EHeapExternalMemoryLimit do
     begin
@@ -2808,7 +2818,7 @@ begin
   end;
 end;
 
-function TRegexMatcher.Execute(Chars: PWideChar; Len, Start: Integer; RequireStart: Boolean): Boolean;
+function TRegexMatcher.Execute(Chars: PWideChar; Len, Start: Integer; RequireStart, BeforeEnd: Boolean): Boolean;
 var P, I: Integer;
 begin
   FErr := 0;
@@ -2816,6 +2826,7 @@ begin
   FMatchEnd := -1;
   FIn := Chars;
   FLen := Len;
+  FLastStart := Len - Ord(BeforeEnd);
   if Start > Len then Exit(False);
   P := Start;
   { ES2026 §22.2.7.2 RegExpBuiltinExec step 13.b: with u or v, matching starts at the character that lastIndex is
@@ -2863,10 +2874,13 @@ begin
   end
   else
   begin
-    I := P;
-    P := Candidate(I);
-    Dec(FPollLeft, (P - I) shr SCAN_STEP_SHIFT);
-    if P <= Len then Result := Run(0, @FSlots[0], P, 0, nil, False, True);
+    if FFirstOn or (FAnchor = 2) then
+    begin
+      I := P;
+      P := Candidate(I);
+      Dec(FPollLeft, (P - I) shr SCAN_STEP_SHIFT);
+    end;
+    if P <= FLastStart then Result := Run(0, @FSlots[0], P, 0, nil, False, True);
   end;
   if FErr <> 0 then Result := False;
   if Result then
