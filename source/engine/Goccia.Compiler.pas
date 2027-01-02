@@ -5586,7 +5586,7 @@ end;
 { a statement list with using declarations (14.2.2 BlockDeclarationInstantiation + DisposeResources): its body
   runs in a finally-kind try whose capability every exit disposes }
 procedure TCompiler.CompileUsingList(L: TList<TGocciaASTNode>; Stmts: TObjectList<TGocciaStatement>; Body: Boolean);
-var Cap, ExcReg, Outer, J, I, SavedCap: Integer; Async: Boolean; UsingNode: TGocciaASTNode;
+var Cap, ExcReg, Outer, I, SavedCap: Integer; Async: Boolean; UsingNode: TGocciaASTNode;
 begin
   { 16.1.1 / 19.2.1.1: using is a SyntaxError at the top level of a Script or of eval code (modules allow it) }
   if Body and ((FS.Parent = nil) or FS.Parent.IsEvalOuter) and ((Goal in [1, 2]) or IsEvalCode) then
@@ -5611,32 +5611,12 @@ begin
   else
     for I := 0 to Stmts.Count - 1 do
       if (Stmts[I] is TGocciaUsingDeclaration) and TGocciaUsingDeclaration(Stmts[I]).IsAwait then Async := True;
-  Cap := AllocReg;
-  ExcReg := AllocReg;
-  Emit(Ins(opNewArr, Cap, 0, 0));
-  if FS.TryCount >= Length(FS.Tries) then SetLength(FS.Tries, FS.TryCount * 2 + 4);
-  FS.Tries[FS.TryCount].Block := nil;
-  FS.Tries[FS.TryCount].IterReg := -1;
-  FS.Tries[FS.TryCount].UsingCap := Cap;
-  FS.Tries[FS.TryCount].UsingAsync := Async;
-  FS.Tries[FS.TryCount].ScopeDepth := FS.ScopeCount;
-  Inc(FS.TryCount);
-  Outer := Emit(Ins(opTry, ExcReg, 1, 0));
-  SavedCap := FS.UsingCapReg;
-  FS.UsingCapReg := Cap;
+  BeginUsingRegion(Async, Cap, ExcReg, Outer, SavedCap);
   if Assigned(L) then
     for I := 0 to L.Count - 1 do Stmt(L[I])
   else
     for I := 0 to Stmts.Count - 1 do Stmt(Stmts[I]);
-  FS.UsingCapReg := SavedCap;
-  Dec(FS.TryCount);
-  Emit(Ins(opEndTry, 0, 0, 0));
-  EmitUsingDispose(Cap, Async, -1);
-  J := EmitJ(opJmp, 0, 0);
-  PatchHere(Outer);
-  EmitUsingDispose(Cap, Async, ExcReg);
-  Emit(Ins(opThrow, ExcReg, 0, 0));
-  PatchHere(J);
+  EndUsingRegion(Cap, ExcReg, Outer, SavedCap, Async);
   FreeTo(Cap);
 end;
 
@@ -6793,6 +6773,8 @@ begin
   EmitUsingDispose(Cap, Async, -1);
   J := EmitJ(opJmp, 0, 0);
   PatchHere(OuterTry);
+  { as a finally block's entry: closures keep the variables of the scopes that the throw left }
+  Emit(Ins(opClose, FS.FreeReg, 0, 0));
   EmitUsingDispose(Cap, Async, ExcReg);
   Emit(Ins(opThrow, ExcReg, 0, 0));
   PatchHere(J);
