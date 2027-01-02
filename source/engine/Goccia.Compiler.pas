@@ -4661,6 +4661,9 @@ begin
   Result := '';
   Seen := NewNameList;
   try
+    { an async function's promise: no code reads it, and a suspended function does not resume once its register is
+      captured (AsyncStep takes the promise from the saved registers, where a captured one is empty) }
+    Seen.Add('%promise');
     { the nearest non-arrow function fills the registers eval code may read: home object, new.target, constructor }
     F := FS;
     while (F <> nil) and F.IsArrow do F := F.Parent;
