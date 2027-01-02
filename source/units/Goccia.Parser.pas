@@ -2600,9 +2600,11 @@ end;
 
 procedure TGocciaPrivateNameReferences.Add(const AName: string;
   const ALine, AColumn: Integer);
+const
+  INITIAL_REFERENCE_CAPACITY = 8;
 begin
   if FCount = Length(FItems) then
-    SetLength(FItems, FCount * 2 + 8);
+    SetLength(FItems, FCount * 2 + INITIAL_REFERENCE_CAPACITY);
   FItems[FCount].Name := AName;
   FItems[FCount].Line := ALine;
   FItems[FCount].Column := AColumn;

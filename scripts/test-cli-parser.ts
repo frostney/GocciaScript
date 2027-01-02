@@ -10561,7 +10561,7 @@ console.log("Private names used before an outer class declares them...");
   // The uses in nested classes are kept once, and a class that ends settles
   // those of the names it declares. The first one left is the error.
   const rejected: [string, string, string, number][] = [
-    ["the first of two uses left in nested classes",
+    ["a use left in a nested class before one in the class around it",
       "class A { m() { class B { n() { this.#a; this.#c; } } this.#d; } #a; }", "c", 48],
     ["a use in the outer class before one in a nested class",
       "class A { m() { this.#d; class B { n() { this.#c; } } } }", "d", 23],
