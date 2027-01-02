@@ -157,6 +157,20 @@ type
   );
   TGocciaReadRuns = set of TGocciaReadRun;
   TGocciaFunctionTypeGroups = THashMap<Int64, Boolean>;
+  // Whether a group of tokens reads as a function type's parameters
+  // (TGocciaParser.IsFunctionTypeParameterList), and where the group ends. The
+  // answer is that of the tokens and of what was known of each '<<' among them
+  // then, so beside it stand the token list's truncation stamp
+  // (TGocciaTokenList.KeptSince) and how many heads of generic function types
+  // had been found (TGocciaParser.FGenericFunctionTypeHeads).
+  TGocciaReadParameterList = record
+    EndIndex: Integer;
+    Stamp: Integer;
+    HeadsFound: Integer;
+    IsParameters: Boolean;
+  end;
+  // The same by the index of the group's first token.
+  TGocciaReadParameterLists = THashMap<Integer, TGocciaReadParameterList>;
   // For the computed keys that a type argument list has read, a destructuring
   // pattern's or an object type's, or a type annotation, a pattern's that starts
   // with `[name in` (SkipPatternKeyExpression): the source offset of the ']' by
@@ -1015,6 +1029,11 @@ type
     // whether a group a scan passed before a `=>` reads as a function type's
     // parameters, for the scans that pass it again (ScanGroupIsTypeParameters).
     FFunctionTypeGroups: TGocciaFunctionTypeGroups;
+    // What IsFunctionTypeParameterList found out about each group it read, for
+    // as long as the group's tokens stay and no further '<<' in it is read as
+    // two lists. FFunctionTypeGroups keeps the answer that the scans go by, which
+    // holds when the tokens are lexed again.
+    FReadParameterLists: TGocciaReadParameterLists;
     // The same for a '<' with tokens after it, while no token has been removed
     // from the token list since it was started, at truncation
     // FLexedArgumentStartsStamp (TryReadTypeArgumentList).
@@ -1322,6 +1341,10 @@ type
     FGenericFunctionTypeHeadDepth: Integer;
     FGenericFunctionTypeHeadOuter: Integer;
     FGenericFunctionTypeHeadLimitFor: Integer;
+    // The index of each '<<' that was found to start such a head, in the order
+    // they were found.
+    FGenericFunctionTypeHeads: array of Integer;
+    FGenericFunctionTypeHeadsFound: Integer;
     // ADR 0134 static detection: what the function being parsed contains
     // so far (TGocciaDirectEvalUsage).
     FDirectEvalUsage: TGocciaDirectEvalUsage;
@@ -1875,6 +1898,8 @@ type
       const AGrammarRead, ARaiseOnBracketError: Boolean;
       out AOutcome: TTypeScannerStepResult): Boolean;
     function IsFunctionTypeParameterList(const AStartIndex,
+      AEndIndex: Integer): Boolean;
+    function ReadsAsFunctionTypeParameters(const AStartIndex,
       AEndIndex: Integer): Boolean;
     function ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer;
       const AContext: TGocciaTypeGrammarContext;
@@ -2671,6 +2696,7 @@ begin
   FGenericFunctionTypeHeadDepth := 0;
   FGenericFunctionTypeHeadOuter := -1;
   FGenericFunctionTypeHeadLimitFor := -1;
+  FGenericFunctionTypeHeadsFound := 0;
 end;
 
 function TGocciaParser.GetSourceLinesLazily: TStringList;
@@ -2720,6 +2746,7 @@ begin
   FGenericFunctionTypeHeadDepth := 0;
   FGenericFunctionTypeHeadOuter := -1;
   FGenericFunctionTypeHeadLimitFor := -1;
+  FGenericFunctionTypeHeadsFound := 0;
 end;
 
 function TGocciaParser.SourceSpanAtPosition(const ALine,
@@ -2804,6 +2831,7 @@ destructor TGocciaParser.Destroy;
 begin
   FTypeArgumentStarts.Free;
   FFunctionTypeGroups.Free;
+  FReadParameterLists.Free;
   FLexedArgumentStarts.Free;
   FReadArgumentLists.Free;
   FReadTemplates.Free;
@@ -24511,6 +24539,7 @@ const
   // with the function type's type parameters in it.
   ARGUMENTS_OPEN = 1;
   TYPE_PARAMETERS_OPEN = ARGUMENTS_OPEN + 1;
+  INITIAL_HEADS_CAPACITY = 8;
 var
   Stack: TTypeBracketStack;
   ShiftIndex, StartIndex, ListCloseIndex, SkippedStart: Integer;
@@ -24623,6 +24652,15 @@ begin
     Dec(FGenericFunctionTypeHeadDepth);
     if Result then
     begin
+      if not IsGenericFunctionTypeLeftShift(ShiftIndex) then
+      begin
+        if FGenericFunctionTypeHeadsFound =
+           Length(FGenericFunctionTypeHeads) then
+          SetLength(FGenericFunctionTypeHeads,
+            Max(INITIAL_HEADS_CAPACITY, FGenericFunctionTypeHeadsFound * 2));
+        FGenericFunctionTypeHeads[FGenericFunctionTypeHeadsFound] := ShiftIndex;
+        Inc(FGenericFunctionTypeHeadsFound);
+      end;
       FTokens.RecordGroup(ShiftIndex, ListCloseIndex);
       FCurrent := ShiftIndex;
     end
@@ -24843,7 +24881,8 @@ begin
 end;
 
 // Shared expression-skipping step for non-lexing type-token scanners
-// (ValidateTypeSyntaxTokens and IsFunctionTypeParameterList.SkipParameterType).
+// (ValidateTypeSyntaxTokens and
+// ReadsAsFunctionTypeParameters.SkipParameterType).
 // Updates the object-type member boundary and, when FTokens[AIndex] opens a
 // computed key or default, steps over it: a key to the ']' that closes it, and
 // a default to where the type grammar found its end, with AGrammarRead, or
@@ -25429,7 +25468,51 @@ end;
 // `((x: number) => number)`, `(number | string)` or `({ a: number; b: string })`.
 // Never raises because CollectTypeAnnotationTokens runs inside speculative
 // probes.
+//
+// A group is read once while its tokens stay. A default in it may be an arrow
+// function whose return type is a function type again, and reading the outer
+// group asks about the parameters of each inside it (#4174). A '<<' in the
+// group that is read as two lists later can change the answer
+// (IsGenericFunctionTypeLeftShift), so it is found again then. One outside the
+// group cannot: a nest with such a head at each level stays linear.
 function TGocciaParser.IsFunctionTypeParameterList(const AStartIndex,
+  AEndIndex: Integer): Boolean;
+var
+  List: TGocciaReadParameterList;
+  Head: Integer;
+begin
+  if Assigned(FReadParameterLists) and
+     FReadParameterLists.TryGetValue(AStartIndex, List) and
+     (List.EndIndex = AEndIndex) and
+     (FTokens.KeptSince(List.Stamp) > AEndIndex) then
+  begin
+    Head := List.HeadsFound;
+    while (Head < FGenericFunctionTypeHeadsFound) and
+          ((FGenericFunctionTypeHeads[Head] < AStartIndex) or
+           (FGenericFunctionTypeHeads[Head] > AEndIndex)) do
+      Inc(Head);
+    if Head = FGenericFunctionTypeHeadsFound then
+    begin
+      if Head > List.HeadsFound then
+      begin
+        List.HeadsFound := Head;
+        FReadParameterLists.AddOrSetValue(AStartIndex, List);
+      end;
+      Exit(List.IsParameters);
+    end;
+  end;
+  List.EndIndex := AEndIndex;
+  List.Stamp := FTokens.TruncationStamp;
+  List.HeadsFound := FGenericFunctionTypeHeadsFound;
+  Result := ReadsAsFunctionTypeParameters(AStartIndex, AEndIndex);
+  List.IsParameters := Result;
+  if not Assigned(FReadParameterLists) then
+    FReadParameterLists := TGocciaReadParameterLists.Create;
+  FReadParameterLists.AddOrSetValue(AStartIndex, List);
+end;
+
+// IsFunctionTypeParameterList for a group with no kept answer.
+function TGocciaParser.ReadsAsFunctionTypeParameters(const AStartIndex,
   AEndIndex: Integer): Boolean;
 type
   TBindingPatternKind = (bpkArray, bpkObject);

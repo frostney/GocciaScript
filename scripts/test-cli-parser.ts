@@ -19571,6 +19571,19 @@ const work = (text) => {
       ["type arguments around a private name in a key", 100, true, { before: `${names}let v: { [a<`, open: "T<", inner: "typeof b.#c", close: "> ", after: "> c]: 1 };\n" }],
       ["keys in the lists of templates that nothing closes", 30, true, { ...inKey, open: "`${f<{ [", inner: "a", close: "" }],
       ["defaults in a call's type arguments that end in an error", 100, true, { before: names, open: "f<(p: ", inner: "{ [a.]: 1 }", close: ") => 1>(1)", after: ";\n" }],
+      // #4174: whether a group holds a function type's parameters is found out
+      // once, not once for each such group around it, and again only where a
+      // '<<' in it has been read as two lists since. One read of the larger size
+      // takes 0.8 to 1.1 times as long as eight of the smaller on x86_64 Linux;
+      // before, the rows took 5 to 8 times as long.
+      ["defaults in the function types that arrow functions return", 100, false, { before: `${names}const g = `, open: "(b): (p = ", inner: "1", close: ") => 1 => 1", after: ";\n" }],
+      ["defaults in the function types that async arrow functions return", 100, false, { before: `${names}const g = `, open: "async (b): (p = ", inner: "1", close: ") => 1 => 1", after: ";\n" }],
+      ["defaults in object patterns in the function types that arrow functions return", 100, false, { before: `${names}const g = `, open: "(b): ({ q = ", inner: "1", close: " }) => 1 => 1", after: ";\n" }],
+      ["defaults in array patterns in the function types that arrow functions return", 100, false, { before: `${names}const g = `, open: "(b): ([q = ", inner: "1", close: "]) => 1 => 1", after: ";\n" }],
+      ["defaults before a generic function type in the function types that arrow functions return", 100, false, { before: `${names}const g = `, open: "(b): (p = ", inner: "1", close: ", q: A<<U>(x: U) => U>) => 1 => 1", after: ";\n" }],
+      ["defaults before a generic function type after the function types that arrow functions return", 100, false, { before: `${names}const g = `, open: "(b): (p = ", inner: "1", close: ") => A<<U>(x: U) => U> => 1", after: ";\n" }],
+      ["defaults around a generic function type in the function types that arrow functions return", 100, false, { before: `${names}const g = `, open: "(b): (p = ", inner: "f<<U>(x: U) => U>(1)", close: ") => 1 => 1", after: ";\n" }],
+      ["defaults in the second function type that arrow functions return", 100, false, { before: `${names}const g = `, open: "(b): (o: 1) => (p = ", inner: "1", close: ") => 1 => 1", after: ";\n" }],
       // #3773: a nest that a bracket, a string or nothing ends is given up at
       // the innermost level for all of them, and what a look ahead read of a
       // group stays, and an 'implements' list is read once. One read of the
