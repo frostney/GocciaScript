@@ -158,12 +158,15 @@ type
   TGocciaReadRuns = set of TGocciaReadRun;
   TGocciaFunctionTypeGroups = THashMap<Int64, Boolean>;
   // Whether a group of tokens reads as a function type's parameters
-  // (TGocciaParser.IsFunctionTypeParameterList): where the group ends, and the
-  // token list's truncation stamp when it was read, since the answer is that of
-  // the tokens then (TGocciaTokenList.KeptSince).
+  // (TGocciaParser.IsFunctionTypeParameterList), and where the group ends. The
+  // answer is that of the tokens and of what was known of each '<<' among them
+  // then, so beside it stand the token list's truncation stamp
+  // (TGocciaTokenList.KeptSince) and how many heads of generic function types
+  // had been read (TGocciaParser.FGenericFunctionTypeHeadsRead).
   TGocciaReadParameterList = record
     EndIndex: Integer;
     Stamp: Integer;
+    HeadsRead: Integer;
     IsParameters: Boolean;
   end;
   // The same by the index of the group's first token.
@@ -1027,7 +1030,9 @@ type
     // parameters, for the scans that pass it again (ScanGroupIsTypeParameters).
     FFunctionTypeGroups: TGocciaFunctionTypeGroups;
     // What IsFunctionTypeParameterList found out about each group it read, for
-    // as long as the group's tokens stay.
+    // as long as the group's tokens stay and no further '<<' is read as two
+    // lists. FFunctionTypeGroups keeps the answer that the scans go by, which
+    // holds when the tokens are lexed again.
     FReadParameterLists: TGocciaReadParameterLists;
     // The same for a '<' with tokens after it, while no token has been removed
     // from the token list since it was started, at truncation
@@ -1336,6 +1341,8 @@ type
     FGenericFunctionTypeHeadDepth: Integer;
     FGenericFunctionTypeHeadOuter: Integer;
     FGenericFunctionTypeHeadLimitFor: Integer;
+    // How many such heads have been read, each look at a '<<' again counted.
+    FGenericFunctionTypeHeadsRead: Integer;
     // ADR 0134 static detection: what the function being parsed contains
     // so far (TGocciaDirectEvalUsage).
     FDirectEvalUsage: TGocciaDirectEvalUsage;
@@ -2687,6 +2694,7 @@ begin
   FGenericFunctionTypeHeadDepth := 0;
   FGenericFunctionTypeHeadOuter := -1;
   FGenericFunctionTypeHeadLimitFor := -1;
+  FGenericFunctionTypeHeadsRead := 0;
 end;
 
 function TGocciaParser.GetSourceLinesLazily: TStringList;
@@ -2736,6 +2744,7 @@ begin
   FGenericFunctionTypeHeadDepth := 0;
   FGenericFunctionTypeHeadOuter := -1;
   FGenericFunctionTypeHeadLimitFor := -1;
+  FGenericFunctionTypeHeadsRead := 0;
 end;
 
 function TGocciaParser.SourceSpanAtPosition(const ALine,
@@ -24641,6 +24650,7 @@ begin
     if Result then
     begin
       FTokens.RecordGroup(ShiftIndex, ListCloseIndex);
+      Inc(FGenericFunctionTypeHeadsRead);
       FCurrent := ShiftIndex;
     end
     else
@@ -25448,8 +25458,10 @@ end;
 // probes.
 //
 // A group is read once while its tokens stay. A default in it may be an arrow
-// function whose return type holds such a group again, and reading the outer
-// one asks about each inside it, as does every reader of those (#4174).
+// function whose return type is a function type again, and reading the outer
+// group asks about the parameters of each inside it (#4174). A '<<' in the
+// group that is read as two lists later can change the answer
+// (IsGenericFunctionTypeLeftShift), so it is found again then.
 function TGocciaParser.IsFunctionTypeParameterList(const AStartIndex,
   AEndIndex: Integer): Boolean;
 var
@@ -25458,10 +25470,12 @@ begin
   if Assigned(FReadParameterLists) and
      FReadParameterLists.TryGetValue(AStartIndex, List) and
      (List.EndIndex = AEndIndex) and
+     (List.HeadsRead = FGenericFunctionTypeHeadsRead) and
      (FTokens.KeptSince(List.Stamp) > AEndIndex) then
     Exit(List.IsParameters);
   List.EndIndex := AEndIndex;
   List.Stamp := FTokens.TruncationStamp;
+  List.HeadsRead := FGenericFunctionTypeHeadsRead;
   Result := ReadsAsFunctionTypeParameters(AStartIndex, AEndIndex);
   List.IsParameters := Result;
   if not Assigned(FReadParameterLists) then

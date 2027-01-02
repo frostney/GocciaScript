@@ -202,6 +202,23 @@ describe("a generic function type as the first type argument of a return type", 
     expect(pick(true)!([])).toBe(0);
   });
 
+  // The parser asks whether `(fns: …)` holds parameters before it has read the
+  // `<<` in it as two lists, and again after (#4174).
+  test("a function type that the arrow function in a default returns", async () => {
+    const plain = (cb = (a: number): (fns: Array<<T>(x: T) => T>) => number => (fns) => fns.length + a) =>
+      cb(1)([(x) => x]);
+    const fromObject = ({ cb = (a: number): (fns: Array<<T>(x: T) => T>) => number => (fns) => fns.length + a } = {}) =>
+      cb(2)([(x) => x]);
+    const fromArray = ([cb = (a: number): (fns: Array<<T>(x: T) => T>) => number => (fns) => fns.length + a] = []) =>
+      cb(3)([(x) => x]);
+    const fromAsync = async (cb = async (a: number): (fns: Array<<T>(x: T) => T>) => number => a) => cb(4);
+
+    expect(plain()).toBe(2);
+    expect(fromObject()).toBe(3);
+    expect(fromArray()).toBe(4);
+    expect(await fromAsync()).toBe(4);
+  });
+
   test("a method's return type", () => {
     class Holder {
       make(): Array<<T>(x: T) => T> {
