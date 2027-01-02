@@ -60,12 +60,13 @@ import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { type AbortRound, judgeAbortRound, PauseWatch } from "./test-cli/pauses";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
-import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCollidingModuleNamesStayLinear, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyFinallyCodeBound, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyModuleRecordLookupBound, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
+import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCollidingModuleNamesStayLinear, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyModuleRecordLookupBound, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
 import { verifyAotModules } from "./test-cli-aot";
 import { verifyBundlerLayout } from "./test-cli-bundler-layout";
 import { verifyBundlerReproducibility, verifyBundlerPrivateIsolation } from "./test-cli-bundler-reproducibility";
 
 import { verifyTestSummary } from "./test-cli-test-summary";
+import { verifyFinallyCodeBound } from "./test-cli-profiling";
 import { $, describeRun, recordSpawned, spawnSync } from "./test-cli/spawn";
 
 const makeTmp = makeTmpFactory("goccia-apps-");
