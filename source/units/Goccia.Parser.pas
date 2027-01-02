@@ -347,6 +347,20 @@ type
   // The same by the source offset of the head's `class`, `function` or '<' and
   // how the scan read there (TGocciaParser.ReadingKey).
   TGocciaHeadFailures = THashMap<Int64, TGocciaHeadFailure>;
+  // What a scan that met a line break after a word such as `keyof` found out
+  // about the ':' before it (ReturnTypeGoesOn): the source offset of the '=>'
+  // that ends the return type read from there, or -1 where none does; whether
+  // the parse refuses what that read met (FProbeRefused); and the depth of
+  // nesting it began at. A type that reaches no '=>' can have ended at the
+  // nesting limit, so a scan at a lower depth reads it again.
+  TGocciaReturnTypeEnd = record
+    ArrowOffset: Integer;
+    NestingDepth: Integer;
+    Refused: Boolean;
+  end;
+  // The same by the source offset of the ':' and how the scan read there
+  // (TGocciaParser.ReadingKey).
+  TGocciaReturnTypeEnds = THashMap<Int64, TGocciaReturnTypeEnd>;
   // How such a scan failed to read the type of an `as` or `satisfies` inside
   // brackets: in a lexer error, or at the token that starts at EndOffset, a
   // ':' or not; and whether the parse refuses what it read there.
@@ -1035,6 +1049,12 @@ type
     // What each scan for the end of an AssignmentExpression found, for the
     // probes after it (SkipAssignmentExpressionForProbe, KnownColonRun).
     FProbeEnds: TGocciaProbeEnds;
+    // Where the return types end that such a scan read on past a line break.
+    FReturnTypeEnds: TGocciaReturnTypeEnds;
+    // The tokens that the last such look went over and found no '>=' among,
+    // from FUnsplitStart up to FUnsplitEnd, while they stay: the look from
+    // around them steps over them.
+    FUnsplitStart, FUnsplitEnd, FUnsplitStamp: Integer;
     // Set while ReturnTypedArrowClosesConsequents counts the ':' after a body.
     FCountsBodyColons: Boolean;
     // Set while a type argument list is tried: what no expression holds ends
@@ -2809,6 +2829,7 @@ begin
   FReadTemplates.Free;
   FLastArgumentUses.Free;
   FProbeEnds.Free;
+  FReturnTypeEnds.Free;
   FSplitReads.Free;
   FTypeReadStretches.Free;
   FHeadFailures.Free;
@@ -19545,11 +19566,19 @@ var
   // '=>' after the ':' may be a function type's, `(q): () => keyof` / `T => a`:
   // where the type ends is the reader's to say. The cursor and the lexer are
   // left as they were.
+  //
+  // The answer is kept for the scans that come to the same ':' again, and the
+  // tokens the read took stay for them where they lex alike whoever reads them:
+  // the type may hold such an arrow function again, and each level would else
+  // read, or lex, all the levels inside it anew (#4191).
   function ReturnTypeGoesOn: Boolean;
   var
     Word: TGocciaToken;
-    Start, Index: Integer;
+    Start, Index, SavedDepth: Integer;
     StartLexer: TGocciaLexerCheckpoint;
+    Key, TypeKey: Int64;
+    ReturnType: TGocciaReturnTypeEnd;
+    SavedRefused, Ended, Keeps, ReadsAsType: Boolean;
   begin
     Word := Previous;
     if (Word.TokenType <> gttIdentifier) or Word.ContainsEscape or
@@ -19564,11 +19593,56 @@ var
       Levels[Depth].ReturnArrowOffset := -1;
       // No type goes on after a `>=`: it would hold the type's last `>`. The
       // collector would split one off, in tokens this scan has taken.
-      for Index := Levels[Depth].ReturnColon + 1 to FCurrent - 1 do
-        if FTokens[Index].TokenType in [gttGreaterEqual, gttRightShiftAssign,
-           gttUnsignedRightShiftAssign] then
-          Exit(False);
+      Index := Levels[Depth].ReturnColon + 1;
+      while Index < FCurrent do
+      begin
+        if (Index = FUnsplitStart) and (FUnsplitEnd <= FCurrent) and
+           (FTokens.KeptSince(FUnsplitStamp) >= FUnsplitEnd) then
+          Index := FUnsplitEnd
+        else if FTokens[Index].TokenType in [gttGreaterEqual,
+           gttRightShiftAssign, gttUnsignedRightShiftAssign] then
+          Exit(False)
+        else
+          Inc(Index);
+      end;
+      FUnsplitStart := Levels[Depth].ReturnColon + 1;
+      FUnsplitEnd := FCurrent;
+      FUnsplitStamp := FTokens.TruncationStamp;
+      if not Assigned(FReturnTypeEnds) then
+        FReturnTypeEnds := TGocciaReturnTypeEnds.Create;
       Start := FCurrent;
+      // A type is read outside every function and erased, whoever asks. So an
+      // answer serves every scan, but for one that lexed tokens of the type
+      // another way.
+      Key := ReadingKey(FTokens[Levels[Depth].ReturnColon].StartOffset,
+        ScanReader(ScanState), ScanState.IsErased);
+      TypeKey := ReadingKey(FTokens[Levels[Depth].ReturnColon].StartOffset,
+        OuterReader(False, False), True);
+      ReadsAsType := Key = TypeKey;
+      if FTokens.SlashRun(Levels[Depth].ReturnColon, Start).Count = 0 then
+        Key := TypeKey;
+      if FReturnTypeEnds.TryGetValue(Key, ReturnType) and
+         ((ReturnType.ArrowOffset >= 0) or
+          (FNestingDepth >= ReturnType.NestingDepth)) then
+      begin
+        if ReturnType.Refused then
+          FProbeRefused := True;
+        // That it ended at the nesting limit holds no lower down.
+        if ReturnType.ArrowOffset < 0 then
+          Inc(FTypeReadTaints);
+        Levels[Depth].ReturnArrowOffset := ReturnType.ArrowOffset;
+        Exit(ReturnType.ArrowOffset > Word.StartOffset);
+      end;
+      // A token that another scan lexed first may read otherwise here.
+      Keeps := ((LastLexedBefore < Levels[Depth].ReturnColon) and
+          (FTokens.SlashRun(Start - 1, FTokens.Count).Count = 0)) or
+        TokensLexAlike(Levels[Depth].ReturnColon);
+      ReturnType.ArrowOffset := -1;
+      ReturnType.NestingDepth := FNestingDepth;
+      SavedDepth := FNestingDepth;
+      SavedRefused := FProbeRefused;
+      FProbeRefused := False;
+      Ended := False;
       if Assigned(FLexer) then
       begin
         StartLexer := FLexer.CreateCheckpoint;
@@ -19579,24 +19653,39 @@ var
         try
           // No return type goes past these, so a line of the source is not
           // read again for every `:` before it.
-          CollectTypeAnnotation([gttArrow, gttAssign, gttComma, gttSemicolon]);
+          CollectTypeAnnotationTokens([gttArrow, gttAssign, gttComma,
+            gttSemicolon], '', '', False, False, '', False, False);
           if CheckWithLexicalGoal(gttArrow, glgInputElementDiv) then
-            Levels[Depth].ReturnArrowOffset := FTokens[FCurrent].StartOffset;
+            ReturnType.ArrowOffset := FTokens[FCurrent].StartOffset;
+          Ended := True;
         except
           // What does not read as a type reaches no '=>'.
           on E: TGocciaLexerError do
             ;
           on E: TGocciaSyntaxError do
-            ;
+            Ended := True;
         end;
       finally
-        RewindTo(Start);
+        FNestingDepth := SavedDepth;
+        ReturnType.Refused := FProbeRefused;
+        FProbeRefused := FProbeRefused or SavedRefused;
+        // A scan in a type goes on in this one as the read did, so the tokens
+        // stay. Where no '=>' follows, what the read took for a type is none.
+        ReadsAsType := ReadsAsType and (ReturnType.ArrowOffset >= 0);
+        if ReadsAsType then
+          FCurrent := Start
+        else
+          RewindTo(Start);
         if Assigned(FLexer) then
-        begin
-          FLexer.RestoreCheckpoint(StartLexer);
-          PutBackTakenTokens(Start);
-        end;
+          if not PutBackTakenTokens(Start) and not ReadsAsType and
+             (not Ended or
+              (FLexer.SplitFrom(StartLexer.TokenCount) < FTokens.Count) or
+              not TokensLexAlike(StartLexer.TokenCount - 1)) then
+            FLexer.RestoreCheckpoint(StartLexer);
       end;
+      Levels[Depth].ReturnArrowOffset := ReturnType.ArrowOffset;
+      if Keeps then
+        FReturnTypeEnds.AddOrSetValue(Key, ReturnType);
     end;
     // The '=>' comes after the word.
     Result := Levels[Depth].ReturnArrowOffset > Word.StartOffset;

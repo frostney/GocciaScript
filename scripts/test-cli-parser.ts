@@ -19525,6 +19525,20 @@ console.log((c ? async(y) : (y) => [await / 2]) + "/ [)] 2:", c ? async(c) : y =
         throw new Error(`${desc} should be a SyntaxError ${JSON.stringify(message)}, got exit ${refused.exitCode} ${JSON.stringify(refused.json.error ?? refused.json.output)}`);
     }
 
+    // Where no '=>' ends what follows such a word, the word is a name, and what
+    // was read for a type is an expression, whose '/' can start a regular
+    // expression (#4191).
+    for (const [source, message, line, column] of [
+      ["const f = (a): (p = ((c ? (x) : keyof\n{ k: function* () { yield /[)]/; } }))) => 1 => 1;", 'Unexpected "{" in expression', 2, 1],
+      ["const f = ((q): keyof\n { [(c ? c ? (x) : keyof\nc ? (yield) : 's' : ((f(/[)]/, q))))]: 1 } => 1) => 1;", 'Unexpected "c" in expression', 3, 1],
+    ] as const) {
+      writeFileSync(path, `${source}\n`);
+      const refused = runLoaderJson("", [path]);
+      const error = refused.json.error;
+      if (refused.exitCode === 0 || error?.type !== "SyntaxError" || error.message !== message || error.line !== line || error.column !== column)
+        throw new Error(`${JSON.stringify(source)} should be a SyntaxError ${JSON.stringify(message)} at ${line}:${column}, got exit ${refused.exitCode} ${JSON.stringify(error ?? refused.json.output)}`);
+    }
+
     // Each piece of an expression in a nest is read once: the type grammar
     // keeps where it ended or the error it ended in, the parser keeps a
     // verdict for every key inside the outermost one and the tokens that a
@@ -19606,6 +19620,16 @@ const work = (text) => {
       ["divisions in the return types of arrow functions in each other's return types", 30, false, { ...inDefault, open: "a ? (b): { [f(a<c> / 2, ", inner: "1", close: ")]: 1 } => 1 : 2" }],
       ["divisions in the return types of arrow functions after others in the other branch", 30, false, { ...inDefault, open: "a ? (b) : (x) => a ? (b): { [a<c> / 2]: 1 } => ", inner: "1", close: " : 2" }],
       ["divisions after await in the return types of async arrow functions in each other's bodies", 30, false, { before: `${names}const h = async () => { const g = (p = `, open: "a ? async (b): { [await / 2]: 1 } => ", inner: "1", close: " : 2", after: ") => p; };\n" }],
+      // #4191: a return type with a line break after such a word is read once
+      // to learn whether a '=>' ends it. Before, each level read all the levels
+      // in it twice, and 22 of them took 13 s. One read of the larger size
+      // takes 1.0 to 1.1 times as many instructions as eight of the smaller.
+      ...["keyof", "unique", "readonly", "q is", "asserts q is"].map((word) =>
+        [`return types with a line break after '${word}'`, 50, false, { before: `${names}const g = `, open: `(q): ${word}\n { [(`, inner: "1", close: `)]: 1 }${word === "readonly" ? "[]" : ""} => 1`, after: ";\n" }]),
+      ["return types with a line break after 'infer'", 50, false, { before: `${names}const g = `, open: "(q): a extends infer\n U ? { [(", inner: "1", close: ")]: 1 } : 2 => 1", after: ";\n" }],
+      ["return types with a line break around a division after a list", 50, false, { before: `${names}const g = `, open: "(q): keyof\n { [f(a<c> / 2, ", inner: "1", close: ")]: 1 } => 1", after: ";\n" }],
+      ["return types with a line break in templates in a conditional", 30, false, { before: `${names}const g = `, open: "a ? (q): keyof\n { [`${", inner: "1", close: "}`]: 1 } => 1 : 2", after: ";\n" }],
+      ["return types with a line break around a '>>'", 30, false, { before: `${names}const g = `, open: "(q): keyof\n f<{ [(", inner: "1", close: ")]: f<f<1>> }> => 1", after: ";\n" }],
       // A lexer error in a nest of templates is met once: every scan that comes
       // to one of the templates takes it from there. One read of the larger
       // size takes 0.9 to 1.3 times as long as eight of the smaller on x86_64
