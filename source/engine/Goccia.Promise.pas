@@ -1690,7 +1690,8 @@ begin
   end
   else
   begin
-    Ok := CallValue(H, VUndefined, @V, 1, R);
+    { a built-in meets no call or back edge: a refusal of the memory limit, or a spent limit, stops it here }
+    Ok := PollInterrupt and CallValue(H, VUndefined, @V, 1, R);
     if not Ok then R := TakePending;
     Cap := VA(RootAt(TempTop - 2))^.Data[3];
     CapSettle(Cap, Ord(not Ok), R);
@@ -1699,20 +1700,18 @@ begin
   PopRoots(2);
 end;
 
-{ 27.2.2.2 NewPromiseResolveThenableJob }
-procedure RunThenableJob(P, Thenable, Then_: TValue);
+{ 27.2.2.2 NewPromiseResolveThenableJob, whose resolving functions are the two newest temp roots, which it pops }
+procedure RunThenableJob(Thenable, Then_: TValue);
 var Fns: array[0..1] of TValue; R, E: TValue;
 begin
-  PushRoot(Thenable); PushRoot(Then_);
-  MakeResolvingFunctions(P, Fns[0], Fns[1]);
-  PushRoot(Fns[0]); PushRoot(Fns[1]);
   Fns[0] := RootAt(TempTop - 2); Fns[1] := RootAt(TempTop - 1);
-  if not CallValue(RootAt(TempTop - 3), RootAt(TempTop - 4), @Fns[0], 2, R) then
+  { a promise's own then meets no call or back edge: a refusal of the memory limit rejects the promise in its place }
+  if not (PollInterrupt and CallValue(Then_, Thenable, @Fns[0], 2, R)) then
   begin
     E := TakePending;
     CallValue(RootAt(TempTop - 1), VUndefined, @E, 1, R);
   end;
-  PopRoots(4);
+  PopRoots(2);
 end;
 
 { RunMicrotasks, with the reaction whose job runs in the temp root Running, undefined for a job of another kind }
@@ -1737,6 +1736,13 @@ begin
     Kind := IntOf(Q^.Data[J]);
     { 9.10 ClearKeptObjects: the previous job's synchronous run is over }
     ClearKeptObjects;
+    if Kind = jkThenable then
+    begin
+      { while the job is in the queue: refused the memory for them, it is the next one again }
+      MakeResolvingFunctions(Q^.Data[J + 1], A, R);
+      PushRoot(A); PushRoot(R);
+      Q := VA(Jobs);
+    end;
     B := Q^.Data[J + 2]; C := Q^.Data[J + 3];
     if Kind = jkReactions then
     begin
@@ -1761,17 +1767,24 @@ begin
     { the queue empty: the jobs this one queues start its segment again (it is the newest) }
     if JobCount = 0 then begin JobHead := 0; JobTailN := 0; end;
     { a spent execution limit ends the run: the job that met it may have caught the abort (a reaction rejects) }
-    if Aborting then Exit(False);
+    if Aborting then
+    begin
+      if Kind = jkThenable then PopRoots(2);
+      Exit(False);
+    end;
     if Kind = jkReaction then TempRoots[Running] := A else TempRoots[Running] := VUndefined;
     case Kind of
       jkReaction: RunReactionJob(A, B, IntOf(C));
-      jkThenable: RunThenableJob(A, B, C);
+      jkThenable: RunThenableJob(B, C);
       jkCallback:
         begin
           { in the async context it was queued in }
           PushRoot(AsyncCtx);
           AsyncCtx := B;
-          Result := CallValue(A, VUndefined, nil, 0, R);
+          { a built-in that the script queued, as a built-in handler. The engine's own look at the limits themselves,
+            an import to reject its promise (EnqueueCallbackIn) }
+          Result := ((C = VTrue) or not (ObjOf(A)^.OKind in [okNative, okProxy, okBound]) or PollInterrupt) and
+            CallValue(A, VUndefined, nil, 0, R);
           AsyncCtx := RootAt(TempTop - 1);
           PopRoots(1);
           if not Result and not Aborting and IsNoFailure(Pending) then
@@ -2351,7 +2364,7 @@ end;
 
 procedure EnqueueCallbackIn(F, Ctx: TValue);
 begin
-  EnqueueJob(jkCallback, F, Ctx, VUndefined);
+  EnqueueJob(jkCallback, F, Ctx, VTrue);
 end;
 
 procedure ResolvePendingPromise(P, V: TValue);

@@ -315,10 +315,12 @@ refuses at the next safe point, not at the allocation
    below](#the-row-of-refusals).
 
 The error therefore lands at a loop head or a call rather than at the allocating expression, and an allocation-heavy
-native finishes before the refusal. Promise jobs whose handler is a built-in, and failed imports, run on without
-looking at a pending refusal and can pass the limit by more
-([#3747](https://github.com/frostney/GocciaScript/issues/3747)). Making the refusal's own error does not refuse again, and `LimitsDisarm` drops a
-refusal the run never reached a safe point for.
+native finishes before the refusal. A promise job whose handler is a built-in meets neither, so the job itself looks
+for a refusal, a spent time limit or a stop before it calls the handler
+([#3747](https://github.com/frostney/GocciaScript/issues/3747)): the error rejects the promise that the handler's
+result would have settled, and a callback that `queueMicrotask` queued throws it. A job that settles a promise with
+another promise, and one that loads an import, look too, and reject that promise. Making the refusal's own error does
+not refuse again, and `LimitsDisarm` drops a refusal the run never reached a safe point for.
 
 ### The row of refusals
 
@@ -385,11 +387,26 @@ ways:
   [#3669](https://github.com/frostney/GocciaScript/issues/3669)): it never copies its jobs, and settling a promise
   allocates nothing in proportion to its reactions.
 
-[ADR 0403](adr/0403-a-list-whose-owner-cannot-fail-grows-in-segments.md) has the choice between the two. Property slots
-are neither: an object's overflow slots and its shape's arrays grow without a reservation, so an object with many named
-properties can pass the limit by up to 14 % ([#3748](https://github.com/frostney/GocciaScript/issues/3748)). A mapped
-`arguments` object of more than 496 arguments reserves its slots and its shape's names before it is made, but not the
-index texts those names are nor the room the shape's arrays double into, so a very long one is part of that issue too.
+[ADR 0403](adr/0403-a-list-whose-owner-cannot-fail-grows-in-segments.md) has the choice between the two.
+
+An object's property slots are reserved as well, with its shape's names, flags and hash, each of which doubles
+([#3748](https://github.com/frostney/GocciaScript/issues/3748)). `ReserveProperty` (`Goccia.VM`)
+looks at an object of 64 properties or more (`WIDE_SHAPE_KEYS`), before an assignment, `Object.defineProperty`, a
+computed key, a class's public or private field or a global binding adds one, and for each property of an object that a
+spread, `JSON.parse` or another native builds from what the script gave it (`DefineOwnChecked`). Below 64, what grows
+is a small cell, and adding a property costs one comparison more. The engine's own set-up adds its properties with
+`DefineOwn`, which reserves nothing. An `arguments` object that becomes an ordinary one reserves its slots, its shape and
+the text of each index at once: a name stays for as long as the engine does, so a refusal after they are made could not
+give that memory back.
+
+Another prototype, other attributes of a property and the end of extensibility give such an object a new shape record,
+so that inline caches miss. The record takes the old one's arrays (`ShapeFork`), which are never made twice. A
+function's `prototype`, which goes before the properties that were added first, is made when the function is about to
+pass 64 properties, or at the next growth after that.
+
+Nothing can refuse a name its place in the table of all names, so that table doubles only once the larger one fits
+under the limit beside the old one (`AtomGrowsNow`). Until then it fills up further, and the names themselves use up the
+rest of the limit first.
 
 A concatenation's string buffer is reserved first
 (below), and when twice the result does not fit, before any collection or after the one that reserving the result runs,

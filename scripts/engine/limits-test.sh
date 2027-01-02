@@ -428,12 +428,13 @@ printf '%s\n' 'test("t", () => { expect(1).toBe(1); });' > "$D/reason-pass.test.
 printf '%s\n' 'describe("broken", () => { throw new Error("in the describe"); });' > "$D/reason-broken.test.js"
 REPORT_pass='{"totalTests":1,"passed":1,"failed":0,"skipped":0,"totalRunTests":1,"assertions":1,"suiteErrors":0,"failedTests":[]}'
 REPORT_broken='{"totalTests":0,"passed":0,"failed":0,"skipped":0,"totalRunTests":0,"assertions":0,"suiteErrors":1,"failedTests":[{"name":"Describe \"broken\": Error: in the describe","error":""}]}'
-# the limit spent in the test's function, before or after its assertion was counted
+# the limit spent in the test's function, before or after its assertion was counted, or as the runner drops the test's
+# timers after it, where no line of the file runs and the error's stack has none
 # (the whole report, as JSON; only the text of the error's stack, the rest of the name, is free)
 in_test() {
   local head='0 __GOCCIATEST__ {"totalTests":1,"passed":0,"failed":1,"skipped":0,"totalRunTests":1,"assertions":'
-  local names=',"suiteErrors":0,"failedTests":[{"name":"Test \"t\": '"$MEM_RANGE"'\n'
-  local text='([^"\[:cntrl:]]|\\(["\/bfnrt]|u[0-9A-Fa-f]{4}))*'
+  local names=',"suiteErrors":0,"failedTests":[{"name":"Test \"t\": '"$MEM_RANGE"
+  local text='(\\n([^"\[:cntrl:]]|\\(["\/bfnrt]|u[0-9A-Fa-f]{4}))*)?'
   [[ $1 =~ ^"$head"[12]"$names"$text'","error":""}]}'$ ]]
 }
 for kind in pass broken; do

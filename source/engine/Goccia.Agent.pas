@@ -48,7 +48,7 @@ type
 
 var
   AgentLock: TRTLCriticalSection;
-  Agents: TList;              { of TAgentThread, guarded by AgentLock }
+  Agents: TFPList;            { of TAgentThread, guarded by AgentLock }
   Reports: TUnicodeStringList; { guarded by AgentLock; UTF-16, so a report comes back code unit for code unit }
   { guarded by AgentLock: an agent ended because it was refused memory, which getReport has not said yet }
   AgentRefused: Boolean;
@@ -82,6 +82,32 @@ end;
 
 { ---------------- main agent ---------------- }
 
+{ the agents that have ended are freed, each with its thread, its event and its script. Takes no memory: lowering a
+  TFPList's Count does not }
+procedure FreeEndedAgents;
+var I: Integer; Ended: TAgentThread;
+begin
+  repeat
+    Ended := nil;
+    EnterCriticalSection(AgentLock);
+    for I := Agents.Count - 1 downto 0 do
+      if TAgentThread(Agents[I]).Done then
+      begin
+        Ended := TAgentThread(Agents[I]);
+        Agents[I] := Agents[Agents.Count - 1];
+        Agents.Count := Agents.Count - 1;
+        Break;
+      end;
+    LeaveCriticalSection(AgentLock);
+    if Ended <> nil then
+    begin
+      { it gives back its thread's state still }
+      Ended.WaitFor;
+      Ended.Free;
+    end;
+  until Ended = nil;
+end;
+
 function Agent_Start(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S: TValue; A: TAgentThread;
 begin
@@ -90,6 +116,7 @@ begin
   { an agent is a thread of its own, running beside this one: a host without threads (HostPlatform.inc) has none }
   Exit(ThrowTypeError('$262.agent.start needs threads, which this host does not have'));
   {$ENDIF}
+  FreeEndedAgents;
   { its place first: a thread that no list names could be neither started nor freed }
   EnterCriticalSection(AgentLock);
   try
@@ -339,7 +366,7 @@ end;
 initialization
   {$I Goccia.Agent.ThreadState.inc}
   InitCriticalSection(AgentLock);
-  Agents := TList.Create;
+  Agents := TFPList.Create;
   Reports := TUnicodeStringList.Create;
   StartTicks := GetTickMilliseconds;
 

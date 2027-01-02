@@ -1198,7 +1198,8 @@
           const settled = () => { pending.resolve = null; pending.reject = null; };
           // an abort algorithm, as for a network request: an abort before the response comes rejects inside abort()
           if (signal !== null) shared.onAbort(signal, () => {
-            if (pending.reject === null) return;
+            // an abort by the getter of the response's `then` comes too late, and the task still needs the functions
+            if (pending.reject === null || pending.resolving) return;
             pending.reject(shared.abortReason(signal));
             settled();
           });
@@ -1225,9 +1226,10 @@
         const remaining = signal !== null ? shared.signalRemaining(signal) : -1;
         // the request starts on a host worker, or waits its turn for one (Goccia.Fetch)
         const id = n.fetchStart(url, method, headers, redirect, remaining, bodyBytes);
-        apply(savePending, pendingFetches, [id, { resolve, reject, signal, settling: false }]);
         // an abort algorithm: the rejection comes inside abort(), before the abort event
         if (signal !== null) shared.onAbort(signal, onFetchAbort(id));
+        // last: a request without a record is let go of when this was refused memory on the way (Goccia.Fetch's DropUnkept)
+        apply(savePending, pendingFetches, [id, { resolve, reject, signal, settling: false }]);
       });
     } }.fetch;
     // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts), or a step was

@@ -408,7 +408,7 @@ later `import()` loads a module again after every save, also within one second.
 A walk of a nested value started again from inside it has to end in a `RangeError`. With `--icu-data` it checks that `GocciaRunner`
 formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
-a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
+a compressed one, a 404, redirects, the ceiling and its largest value, timeouts, a refused host, a refused middle hop, an unnamed private
 address, a name only `private` allows, and `.invalid` and `localhost` names), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
 ICU, or restores it from its cache, builds the modules with `--mode release` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also

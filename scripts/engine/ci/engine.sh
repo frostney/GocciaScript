@@ -40,6 +40,10 @@ scripts/library/install-nim.sh build/nim
 PATH=$PWD/build/nim/bin:$PATH scripts/library/languages-test.sh build/library/package-test/libgoccia-test-linux-x64
 STEP
 
+step "Follow the pages about the shared library, in C, Rust, C# and Nim" <<'STEP'
+PATH=$PWD/build/nim/bin:$PATH scripts/library/guide-test.py build/library/package-test/libgoccia-test-linux-x64
+STEP
+
 step "What a program that uses the shared library is told of an engine fault" <<'STEP'
 lwpt build --mode release goccia-fault-injection
 scripts/library/library-test.sh --faults
@@ -761,6 +765,12 @@ step "The collection before the memory limit counts what the nursery's cells tak
 scripts/engine/unit-fpc.sh runner \
   -obuild/promoted-cells-limit-test scripts/engine/promoted-cells-limit-test.pas
 timeout 120 build/promoted-cells-limit-test
+STEP
+
+step "An object of many properties is refused before its tables grow past the memory limit" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/wide-objects-limit-test scripts/engine/wide-objects-limit-test.pas
+timeout 120 build/wide-objects-limit-test
 STEP
 
 step "A chain of values holds what a plain list of the same operations holds, while the heap collects" <<'STEP'

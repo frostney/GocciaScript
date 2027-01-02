@@ -11,7 +11,7 @@
 
 ## What is GocciaScript for?
 
-It adds JavaScript to an application. The application embeds the engine, chooses which globals and modules a script sees, grants what it may reach, and sets its limits. The sandbox mode of `GocciaRunner`, made for code that AI agents write, is an example of such a host. See [Embedding the Engine](embedding.md) and [Vision](../VISION.md).
+It adds JavaScript to an application. The application embeds the engine, chooses which globals and modules a script sees, grants what it may reach, and sets its limits. The sandbox mode of `GocciaRunner`, made for code that AI agents write, is an example of such a host. See [Embedding the Engine](embedding.md) for Pascal, [Embedding with libgoccia](libgoccia.md) for other languages, and [Vision](../VISION.md).
 
 ## Is it only a subset of JavaScript?
 
@@ -55,10 +55,20 @@ It runs in production as the engine behind [Shotcup](https://shotcup.dev)'s host
 
 It is pre-1.0. The host API and the command-line flags can change between releases, so pin a version and read the [changelog](../CHANGELOG.md) before you upgrade. The sandbox reduces what a script can reach, but nobody outside the project has audited it; [Vision](../VISION.md) says more about that.
 
+## Can I use it from C, Rust, C# or another language?
+
+<!-- search: libgoccia, C++, Go, Python, .NET, FFI, bindings, language support -->
+Yes, from any language that can call C. `libgoccia` is the engine as a shared library with a C header, for macOS, Linux and Windows. It is in the releases from 0.25.0 on, and in the nightly builds. You can start from programs in C, Rust, C# and Nim, and other languages need declarations of their own for its functions. See [Your First Program with libgoccia](libgoccia-tutorial.md).
+
+## Can I use it in a program that uses async?
+
+<!-- search: async await, Tokio, Task, threads, event loop -->
+Yes, with a thread for the engine. An engine never leaves the thread that made it, so your program sends its calls to that thread and awaits the answers. [Programs that use async](libgoccia.md#programs-that-use-async) has this for C# and Tokio. In Pascal, a host can [run the engine in steps](running-in-steps.md) from its own loop.
+
 ## Which compilers does it support?
 
 <!-- search: Free Pascal, fpc -->
-Free Pascal builds every binary, and a program that compiles the engine in needs it. A program in another language uses [the shared library](installation.md#the-shared-library), with its own compiler. Delphi support is planned for a later release. See [Build System](build-system.md).
+Free Pascal builds every binary, and a program that compiles the engine in needs it. A program in another language uses [the shared library](libgoccia.md), with its own compiler. Delphi support is planned for a later release. See [Build System](build-system.md).
 
 ## What does it need on my machine?
 
@@ -71,6 +81,7 @@ Open the [playground](https://www.gocciascript.dev/playground) in your browser, 
 
 ## Related documents
 
-- [Embedding the Engine](embedding.md) — the API for applications
+- [Embedding the Engine](embedding.md) — the API for Pascal applications
+- [Embedding with libgoccia](libgoccia.md) — the API for C and languages that call C
 - [Permissions](permissions.md) — what a script may reach, and its limits
 - [Language](language.md) — the language, form by form

@@ -3081,17 +3081,20 @@ static void limits_of_the_whole(void) {
   unsigned long times;
   uint8_t *content;
   size_t length;
-  int i;
+  int i, tries;
   for (i = 0; i < 2; i++) {
     /* many short runs, and runs that never end */
     sprintf(child, "%s for (let n = 0; %s; n++);", BEGAN, i ? "true" : "n < 10000");
-    config = config_with_files(0, 0);
-    WORKS(goccia_config_set_time_limit, config, 1000);
-    before = now_ms();
-    times = without_end(config, child, GOCCIA_TIMEOUT);
-    before = now_ms() - before;
-    if (before < 900 || before > 3000) fail("a call with a limit of 1000 ms took %lld ms", before);
-    if (times < 2) fail("%lu nested runs began in 1000 ms", times);
+    /* the second run that never ends gets about 160 ms, and a machine can pause for longer than that: measure again */
+    for (tries = times = 0; times < 2; tries++) {
+      if (tries == (i ? 5 : 1)) fail("%lu nested runs began in 1000 ms, at try %d", times, tries);
+      config = config_with_files(0, 0);
+      WORKS(goccia_config_set_time_limit, config, 1000);
+      before = now_ms();
+      times = without_end(config, child, GOCCIA_TIMEOUT);
+      before = now_ms() - before;
+      if (before < 900 || before > 3000) fail("a call with a limit of 1000 ms took %lld ms", before);
+    }
     config = config_with_files(0, 0);
     WORKS(goccia_config_set_instruction_limit, config, 2000000);
     times = without_end(config, child, GOCCIA_INSTRUCTION_LIMIT);

@@ -22,6 +22,7 @@ uses
   Goccia.Agent,
   Goccia.Core,
   Goccia.Embed,
+  Goccia.Engine,
   Goccia.FFI.CallbackSlots,
   Goccia.Fetch,
   Goccia.FetchTransport,
@@ -36,8 +37,7 @@ const
   { the C library and its size_t, for a native function that calls back }
   LIBC = {$IFDEF MSWINDOWS}'msvcrt.dll'{$ELSE}{$IFDEF DARWIN}'/usr/lib/libSystem.B.dylib'{$ELSE}'libc.so.6'{$ENDIF}{$ENDIF};
   SIZE_T = {$IFDEF CPU64}'u64'{$ELSE}'u32'{$ENDIF};
-  FIXTURE = 'FFI.open("./fixtures/ffi/libfixture" + FFI.suffix)';
-  FIXTURE_FILE = 'fixtures/ffi/libfixture.' + {$IFDEF MSWINDOWS}'dll'{$ELSE}{$IFDEF DARWIN}'dylib'{$ELSE}'so'{$ENDIF}{$ENDIF};
+  FIXTURE_SUFFIX = {$IFDEF MSWINDOWS}'.dll'{$ELSE}{$IFDEF DARWIN}'.dylib'{$ELSE}'.so'{$ENDIF}{$ENDIF};
   { a script in a loop that does not end is a failure. A right one takes a fraction of a second }
   TIMEOUT_MS = 60 * 1000;
   FAILURES_MAX = 5;
@@ -48,6 +48,10 @@ const
 
 type
   TTurn = procedure;
+
+var
+  { a copy of the library of fixtures/ffi, which no other program has open, and what opens it in a script }
+  FixtureFile, Fixture: UnicodeString;
 
 { ---- what the cases share ---- }
 
@@ -134,12 +138,12 @@ const
   { how each settled; "never" for one that did not, and both when its reactions do not agree }
   SETTLED = 'how.slice(0, asked).map(([a, b]) => a && b && a !== b ? a + " " + b : a || b || "never").join();';
 
-{ ASource asks for ACount promises and may be cut by the refusal. AThen runs after the step that was, with memory. In the end
-  each promise that was asked for has settled once, as AExpected says. After a step that was cut, AOthersMax of them may
-  have settled as AOrElse }
+{ ASource asks for ACount promises and may be cut by the refusal. AThen runs with memory, AStepsBetween steps after the one
+  that was. In the end each promise that was asked for has settled once, as AExpected says. After a step that was cut,
+  AOthersMax of them may have settled as AOrElse }
 procedure AskInSteps(const AEngine: TGocciaEngine; const ASource, AThen: UnicodeString; ACount: Integer;
   const AExpected: array of UnicodeString; const AOrElse: UnicodeString = ''; AOthersMax: Integer = 1;
-  ARefusing: TRefusing = rfEntryAndSteps);
+  ARefusing: TRefusing = rfEntryAndSteps; AStepsBetween: Integer = 0);
 const
   { nothing here takes that long: a step that waits for it has missed that there is something to do }
   LONG_WAIT_MS = 10 * 1000;
@@ -161,6 +165,7 @@ begin
   Disarm;
   if Cut then
   begin
+    for I := 1 to AStepsBetween do Step(AEngine, '', '', 0, Cut);
     if AThen <> '' then Step(AEngine, '/then.js', AThen, 0, Cut);
     Start := GetTickCount64;
     StepToTheEnd(AEngine, LONG_WAIT_MS, Cut);
@@ -274,12 +279,15 @@ const
   { when the refusal came before it }
   ABORT = 'globalThis.control?.abort();';
 
-{ the listener is not called again when the refusal cut it }
-procedure AbortInSteps(const AEngine: TGocciaEngine);
+{ the listener is not called again when the refusal cut it. ALate: the abort comes only when the step after the one that
+  was cut has put right what that left, which answers the two data URLs when the refusal came before the abort }
+procedure AbortInSteps(const AEngine: TGocciaEngine; ALate: Boolean);
 var
   Got: UnicodeString;
 begin
-  AskInSteps(AEngine, ABORTED_REQUESTS, ABORT, 4, ['AbortError']);
+  RunOf(AEngine, 'delete globalThis.told; delete globalThis.control; "";');
+  if ALate then AskInSteps(AEngine, ABORTED_REQUESTS, ABORT, 4, ['AbortError'], 'answered', 2, rfEntryAndSteps, 1)
+  else AskInSteps(AEngine, ABORTED_REQUESTS, ABORT, 4, ['AbortError']);
   Got := RunOf(AEngine, 'globalThis.told + "";');
   if (Got <> '1') and not (Refused and ((Got = '0') or (Got = 'undefined'))) then Fail(Turn + 'told: ' + Got);
 end;
@@ -305,8 +313,8 @@ var
 begin
   Engine := NewTestEngine(TAnswering.Create);
   try
-    AbortInSteps(Engine);
-    AbortInSteps(Engine);
+    AbortInSteps(Engine, False);
+    AbortInSteps(Engine, True);
   finally
     Engine.Free;
   end;
@@ -329,7 +337,11 @@ begin
     Engine.Values.Release(Handler);
     Engine.ResultForm := grfString;
     RunOf(Engine, 'fetch("' + ANSWERING + '").then(() => 0); 1;');
-    if AAborting then AbortInSteps(Engine)
+    if AAborting then
+    begin
+      AbortInSteps(Engine, False);
+      AbortInSteps(Engine, True);
+    end
     else
     begin
       AskInSteps(Engine, THREE_REQUESTS, '', 3, ['answered', 'answered', 'TimeoutError'], 'TypeError', 3);
@@ -399,6 +411,65 @@ begin
       AskInSteps(Engine, SOURCE, '', 3, ['answered'], 'TypeError');
       Got := RunOf(Engine, 'reads + "";');
       if (Got <> '3') and not (Refused and (StrToInt(string(Got)) < 3)) then Fail(Turn + 'then was read: ' + Got);
+    end;
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ the getter aborts the request that is being answered, which is too late for it }
+procedure AbortedWhileAnswered;
+const
+  GETTER = 'globalThis.reads = 0; globalThis.reason = new TypeError("stop"); Object.defineProperty(Response.prototype, "then", { ' +
+    'configurable: true, get() { reads++; control.abort(reason); new Array(90000).fill(0); } }); "";';
+  SOURCE = 'globalThis.control = new AbortController(); ask(0, fetch("data:,", { signal: control.signal }));';
+var
+  Engine: TGocciaEngine;
+  Got: UnicodeString;
+  I: Integer;
+begin
+  Engine := NewTestEngine;
+  try
+    RunOf(Engine, 'fetch("data:,").then(() => 0); 1;');
+    for I := 1 to 2 do
+    begin
+      RunOf(Engine, GETTER);
+      AskInSteps(Engine, SOURCE, '', 1, ['answered'], 'TypeError');
+      Got := RunOf(Engine, 'reads + "";');
+      if (Got <> '1') and not (Refused and (Got = '0')) then Fail(Turn + 'then was read: ' + Got);
+    end;
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ promises resolved with objects that have a method `then`, each of which a job calls: so many that the functions the
+  jobs make for it, which the script keeps, do not all fit in the memory the engine has, with a nursery this small. A
+  call that the refusal cut is not made again }
+procedure PromisesOfThenables;
+const
+  COUNT = 2000;
+  NURSERY_BYTES = 64 * 1024;
+  SOURCE = 'for (let i = 0; i < %d; i++) ' +
+    'ask(i, new Promise((done) => done({ then(ok) { kept[calls++] = ok; ok("ok"); } })));';
+var
+  Engine: TGocciaEngine;
+  Got: UnicodeString;
+  Usual: SizeInt;
+  I: Integer;
+begin
+  Usual := EngineNurseryBytes;
+  EngineNurseryBytes := NURSERY_BYTES;
+  Engine := NewTestEngine;
+  EngineNurseryBytes := Usual;
+  try
+    for I := 1 to 2 do
+    begin
+      RunOf(Engine, 'globalThis.calls = 0; globalThis.kept = []; "";');
+      AskInSteps(Engine, UnicodeString(Format(SOURCE, [COUNT])), '', COUNT, ['ok'], 'never');
+      Got := RunOf(Engine, 'calls - asked + "";');
+      { one more for the promise that the refusal came after }
+      if (Got <> '0') and not (Refused and (Got = '1')) then Fail(Turn + 'calls of then beside one for each: ' + Got);
     end;
   finally
     Engine.Free;
@@ -893,7 +964,7 @@ var
   Engine: TGocciaEngine;
   Got, Ended: UnicodeString;
 begin
-  Engine := WorkingEngine('const lib = ' + FIXTURE + '; const I = FFI.callback({ args: ["i32"], returns: "i32" }); ' +
+  Engine := WorkingEngine('const lib = ' + Fixture + '; const I = FFI.callback({ args: ["i32"], returns: "i32" }); ' +
     'const V = FFI.struct({ first: "f64", second: "f64", third: "f64" }); const L = FFI.callback({ args: [V], returns: V }); ' +
     'const other = lib.bind("ffi_call_on_another_stack", { args: [I, "i32", "i32", "bool"], returns: "i32" }); ' +
     'const twice = lib.bind("ffi_v2_call_i32_callback_twice", { args: [I, "i32"], returns: "i32" }); ' +
@@ -911,7 +982,7 @@ begin
   { C has the zero value of a callback that was refused memory }
   Engine := WorkingEngine('if (turn === 1) arm(); capture(callback, seven); return sum();');
   try
-    Got := RunOf(Engine, 'const V = FFI.struct({ first: "f64", second: "f64", third: "f64" }); const lib = ' + FIXTURE + '; ' +
+    Got := RunOf(Engine, 'const V = FFI.struct({ first: "f64", second: "f64", third: "f64" }); const lib = ' + Fixture + '; ' +
       'const L = FFI.callback({ args: [V], returns: V }); globalThis.one = V.create({ first: 1, second: 2, third: 3 }); ' +
       'globalThis.seven = V.create({ first: 7, second: 7, third: 7 }); globalThis.callback = L.create(() => one); ' +
       'globalThis.capture = lib.bind("ffi_v2_capture_large_callback_result", { args: [L, V], returns: "void" }); ' +
@@ -922,6 +993,35 @@ begin
     if (Ended <> '6') and not (Refused and (Ended = OUT_OF_MEMORY)) then Fail(Turn + 'the call: ' + Ended);
     Got := RunOf(Engine, 'sum();');
     if (Got <> '6') and not ((Ended = OUT_OF_MEMORY) and (Got = '0')) then Fail(Turn + 'the sum: ' + Got);
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ a pointer that C gave, kept in a struct and in a struct that holds that one. Once its library is closed it is refused,
+  also where the run that stored it was refused memory }
+procedure KeptPointers;
+const
+  CLOSED = 'TypeError';
+var
+  Engine: TGocciaEngine;
+  Got: UnicodeString;
+  I: Integer;
+begin
+  Engine := NewTestEngine;
+  try
+    Got := RunOf(Engine, 'globalThis.lib = ' + Fixture + '; const S = FFI.struct({ at: "pointer" }); const T = FFI.struct({ n: "i32", inner: S }); ' +
+      'globalThis.native = lib.bind("ffi_get_operations", { args: [], returns: "pointer" })(); ' +
+      'globalThis.all = [0, 1].map(() => [S.create({ at: null }), T.create({ n: 0, inner: S.create({ at: null }) })]); ' +
+      'globalThis.keep = ([s, t]) => { s.at = native; t.inner = s; return "kept"; }; ' +
+      'globalThis.look = (p) => { try { return p === null || p.address === 0 ? "none" : "a pointer"; } catch (e) { return e.name; } }; keep(all[0]);');
+    if Got <> 'kept' then Fail(Turn + Got);
+    if RefuseAt > 0 then Got := RunOf(Engine, 'arm(); keep(all[1]);') else Got := RunOf(Engine, 'keep(all[1]);');
+    if (Got <> 'kept') and not (Refused and (Got = OUT_OF_MEMORY)) then Fail(Turn + Got);
+    Got := RunOf(Engine, 'lib.close(); all.map(([s, t]) => look(s.at) + "," + look(t.inner.at)).join();');
+    for I := 0 to High(Got.Split([','])) do
+      if (Got.Split([','])[I] <> CLOSED) and not (Refused and (I >= 2) and (Got.Split([','])[I] = 'none')) then
+        Fail(Turn + 'the pointers: ' + Got);
   finally
     Engine.Free;
   end;
@@ -945,7 +1045,7 @@ begin
       'order.create(() => { thrown++; throw new RangeError("after " + (calls > 0)); }), I.create((v) => v * 2), ' +
       'I.create(() => { thrown++; throw new RangeError("on its stack"); })]; all.map((c) => c.address).join();');
     Got := RunOf(Engine, 'const sort = FFI.open("' + LIBC + '").bind("qsort", { args: ["pointer", "' + SIZE_T + '", "' + SIZE_T +
-      '", "' + SIZE_T + '"], returns: "void" }); const other = ' + FIXTURE + '.bind("ffi_call_on_another_stack", ' +
+      '", "' + SIZE_T + '"], returns: "void" }); const other = ' + Fixture + '.bind("ffi_call_on_another_stack", ' +
       '{ args: ["' + SIZE_T + '", "i32", "i32", "bool"], returns: "i32" }); const at = [' + Got + ']; ' +
       'globalThis.work = () => at.map((f, i) => { try { if (i >= 2) return other(f, 21, 1 << 18, true); ' +
       'sort(new Int32Array(4), 4, 4, f); return "sorted"; } catch (e) { return e.name + " " + e.message; } }).join(); "";');
@@ -987,7 +1087,7 @@ function OpenFiles: Integer;
 var
   Handle: THandle;
 begin
-  Handle := FileOpen(FIXTURE_FILE, fmOpenReadWrite or fmShareDenyNone);
+  Handle := FileOpen(FixtureFile, fmOpenReadWrite or fmShareDenyNone);
   Result := Ord(Handle = THandle(-1));
   if Result = 0 then FileClose(Handle);
 end;
@@ -1001,7 +1101,7 @@ end;
 function FixtureLoaded: Boolean;
 {$IFDEF MSWINDOWS}
 begin
-  Result := GetModuleHandleW(PWideChar(UnicodeString(ExtractFileName(FIXTURE_FILE)))) <> 0;
+  Result := GetModuleHandleW(PWideChar(ExtractFileName(FixtureFile))) <> 0;
 end;
 {$ELSE}
 const
@@ -1009,7 +1109,7 @@ const
 var
   Handle: Pointer;
 begin
-  Handle := dlopen(PAnsiChar('./' + FIXTURE_FILE), RTLD_LAZY or RTLD_NOLOAD);
+  Handle := dlopen(PAnsiChar(AnsiString('./' + FixtureFile)), RTLD_LAZY or RTLD_NOLOAD);
   Result := Handle <> nil;
   if Result then dlclose(Handle);
 end;
@@ -1022,11 +1122,14 @@ var
   Engine: TGocciaEngine;
   Before: Integer;
 begin
-  Engine := WorkingEngine('const lib = ' + FIXTURE + '; lib.close(); return "closed";');
+  Engine := WorkingEngine('const lib = ' + Fixture + '; lib.close(); return "closed";');
   try
     RunOf(Engine, 'work(0);');
     if FixtureLoaded then Fail(Turn + 'the library was loaded before');
     Before := OpenFiles;
+    {$IFDEF MSWINDOWS}
+    if Before <> 0 then Fail(Turn + 'its file is in use');
+    {$ENDIF}
     RunThrice(Engine, '', 'closed');
     if OpenFiles <> Before then Fail(Turn + 'its file is still open');
     if FixtureLoaded then Fail(Turn + 'the library is still loaded');
@@ -1041,7 +1144,7 @@ var
   Engine: TGocciaEngine;
   Before: Integer;
 begin
-  Engine := WorkingEngine('const lib = ' + FIXTURE + '; const add = lib.bind("ffi_v2_get_callback_progress", { args: [], returns: "i32" }); ' +
+  Engine := WorkingEngine('const lib = ' + Fixture + '; const add = lib.bind("ffi_v2_get_callback_progress", { args: [], returns: "i32" }); ' +
     'const type = FFI.array(FFI.struct({ a: "i32" }), 3); const r = typeof add() + type.size; lib.close(); return r;');
   try
     RunOf(Engine, 'work(0);');
@@ -1091,8 +1194,28 @@ begin
   WriteLn(AName, ': ', Refusals, ' refusals, ', Failures - Before, ' failed checks');
 end;
 
+procedure CopyFixture;
+var
+  From, Copied: TFileStream;
+begin
+  FixtureFile := 'build/hosts-no-memory-' + IntToStr(GetProcessID) + FIXTURE_SUFFIX;
+  Fixture := 'FFI.open("./' + FixtureFile + '")';
+  From := TFileStream.Create('fixtures/ffi/libfixture' + FIXTURE_SUFFIX, fmOpenRead or fmShareDenyNone);
+  try
+    Copied := TFileStream.Create(string(FixtureFile), fmCreate);
+    try
+      Copied.CopyFrom(From, 0);
+    finally
+      Copied.Free;
+    end;
+  finally
+    From.Free;
+  end;
+end;
+
 begin
   RaiseMaxFrameCount := 0;
+  if ParamStr(1) <> 'cases' then CopyFixture;
   RefuseMemory;
   CheckCase('the first request', FirstRequest);
   CheckCase('requests with a body', Requests);
@@ -1103,6 +1226,8 @@ begin
   CheckCase('requests to a function', RequestsToAFunction);
   CheckCase('aborted requests to a function', AbortedRequestsToAFunction);
   CheckCase('requests to an async function', RequestsToAnAsyncFunction);
+  CheckCase('a request aborted as it is answered', AbortedWhileAnswered);
+  CheckCase('promises of thenables', PromisesOfThenables);
   CheckCase('many requests', ManyRequests);
   CheckCase('requests on their threads', RequestsOnTheirThreads);
   CheckCase('forwarded requests', ForwardedRequests);
@@ -1118,7 +1243,10 @@ begin
   CheckCase('a library that nobody uses', UnusedLibrary);
   CheckCase('callbacks of native functions', NativeCallbacks);
   CheckCase('callbacks with the test library', FixtureCallbacks);
+  CheckCase('pointers kept in structs', KeptPointers);
   CheckCase('callbacks of another engine', AnotherEnginesCallbacks);
   CheckCase('an opened library', OpenedLibrary);
+  { Windows keeps the file of a library that stays loaded }
+  if FixtureFile <> '' then SysUtils.DeleteFile(string(FixtureFile));
   Finish('hosts without memory: ok');
 end.

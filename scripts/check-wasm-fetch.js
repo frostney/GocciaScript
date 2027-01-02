@@ -8,6 +8,8 @@
 //   redirect "error", a body over the ceiling and a request past its signal's
 //   timeout answer as the built-in client answers them, and a request still
 //   waiting at the run's --timeout ends the run;
+// - a short answer arrives under the largest --max-fetch-bytes, and a device
+//   whose read fails is a network error;
 // - a host the net capability refuses is refused before the device sees a
 //   request; the device refuses a redirect hop the capability refuses before
 //   it requests it, even in the middle of a chain, and an address a name
@@ -36,8 +38,10 @@ const path = require('path');
 const zlib = require('zlib');
 
 const RUN_WASI = path.join(__dirname, 'run-wasi.js');
+const DEVICE_LIBRARY = path.join(__dirname, 'lib', 'wasi-fetch-device.js');
 const RUN_TIMEOUT_MS = 60000;
 const CEILING = 1024;
+const LARGEST_CEILING = 2 ** 31 - 1;
 const SIGNAL_TIMEOUT_MS = 300;
 const RUN_DEADLINE_MS = 1000;
 
@@ -158,10 +162,10 @@ function startServer() {
 // Runs the module without blocking this process, which serves the requests. hostOptions are run-wasi.js's
 // options for every run, such as --icu-data, whose directory the host then preopens beside the device's.
 let hostOptions = [];
-function runModule(runner, dir, wasiOptions, args) {
+function runModule(runner, dir, wasiOptions, args, nodeOptions = []) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath,
-      ['--no-warnings', RUN_WASI, '--dir', dir, ...hostOptions, ...wasiOptions, path.resolve(runner), ...args],
+      ['--no-warnings', ...nodeOptions, RUN_WASI, '--dir', dir, ...hostOptions, ...wasiOptions, path.resolve(runner), ...args],
       { stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     child.stdout.on('data', (chunk) => { output += chunk; });
@@ -246,6 +250,39 @@ async function checkFetch(runner, options = []) {
     }
     console.log(`${runner}: fetch() through the device answers as the built-in client (${Date.now() - started} ms); ` +
       `the device received ${requests.length} requests and none for a refused host`);
+
+    // a 32-bit sum with a ceiling this high is negative, and then the shortest answer counts as too long
+    const unlimited = path.join(dir, 'unlimited.js');
+    fs.writeFileSync(unlimited, `const r = await fetch("${base}/ok");\nconsole.log("largest", r.status, await r.text());\n`);
+    const largest = await runModule(runner, dir, ['--fetch-device'],
+      [`--allow-net=127.0.0.1:${server.port}`, `--max-fetch-bytes=${LARGEST_CEILING}`, unlimited]);
+    expectLines('the largest ceiling', largest.output, ['largest 200 hello device']);
+    console.log(`${runner}: an answer arrives under the largest --max-fetch-bytes`);
+
+    // the device's descriptors start at 0x40000000, and 29 is WASI's errno io
+    const brokenDevice = path.join(dir, 'broken-device.cjs');
+    fs.writeFileSync(brokenDevice, [
+      `const library = require(${JSON.stringify(DEVICE_LIBRARY)});`,
+      'const create = library.createFetchDevice;',
+      'library.createFetchDevice = (options) => {',
+      '  const device = create(options);',
+      '  const wrap = (imports) => {',
+      '    const wrapped = device.wrap(imports);',
+      '    const wasi = wrapped.wasi_snapshot_preview1;',
+      '    const read = wasi.fd_read;',
+      '    wasi.fd_read = (fd, ...rest) => (fd >= 0x40000000 ? 29 : read(fd, ...rest));',
+      '    return wrapped;',
+      '  };',
+      '  return { ...device, wrap };',
+      '};',
+      '',
+    ].join('\n'));
+    const broken = path.join(dir, 'broken.js');
+    fs.writeFileSync(broken, `try { await fetch("${base}/ok"); } catch (e) { console.log("broken", e.name, e.message); }\n`);
+    const failed = await runModule(runner, dir, ['--fetch-device'], [`--allow-net=127.0.0.1:${server.port}`, broken],
+      ['--require', brokenDevice]);
+    expectLines('a device whose read fails', failed.output, ['broken TypeError fetch device failed while answering']);
+    console.log(`${runner}: a device whose read fails is a network error`);
 
     const hops = path.join(dir, 'hops.js');
     fs.writeFileSync(hops, [

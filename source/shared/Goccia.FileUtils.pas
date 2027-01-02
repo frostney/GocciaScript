@@ -493,6 +493,11 @@ function ReadFileBytes(const APath: string): TBytes;
 function ReadStreamHandleBytes(const AHandle: THandle; const APath: string;
   const AMaxBytes: Int64; out ABytes: TBytes;
   out AExceededLimit: Boolean): Boolean;
+{ As ReadStreamHandleBytes, but it only reads: the handle is never asked for
+  its kind, size or position. For a device that answers reads alone. }
+function ReadHandleBytesChunked(const AHandle: THandle; const APath: string;
+  const AMaxBytes: Int64; out ABytes: TBytes;
+  out AExceededLimit: Boolean): Boolean;
 { As ReadFileBytes, for a file other processes replace while it is read (the
   trust store). On Windows the file is opened sharing read, write, and
   delete, so a concurrent ReplaceHostFile can rename over it while it is open,

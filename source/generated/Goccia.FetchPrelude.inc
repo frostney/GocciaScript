@@ -1201,7 +1201,8 @@ const
     '          const settled = () => { pending.resolve = null; pending.reject = null; };'#10 +
     '          // an abort algorithm, as for a network request: an abort before the response comes rejects inside abort()'#10 +
     '          if (signal !== null) shared.onAbort(signal, () => {'#10 +
-    '            if (pending.reject === null) return;'#10 +
+    '            // an abort by the getter of the response''s `then` comes too late, and the task still needs the functions'#10 +
+    '            if (pending.reject === null || pending.resolving) return;'#10 +
     '            pending.reject(shared.abortReason(signal));'#10 +
     '            settled();'#10 +
     '          });'#10 +
@@ -1228,9 +1229,10 @@ const
     '        const remaining = signal !== null ? shared.signalRemaining(signal) : -1;'#10 +
     '        // the request starts on a host worker, or waits its turn for one (Goccia.Fetch)'#10 +
     '        const id = n.fetchStart(url, method, headers, redirect, remaining, bodyBytes);'#10 +
-    '        apply(savePending, pendingFetches, [id, { resolve, reject, signal, settling: false }]);'#10 +
     '        // an abort algorithm: the rejection comes inside abort(), before the abort event'#10 +
     '        if (signal !== null) shared.onAbort(signal, onFetchAbort(id));'#10 +
+    '        // last: a request without a record is let go of when this was refused memory on the way (Goccia.Fetch''s DropUnkept)'#10 +
+    '        apply(savePending, pendingFetches, [id, { resolve, reject, signal, settling: false }]);'#10 +
     '      });'#10 +
     '    } }.fetch;'#10 +
     '    // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts), or a step was'#10 +

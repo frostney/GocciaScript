@@ -76,6 +76,7 @@ type
   TTie = record
     Off, Size, Lib: Integer;
   end;
+  TTies = array of TTie;
   { where a number a script gave goes, for the error that refuses it: argument Index of function Bound, field (or
     element) Index of Desc, a callback's result, or FFIPointer.write's value }
   TPlaceKind = (pkArgument, pkField, pkCallbackResult, pkMemory);
@@ -106,7 +107,7 @@ threadvar
     root aggregate }
   Descs: array of TGocciaFFITypeDescriptor;
   FieldRefs: array of TFieldRef;
-  Ties: array of array of TTie;
+  Ties: array of TTies;
   { per descriptor id, a callback type's compiled signature once a function pointer of it was made }
   DescSigs: array of TGocciaFFICompiledSignature;
   { per tie row, the root aggregate's buffer (every view of it holds that buffer): once a collection finds the
@@ -384,18 +385,29 @@ begin
   Result := AggData(Buf, Off, D.Size, P);
 end;
 
-{ the ties of a root aggregate: those of [Off, Off + Size) dropped (a tie that reaches past it keeps the rest, where a
-  pointer still fits), one added for it, one found. Native memory (Root -1) keeps none }
-procedure DropTies(Root, Off, Size: Integer);
+{ The ties of a root aggregate (native memory, Root -1, keeps none). A write changes a copy of them and takes it with the
+  bytes, in KeepTies: refused memory before that, the place has its old pointer still, and the library that one is of }
+function TiesOf(Root: Integer): TTies;
+begin
+  if Root >= 0 then Result := Copy(Ties[Root]) else Result := nil;
+end;
+
+procedure KeepTies(Root: Integer; const ATies: TTies);
+begin
+  if Root >= 0 then Ties[Root] := ATies;
+end;
+
+{ of ATies, those of [Off, Off + Size) dropped (a tie that reaches past it keeps the rest, where a pointer still fits),
+  and one added for it }
+procedure DropTies(var ATies: TTies; Off, Size: Integer);
 var I, J: Integer; T, Rest: TTie;
 begin
-  if Root < 0 then Exit;
   J := 0;
   { (ties do not overlap, so at most one reaches past the end) }
   Rest.Size := 0;
-  for I := 0 to High(Ties[Root]) do
+  for I := 0 to High(ATies) do
   begin
-    T := Ties[Root][I];
+    T := ATies[I];
     if (T.Off < Off + Size) and (T.Off + T.Size > Off) then
     begin
       if T.Off + T.Size > Off + Size then
@@ -407,28 +419,27 @@ begin
       T.Size := Off - T.Off;
       if T.Size < SizeOf(Pointer) then Continue;
     end;
-    Ties[Root][J] := T;
+    ATies[J] := T;
     Inc(J);
   end;
-  if Rest.Size < SizeOf(Pointer) then SetLength(Ties[Root], J)
+  if Rest.Size < SizeOf(Pointer) then SetLength(ATies, J)
   else
   begin
-    SetLength(Ties[Root], J + 1);
-    Ties[Root][J] := Rest;
+    SetLength(ATies, J + 1);
+    ATies[J] := Rest;
   end;
 end;
 
-procedure AddTie(Root, Off, Size, Lib: Integer);
+procedure AddTie(var ATies: TTies; Off, Size, Lib: Integer);
 var N: Integer;
 begin
-  if Root < 0 then Exit;
-  DropTies(Root, Off, Size);
+  DropTies(ATies, Off, Size);
   if Lib = -1 then Exit;
-  N := Length(Ties[Root]);
-  SetLength(Ties[Root], N + 1);
-  Ties[Root][N].Off := Off;
-  Ties[Root][N].Size := Size;
-  Ties[Root][N].Lib := Lib;
+  N := Length(ATies);
+  SetLength(ATies, N + 1);
+  ATies[N].Off := Off;
+  ATies[N].Size := Size;
+  ATies[N].Lib := Lib;
 end;
 
 { the tie of the pointer at Off of Buf }
@@ -442,11 +453,11 @@ begin
   Result := -1;
 end;
 
-{ ties a T at Off of a root aggregate, which was copied from native memory of tie Lib and is now at Data: each word that
-  is a callback's code to that callback, every other to Lib. (Whether a word is a pointer field is not asked: only a
-  pointer read there looks for a tie, and a union can hold the same bytes as a number and as a pointer.) A word with
-  padding in it is not looked at: C leaves that unset }
-procedure TieAll(T: TGocciaFFITypeDescriptor; Root, Off: Integer; Data: PByte; Lib: Integer);
+{ adds to ATies, a root aggregate's, those of a T at Off of it, which is copied from native memory of tie Lib at Data:
+  each word that is a callback's code is tied to that callback, every other to Lib. (Whether a word is a pointer field
+  is not asked: only a pointer read there looks for a tie, and a union can hold the same bytes as a number and as a
+  pointer.) A word with padding in it is not looked at: C leaves that unset }
+procedure TieAll(T: TGocciaFFITypeDescriptor; var ATies: TTies; Off: Integer; Data: PByte; Lib: Integer);
 var I, Start, Count, Tie, Next: Integer; Padded: array of Boolean;
 
   procedure MarkPadding(Part: TGocciaFFITypeDescriptor; At: Integer);
@@ -486,8 +497,7 @@ var I, Start, Count, Tie, Next: Integer; Padded: array of Boolean;
   end;
 
 begin
-  if Root < 0 then Exit;
-  DropTies(Root, Off, T.Size);
+  DropTies(ATies, Off, T.Size);
   Count := T.Size div SizeOf(Pointer);
   if Count = 0 then Exit;
   SetLength(Padded, Count);
@@ -502,7 +512,7 @@ begin
       Next := WordTie(I);
       if Next = Tie then Continue;
     end;
-    AddTie(Root, Off + Start * SizeOf(Pointer), (I - Start) * SizeOf(Pointer), Tie);
+    AddTie(ATies, Off + Start * SizeOf(Pointer), (I - Start) * SizeOf(Pointer), Tie);
     Start := I;
     Tie := Next;
   end;
@@ -550,14 +560,20 @@ begin
   if D.Kind = ftkArray then Result := D.ElementCount else Result := D.FieldCount;
 end;
 
+const
+  { the cells of an array type's or value's fields, up to 65,536 of them and made with no safe point between, are
+    reserved for this many at a time }
+  FIELDS_AT_ONCE = 64;
+
 { an aggregate value of descriptor Id over Buf at Off: its fields as accessors, then buffer (null for a view of native
-  memory), byteOffset, size and (an array's) length where no field has the name }
-function NewAggregate(Id: Integer; Buf: TValue; Off, Root: Integer): TValue;
-var D: TGocciaFFITypeDescriptor; I, N: Integer; Arr, G, S: TValue;
+  memory), byteOffset, size and (an array's) length where no field has the name. False with a RangeError when it does
+  not fit in the memory limit }
+function NewAggregate(Id: Integer; Buf: TValue; Off, Root: Integer; var Res: TValue): Boolean;
+var D: TGocciaFFITypeDescriptor; I, N: Integer; Arr, G, S: TValue; Ok: Boolean;
   procedure Meta(const Name: UnicodeString; V: TValue);
   begin
-    if (D.Kind <> ftkArray) and (D.FieldIndex(Name) >= 0) then Exit;
-    DefineOwn(RootAt(TempTop - 1), AtomOf(Name), V, 0);
+    if not Ok or ((D.Kind <> ftkArray) and (D.FieldIndex(Name) >= 0)) then Exit;
+    Ok := DefineOwnChecked(RootAt(TempTop - 1), AtomOf(Name), V, 0);
   end;
 begin
   D := Descs[Id];
@@ -570,14 +586,18 @@ begin
   GetElemV(AccFns, MkInt(Id), Arr);
   PushRoot(Arr);
   N := FieldCountOf(D);
+  Ok := True;
   for I := 0 to N - 1 do
   begin
+    if (N >= FIELDS_AT_ONCE) and (I mod FIELDS_AT_ONCE = 0) then
+      Ok := ReserveHeap(FIELDS_AT_ONCE * CellBytes(SizeOf(TAccessor)));
+    if not Ok then Break;
     GetElemV(RootAt(TempTop - 1), MkInt(2 * I), G);
     PushRoot(G);
     GetElemV(RootAt(TempTop - 2), MkInt(2 * I + 1), S);
     PushRoot(S);
     G := MkPtr(NewAccessor(RootAt(TempTop - 2), RootAt(TempTop - 1)));
-    DefineOwn(RootAt(TempTop - 4), AtomOf(FieldName(D, I)), G, pfEnumerable or pfAccessor);
+    Ok := DefineOwnChecked(RootAt(TempTop - 4), AtomOf(FieldName(D, I)), G, pfEnumerable or pfAccessor);
     PopRoots(2);
   end;
   PopRoots(1);
@@ -585,15 +605,17 @@ begin
   Meta('byteOffset', MkInt(Off));
   Meta('size', MkInt(D.Size));
   if D.Kind = ftkArray then Meta('length', MkInt(D.ElementCount));
-  Result := RootAt(TempTop - 1);
+  Res := RootAt(TempTop - 1);
   PopRoots(2);
+  Result := Ok;
 end;
 
-{ a new root aggregate of descriptor Id, its bytes zeroed (Data nil) or copied from Data }
-function NewRootAggregate(Id: Integer; Data: PByte): TValue;
+{ a new root aggregate of descriptor Id, its bytes zeroed (Data nil) or copied from Data. False as NewAggregate }
+function NewRootAggregate(Id: Integer; Data: PByte; var Res: TValue): Boolean;
 var D: TGocciaFFITypeDescriptor; B: PObj; Root: Integer;
 begin
   D := Descs[Id];
+  if (D.Size >= FIELDS_AT_ONCE) and not ReserveHeap(BufferBytes(D.Size)) then Exit(False);
   B := NewArrayBuffer(D.Size, ABProto);
   if (Data <> nil) and (D.Size > 0) then Move(Data^, BufferData(B)^, D.Size);
   PushRoot(MkPtr(B));
@@ -602,17 +624,20 @@ begin
   { at once: the hook follows the buffer when a collection moves it, and gives Root back when it dies, also without an
     aggregate that there was no memory for }
   RootBufs[Root] := ObjOf(RootAt(TempTop - 1));
-  Result := NewAggregate(Id, RootAt(TempTop - 1), 0, Root);
+  Result := NewAggregate(Id, RootAt(TempTop - 1), 0, Root, Res);
   PopRoots(1);
 end;
 
-{ a new root aggregate of type T holding a copy of the native bytes at Data, its pointers of tie Lib }
-function CopyNativeAggregate(T: TGocciaFFITypeDescriptor; Data: PByte; Lib: Integer): TValue;
-var S: TValue;
+{ a new root aggregate of type T holding a copy of the native bytes at Data, its pointers of tie Lib. False as
+  NewAggregate }
+function CopyNativeAggregate(T: TGocciaFFITypeDescriptor; Data: PByte; Lib: Integer; var Res: TValue): Boolean;
+var S: TValue; New: TTies;
 begin
-  Result := NewRootAggregate(DescIdOf(T), Data);
-  InternalOf(Result, KRoot, S);
-  TieAll(T, Trunc(NumOf(S)), 0, Data, Lib);
+  TieAll(T, New, 0, Data, Lib);
+  Result := NewRootAggregate(DescIdOf(T), Data, Res);
+  if not Result then Exit;
+  InternalOf(Res, KRoot, S);
+  KeepTies(Trunc(NumOf(S)), New);
 end;
 
 { reads the value of type T at Off of Buf (root aggregate Root, or native memory) }
@@ -620,11 +645,7 @@ function ReadPlace(T: TGocciaFFITypeDescriptor; Buf: TValue; Off: Int64; Root: I
 var P: PByte; Q: Pointer;
 begin
   if not AggData(Buf, Off, T.Size, P) then Exit(False);
-  if T.IsAggregate then
-  begin
-    Res := NewAggregate(DescIdOf(T), Buf, Off, Root);
-    Exit(True);
-  end;
+  if T.IsAggregate then Exit(NewAggregate(DescIdOf(T), Buf, Off, Root, Res));
   if (T.Kind = ftkCallback) or ((T.Kind = ftkScalar) and (T.ScalarType = fftPointer)) then
   begin
     Move(P^, Q, SizeOf(Pointer));
@@ -642,7 +663,7 @@ end;
   boolean V's truthiness. Place names it in an error }
 function WritePlace(T: TGocciaFFITypeDescriptor; V, Buf: TValue; Off: Int64; Root: Integer; const Place: TPlace): Boolean;
 var SId, SOff, SRoot, I, Lib, N, First: Integer; SBuf: TValue; P, Src: PByte; Q: Pointer;
-  Str: TBytes; Scratch: array[0..15] of Byte; Copied: array of TTie; O: PObj;
+  Str: TBytes; Scratch: array[0..15] of Byte; Copied, New: TTies; O: PObj;
 begin
   if T.IsAggregate then
   begin
@@ -664,9 +685,14 @@ begin
         if Copied[N].Size >= SizeOf(Pointer) then Inc(N);
       end;
     end;
+    New := TiesOf(Root);
+    if Root >= 0 then
+    begin
+      if SRoot < 0 then TieAll(T, New, Off, Src, PointerTie(SBuf)) else DropTies(New, Off, T.Size);
+      for I := 0 to N - 1 do AddTie(New, Off + Copied[I].Off, Copied[I].Size, Copied[I].Lib);
+    end;
     Move(Src^, P^, T.Size);
-    if SRoot < 0 then TieAll(T, Root, Off, P, PointerTie(SBuf)) else DropTies(Root, Off, T.Size);
-    for I := 0 to N - 1 do AddTie(Root, Off + Copied[I].Off, Copied[I].Size, Copied[I].Lib);
+    KeepTies(Root, New);
     Exit(True);
   end;
   if T.Kind = ftkCallback then
@@ -687,9 +713,11 @@ begin
       Q := Cbs[I].Code;
       Lib := -2 - I;
     end;
+    New := TiesOf(Root);
+    if Root >= 0 then AddTie(New, Off, SizeOf(Pointer), Lib);
     if not AggData(Buf, Off, SizeOf(Pointer), P) then Exit(False);
     Move(Q, P^, SizeOf(Pointer));
-    AddTie(Root, Off, SizeOf(Pointer), Lib);
+    KeepTies(Root, New);
     Exit(True);
   end;
   if (T.Kind = ftkScalar) and (T.ScalarType = fftPointer) then
@@ -719,17 +747,21 @@ begin
     else if CbOf(V, I) then Lib := -2 - I
     else if IsFunctionPointer(V, nil, I) then Lib := Bounds[I].Lib
     else if AggOf(V, SId, SBuf, SOff, SRoot) and (SRoot < 0) then Lib := PointerTie(SBuf);
+    New := TiesOf(Root);
+    if Root >= 0 then AddTie(New, Off, SizeOf(Pointer), Lib);
     if not AggData(Buf, Off, SizeOf(Pointer), P) then Exit(False);
     Move(Q, P^, SizeOf(Pointer));
-    AddTie(Root, Off, SizeOf(Pointer), Lib);
+    KeepTies(Root, New);
     Exit(True);
   end;
   if (T.Kind <> ftkScalar) or (T.ScalarType = fftUTF8String) then Exit(ThrowTypeError(SErrorFFITypeDescriptorExpected));
   FillChar(Scratch, SizeOf(Scratch), 0);
   if not MarshalScalar(T, V, Place, @Scratch[0], Str) then Exit(False);
+  New := TiesOf(Root);
+  DropTies(New, Off, T.Size);
   if not AggData(Buf, Off, T.Size, P) then Exit(False);
   Move(Scratch[0], P^, T.Size);
-  DropTies(Root, Off, T.Size);
+  KeepTies(Root, New);
   Result := True;
 end;
 
@@ -782,8 +814,8 @@ begin
 end;
 
 { NewTypeObject's object. D and its fields are in the lists last, with nothing left to refuse: the lists do not get shorter,
-  and only so many fields have a number }
-function MakeTypeObject(D: TGocciaFFITypeDescriptor): TValue;
+  and only so many fields have a number. False when it does not fit in the memory limit }
+function MakeTypeObject(D: TGocciaFFITypeDescriptor; var Res: TValue): Boolean;
 var Id, I, N, F: Integer; Name: UnicodeString; Fun: TValue;
 begin
   Id := Length(Descs);
@@ -794,17 +826,22 @@ begin
   if D.IsAggregate then
   begin
     N := FieldCountOf(D);
+    if (N >= FIELDS_AT_ONCE) and not ReserveHeap(ValueArrayBytes(2 * N)) then Exit(False);
     PushRoot(MkPtr(NewArray(0, 2 * N)));
     for I := 0 to N - 1 do
     begin
+      if (N >= FIELDS_AT_ONCE) and (I mod FIELDS_AT_ONCE = 0) and
+         not ReserveHeap(2 * FIELDS_AT_ONCE * ObjectCellBytes(3)) then
+      begin
+        PopRoots(1);
+        Exit(False);
+      end;
       Name := FieldName(D, I);
       Fun := NewNativeFunctionData(Agg_Get, 'get ' + Name, 0, F + I);
       DefineElemRaw(RootAt(TempTop - 1), 2 * I, Fun);
       Fun := NewNativeFunctionData(Agg_Set, 'set ' + Name, 1, F + I);
       DefineElemRaw(RootAt(TempTop - 1), 2 * I + 1, Fun);
     end;
-    DefineElemRaw(AccFns, Id, RootAt(TempTop - 1));
-    PopRoots(1);
   end;
   PushRoot(MkPtr(NewPlainObject(TypeProto, 6)));
   DefineOwn(RootAt(TempTop - 1), KType, MkInt(Id), pfHidden);
@@ -814,21 +851,28 @@ begin
   DefineOwn(RootAt(TempTop - 1), AtomOf('size'), MkInt(D.Size), pfEnumerable);
   DefineOwn(RootAt(TempTop - 1), AtomOf('alignment'), MkInt(D.Alignment), pfEnumerable);
   if D.Kind = ftkArray then DefineOwn(RootAt(TempTop - 1), AtomOf('length'), MkInt(D.ElementCount), pfEnumerable);
-  SetLength(Descs, Id + 1);
-  SetLength(FieldRefs, F + N);
+  if D.IsAggregate then DefineElemRaw(AccFns, Id, RootAt(TempTop - 2));
+  try
+    SetLength(Descs, Id + 1);
+    SetLength(FieldRefs, F + N);
+  except
+    if D.IsAggregate then DefineElemRaw(AccFns, Id, VUndefined);
+    raise;
+  end;
   Descs[Id] := D;
   for I := 0 to N - 1 do
   begin
     FieldRefs[F + I].Desc := D;
     FieldRefs[F + I].Index := I;
   end;
-  Result := RootAt(TempTop - 1);
-  PopRoots(1);
+  Res := RootAt(TempTop - 1);
+  PopRoots(1 + Ord(D.IsAggregate));
+  Result := True;
 end;
 
 { a descriptor object for D (referenced from here on): kind, size, alignment and (an array's) length; an
   aggregate's field accessors are made with it. False, D released, once the accessors' native data has no number left
-  for its fields }
+  for its fields, or when the accessors do not fit in the memory limit }
 function NewTypeObject(D: TGocciaFFITypeDescriptor; var Res: TValue): Boolean;
 begin
   if D.IsAggregate and (Length(FieldRefs) + FieldCountOf(D) > MAX_NATIVE_DATA + 1) then
@@ -837,13 +881,13 @@ begin
     Exit(ThrowError('RangeError', Format(SErrorFFIAggregateFieldLimit, [MAX_NATIVE_DATA + 1])));
   end;
   try
-    Res := MakeTypeObject(D);
+    Result := MakeTypeObject(D, Res);
   except
     { nothing has it yet }
     D.ReleaseReference;
     raise;
   end;
-  Result := True;
+  if not Result then D.ReleaseReference;
 end;
 
 { ---------------- marshalling ---------------- }
@@ -1190,11 +1234,7 @@ end;
 function CallbackArgValue(T: TGocciaFFITypeDescriptor; Data: PByte; var Res: TValue): Boolean;
 var P: Pointer;
 begin
-  if T.IsAggregate then
-  begin
-    Res := CopyNativeAggregate(T, Data, CallLib);
-    Exit(True);
-  end;
+  if T.IsAggregate then Exit(CopyNativeAggregate(T, Data, CallLib, Res));
   if T.Kind = ftkCallback then
   begin
     Move(Data^, P, SizeOf(Pointer));
@@ -1703,7 +1743,7 @@ begin
 end;
 
 function FFI_VarArgs(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var TL, VL: Int64; I, Id: Integer; E: TValue; Types: array of TGocciaFFITypeDescriptor;
+var TL, VL: Int64; I, Id: Integer; E: TValue; Types: array of TGocciaFFITypeDescriptor; IsNew: Boolean;
 begin
   if Argc < 2 then Exit(ThrowTypeError(SErrorFFIVarArgsRequiresArrays));
   if not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind <> okArray) or not IsObject(Args[2]) or
@@ -1729,16 +1769,18 @@ begin
       end;
       { the same type list as an earlier varargs() is that entry (a call in a loop makes no new one each time) }
       Id := SameVATypes(Types);
-      if Id < 0 then
+      IsNew := Id < 0;
+      if IsNew then Id := Length(VATypes);
+      PushRoot(MkPtr(NewPlainObject(VAProto, 2)));
+      DefineOwn(RootAt(TempTop - 1), KVA, MkInt(Id), pfHidden);
+      DefineOwn(RootAt(TempTop - 1), KVAVals, RootAt(TempTop - 2), pfHidden);
+      { last: the list does not get shorter }
+      if IsNew then
       begin
-        Id := Length(VATypes);
         SetLength(VATypes, Id + 1);
         VATypes[Id] := Types;
         Types := nil;
       end;
-      PushRoot(MkPtr(NewPlainObject(VAProto, 2)));
-      DefineOwn(RootAt(TempTop - 1), KVA, MkInt(Id), pfHidden);
-      DefineOwn(RootAt(TempTop - 1), KVAVals, RootAt(TempTop - 2), pfHidden);
       Res := RootAt(TempTop - 1);
       PopRoots(1);
       Result := True;
@@ -1970,12 +2012,8 @@ begin
     end;
     if CalledFromForeignThread then Exit(ThrowTypeError(SErrorFFICallbackForeignThread));
     T := Sig.ReturnPlanPointer^.TypeDescriptor;
-    if T.IsAggregate then
-    begin
-      { a new root aggregate holding the bytes, its pointer fields tied to the library }
-      Res := CopyNativeAggregate(T, FFIAlignBuffer(@ResultStorage[0]), ResultLib);
-      Exit(True);
-    end;
+    { a new root aggregate holding the bytes, its pointer fields tied to the library }
+    if T.IsAggregate then Exit(CopyNativeAggregate(T, FFIAlignBuffer(@ResultStorage[0]), ResultLib, Res));
     if T.Kind = ftkCallback then
     begin
       Move(FFIAlignBuffer(@ResultStorage[0])^, Q, SizeOf(Pointer));
@@ -2049,7 +2087,6 @@ begin
   F := NewNativeFunctionData(Bound_Call, '', DescSigs[Desc].ArgumentCount, B);
   PushRoot(F);
   SetProto(ObjOf(RootAt(TempTop - 1)), PtrFnProto);
-  DefineElemRaw(PtrFns, B, RootAt(TempTop - 1));
   if PtrCount >= Length(PtrHeads) then
   begin
     SetLength(PtrHeads, 2 * Length(PtrHeads));
@@ -2062,7 +2099,13 @@ begin
         PtrHeads[C] := I;
       end;
   end;
-  SetLength(Bounds, B + 1);
+  DefineElemRaw(PtrFns, B, RootAt(TempTop - 1));
+  try
+    SetLength(Bounds, B + 1);
+  except
+    DefineElemRaw(PtrFns, B, VUndefined);
+    raise;
+  end;
   Bounds[B].Symbol := Address;
   Bounds[B].Sig := DescSigs[Desc];
   Bounds[B].Lib := Lib;
@@ -2589,7 +2632,8 @@ begin
     end;
     {$ENDIF}
     try
-      Guard := TGocciaFFILibraryGuard.Create(LibPath, PinnedLoadPath);
+      { on Windows nothing checks a provider package library's neighbours against their pins, so its directory is not searched }
+      Guard := TGocciaFFILibraryGuard.Create(LibPath, PinnedLoadPath, not IsBare and not IsProvider);
     except
       on E: Exception do
       begin
@@ -2787,7 +2831,7 @@ begin
   Init := ArgOf(Args, Argc, 1);
   if (Init <> VUndefined) and not IsObject(Init) then Exit(ThrowTypeError(SErrorFFIAggregateInitializer));
   PushRoot(Init);
-  Res := NewRootAggregate(DescIdOf(D), nil);
+  if not NewRootAggregate(DescIdOf(D), nil, Res) then begin PopRoots(1); Exit(False); end;
   PushRoot(Res);
   Result := (RootAt(TempTop - 2) = VUndefined) or InitAggregate(RootAt(TempTop - 1), RootAt(TempTop - 2));
   Res := RootAt(TempTop - 1);
@@ -2851,8 +2895,7 @@ begin
     end;
     if not MemoryOffset(ArgOf(Args, Argc, 2), T.Size, P, 'FFIPointer.read', 'index', Off) then Exit(False);
     if not T.IsAggregate then Exit(ReadPlace(T, Args[0], Off, -1, Res));
-    Res := CopyNativeAggregate(T, PByte(PtrUInt(P) + PtrUInt(Off)), PointerTie(Args[0]));
-    Result := True;
+    Result := CopyNativeAggregate(T, PByte(PtrUInt(P) + PtrUInt(Off)), PointerTie(Args[0]), Res);
   finally
     T.ReleaseReference;
   end;
@@ -2910,17 +2953,22 @@ end;
 { FFIPointer.prototype.copyTo(destination) and (NativeData 1) copyFrom(source): as many bytes as the buffer has }
 function Ptr_Copy(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var P: Pointer; Bytes: PByte; Size: Int64; FromBuffer: Boolean; Method: UnicodeString; Id, Off, Root: Integer;
-  Buf: TValue;
+  Buf: TValue; New: TTies;
 begin
   FromBuffer := NativeData = 1;
   if FromBuffer then Method := 'FFIPointer.copyFrom' else Method := 'FFIPointer.copyTo';
   if not MemoryAddress(Args[0], Method, P) then Exit(False);
   if not BytesOf(ArgOf(Args, Argc, 1), not FromBuffer, Method, Bytes, Size) then Exit(False);
+  { (an aggregate's pointers are this pointer's now, as after a read) }
+  if FromBuffer or not AggOf(Args[1], Id, Buf, Off, Root) then Root := -1;
+  if Root >= 0 then
+  begin
+    New := TiesOf(Root);
+    TieAll(Descs[Id], New, Off, P, PointerTie(Args[0]));
+  end;
   if Size > 0 then
     if FromBuffer then Move(Bytes^, P^, Size) else Move(P^, Bytes^, Size);
-  { (an aggregate's pointers are this pointer's now, as after a read) }
-  if not FromBuffer and AggOf(Args[1], Id, Buf, Off, Root) then
-    TieAll(Descs[Id], Root, Off, Bytes, PointerTie(Args[0]));
+  KeepTies(Root, New);
   Res := VUndefined;
   Result := True;
 end;
@@ -2941,8 +2989,7 @@ begin
   if not MemoryOffset(ArgOf(Args, Argc, 2), D.Size, P, 'FFIType.at', 'index', Off) then Exit(False);
   View := Args[1];
   if Off <> 0 then View := NewPointer(Pointer(PtrUInt(P) + PtrUInt(Off)), PointerTie(Args[1]));
-  Res := NewAggregate(DescIdOf(D), View, 0, -1);
-  Result := True;
+  Result := NewAggregate(DescIdOf(D), View, 0, -1, Res);
 end;
 
 function FFI_Nullptr(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
