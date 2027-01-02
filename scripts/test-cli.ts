@@ -2127,7 +2127,7 @@ if (!canCapMemory) {
   // A length above 2**31 - 1 takes fill's sparse path, which assigns every
   // index as a property. That loop is bound only by the JS-controlled length,
   // so the deadline and the instruction budget have to reach it
-  // (PollInterrupt, docs/engine/README.md#execution-limits).
+  // (PollInterrupt, docs/engine/limits-in-built-ins.md).
   const cases: [string, string][] = [
     ["an Array", "const a = new Array(2 ** 31 + 10);\na.fill(1);\n0;\n"],
     ["an array-like", "Array.prototype.fill.call({ length: 2 ** 40 }, 1);\n0;\n"],
@@ -2411,6 +2411,68 @@ const work = async (input) => {
       runs: "imports",
       async: true,
     }, small, { bound: 2.5, timeout: 300_000, test262Host: true });
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Closures over many variables (time that follows the count)...");
+{
+  // The engine keeps the captured variables of running functions in the order
+  // of their places on the stack. A variable captured below others moved all
+  // of those up, so closures that name n variables in another order took time
+  // in n squared: one closure that names two groups of them in turn, as the
+  // initializer of a class of private methods does, all inside one instruction
+  // (#4098), or one closure for each, from the last to the first (#4100). On
+  // x86-64 Linux the fixed engine gave 1.2 to 1.8 and 0.9 to 1.8, and the moves
+  // gave 7.4 to 11.1 and 6.7 to 9.4. The largest size has 64,000 variables,
+  // and a function can have about 65,000.
+  const tmp = mkdtemp("goccia-closure-captures-");
+  try {
+    const small = 4_000;
+    const maker = (size: number) => {
+      const indexes = Array.from({ length: size }, (_, i) => i);
+      return `export const make = () => {
+  let ${["a", "b"].map((group) => indexes.map((i) => `${group}${i} = ${i}`).join(", ")).join(",\n    ")};
+  return () => { ${indexes.map((i) => `a${i}; b${i};`).join(" ")} return a1 + b1; };
+};\n`;
+    };
+    for (const size of [small, small * GROWTH_FACTOR]) writeFileSync(join(tmp, `make-${size}.js`), maker(size));
+    expectGrowsLinearly("a closure over two groups of variables in turn", tmp, {
+      source: `import { make as makeSmall } from "./make-${small}.js";
+import { make as makeLarge } from "./make-${small * GROWTH_FACTOR}.js";
+const prepare = (size) => {
+  const make = size === ${small} ? makeSmall : makeLarge;
+  if (make()() !== 2) throw new Error("the closure should read its variables");
+  return make;
+};
+const work = (make) => make();`,
+      unit: "pairs of variables",
+      run: "closure",
+      runs: "closures",
+    }, small, { bound: 3.6, timeout: 300_000 });
+    for (const size of [small, small * GROWTH_FACTOR]) {
+      const indexes = Array.from({ length: size }, (_, i) => i);
+      writeFileSync(join(tmp, `each-${size}.js`), `export const each = () => {
+  let ${indexes.map((i) => `v${i} = ${i}`).join(", ")};
+  let last;
+  ${indexes.map((i) => `last = () => v${size - 1 - i};`).join("\n  ")}
+  return last;
+};\n`);
+    }
+    expectGrowsLinearly("a closure for each variable, from the last to the first", tmp, {
+      source: `import { each as eachSmall } from "./each-${small}.js";
+import { each as eachLarge } from "./each-${small * GROWTH_FACTOR}.js";
+const prepare = (size) => {
+  const each = size === ${small} ? eachSmall : eachLarge;
+  if (each()() !== 0) throw new Error("the last closure should read the first variable");
+  return each;
+};
+const work = (each) => each();`,
+      unit: "variables",
+      run: "function",
+      runs: "functions",
+    }, small, { bound: 3.6, timeout: 300_000 });
   } finally {
     clean(tmp);
   }
@@ -3042,6 +3104,38 @@ console.log(padding.byteLength);
       await assertRefusedBeforeCommitted(run, [RUNNER, "--max-memory=4MiB", "--timeout=10000", controlPath],
         `RegExp ${name} workspace refusal`);
     }
+    // The matcher's table of lazy loops (about 340 bytes for each, in a table
+    // that doubles). Both patterns are short: counted repetitions unroll them.
+    const withRoom = (roomMib: number, body: string) => `
+${ROOM_PROBE}
+const padding = new ArrayBuffer(lo - ${roomMib} * 1024 * 1024);
+${body}
+console.log(padding.byteLength);
+`;
+    const compile = (source: string) => `console.log(new RegExp(${JSON.stringify(source)}).source.length);`;
+    const argv = (script: string) => [RUNNER, "--max-memory=32MiB", "--timeout=10000", script];
+    const assertRefused = (run: PeakRssRun, label: string) => {
+      if (run.exitCode !== 1 || !run.output.includes("RangeError") ||
+          !run.output.includes("Allocation failed: GC heap size exceeds the configured memory limit"))
+        throw new Error(`${label} should report a memory-limit RangeError: ${run.output}`);
+    };
+    // The table alone is over the room, and is refused before it grows past it:
+    // unrefused it grows to 21 MiB.
+    writeFileSync(path, withRoom(8, compile("(?:a*?b){33000}")));
+    writeFileSync(controlPath, withRoom(8, ""));
+    const lazyLoops = await runWithPeakRss(argv(path));
+    assertRefused(lazyLoops, "A RegExp with many lazy loops");
+    await assertRefusedBeforeCommitted(lazyLoops, argv(controlPath), "RegExp lazy loop table refusal");
+    // The table is made first, and what the rest of the analysis makes beside it
+    // is over the room only together with it. On Linux x64 the pattern needs
+    // 22.7 MiB, and would pass from 19 MiB on if the table were not counted.
+    const starts = Array.from({ length: 100 }, (_, i) => `${String.fromCharCode(0x9c + i)}1`).join("|");
+    const beside = compile(`(?:a*?b){8200}(?:x*(?:${starts})){700}`);
+    writeFileSync(path, withRoom(21, beside));
+    assertRefused(await runWithPeakRss(argv(path)), "A RegExp whose lazy loops leave too little room for the rest");
+    writeFileSync(path, withRoom(26, beside));
+    const fitting = await runWithPeakRss(argv(path));
+    if (fitting.exitCode !== 0) throw new Error(`The same RegExp should compile with more room: ${fitting.output}`);
   } finally {
     clean(dir);
   }

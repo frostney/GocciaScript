@@ -354,6 +354,8 @@ spy.mockRestore();
 obj.greet("test");   // "hello test"
 ```
 
+The spy is defined in the property's place, as in Vitest 4.1.10, and the property keeps its other attributes. A method behind a getter is answered by a getter of the object's own, and a setter stays the one it was and is not called. An inherited method gets a property on the object itself, which `mockRestore()` removes again. A property that is not configurable and is read-only or has a getter cannot be spied on: `spyOn` throws the `TypeError` of redefining it. Two things differ from Vitest: a getter is called on the object, where Vitest calls it without a `this`, and the spy on a method of a frozen prototype can be removed again, where Vitest's stays.
+
 #### Mock Matchers
 
 ```javascript

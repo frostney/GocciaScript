@@ -56,6 +56,15 @@ public static class Goccia
     public static extern int goccia_error_line(nint error);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int goccia_config_new(out nint config, out nint error);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void goccia_config_free(nint config);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int goccia_config_set_time_limit(nint config, long milliseconds, out nint error);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     public static extern int goccia_engine_new(nint config, out ulong engine, out nint error);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
@@ -73,6 +82,9 @@ public static class Goccia
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     public static extern int goccia_run_pending(ulong engine, long timeoutMs, out nint error);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int goccia_wake(ulong engine);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     public static extern int goccia_unref(Value value);

@@ -81,6 +81,9 @@ type
   { A repetition count beyond what the compiler copies. A literal that has one
     is no early error (it throws when it is evaluated). }
   ERegExpQuantifierLimit = class(ERegExpLimit);
+  { The native stack left where the compile ran, which the pattern nests past:
+    the same pattern may compile where more is left. }
+  ERegExpStackLimit = class(ERegExpLimit);
 
   TRegExpWorkspaceCheck = procedure(const ABytes: Int64);
   { A look at the caller's limits, made as REGEXP_STEP_WORK says; it stops the
@@ -645,7 +648,7 @@ procedure RaiseRegExpNestingLimit(const ADepth: Integer);
 begin
   if ADepth > MAX_NESTING_DEPTH then
     raise ERegExpLimit.CreateFmt(SErrorRegExpNestingLimit, [MAX_NESTING_DEPTH]);
-  raise ERegExpLimit.Create(SErrorRegExpNestingStack);
+  raise ERegExpStackLimit.Create(SErrorRegExpNestingStack);
 end;
 
 procedure TRegExpCompiler.EnterNesting;

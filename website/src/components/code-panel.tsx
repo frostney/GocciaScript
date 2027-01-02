@@ -94,13 +94,15 @@ export function PanelFrame({
   );
 }
 
-/** The code on a panel. */
+/** The code on a panel, with a `title` where the panel has several. */
 export function PanelCode({
+  title,
   code,
   language,
   hasCopyButton = false,
   maxHeight,
 }: {
+  title?: string;
   code: string;
   language: CodeLanguage;
   hasCopyButton?: boolean;
@@ -109,6 +111,7 @@ export function PanelCode({
 }) {
   return (
     <CodeBlock
+      title={title}
       code={code}
       language={LANGUAGES[language]}
       container="section"

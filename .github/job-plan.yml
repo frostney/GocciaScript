@@ -98,6 +98,8 @@ workflows:
       checks:
         - scripts/generate-preludes.pas
         - scripts/library/generate-interface.pas
+        # it writes this page, and its --check compares it
+        - docs/libgoccia-reference.md
         - scripts/test-build-hooks.py
         - scripts/test-yaml-compliance-runner.py
         - tests/compliance/yaml-test-suite.pin
@@ -158,6 +160,9 @@ workflows:
         # the WebAssembly host the site shares with the npm package
         - packages/gocciascript/src/**
         - packages/gocciascript/tsconfig.json
+        # the package's facts, which the WebAssembly page's test holds the page to
+        - packages/gocciascript/publish.json
+        - packages/gocciascript/README.md
         # the fetch device's protocol, which the site's tests hold to the engine's
         - source/engine/Goccia.Fetch.pas
         - .lwpt/modules/httpclient/packages/httpclient/source/HTTPClient.ContentCodings.pas
@@ -192,6 +197,7 @@ workflows:
         - website/src/__tests__/wasm-*.ts
         - website/src/__tests__/examples.test.ts
         - website/src/__tests__/sandbox-samples.test.ts
+        - website/src/__tests__/webassembly-samples.test.ts
         - website/src/__tests__/example-run.test.ts
         - examples/**
         - website/src/__tests__/fetch-device-xhr.ts
@@ -205,6 +211,15 @@ workflows:
         - packages/gocciascript/scripts/**
         - packages/gocciascript/src/**
         - packages/gocciascript/tests/**
+        # the code of the website's WebAssembly page, which the tests run, and its imports
+        - website/tsconfig.json
+        - website/src/lib/format-memory.ts
+        - website/src/lib/github.ts
+        - website/src/lib/install-commands.ts
+        - website/src/lib/positioning.ts
+        - website/src/lib/run-sample.ts
+        - website/src/lib/site-url.ts
+        - website/src/lib/webassembly.ts
         - scripts/lib/**
         - LICENSE
         - packaging/THIRD-PARTY-LICENSES.txt
@@ -294,7 +309,8 @@ workflows:
       reads: ["@engine", "@library", scripts/engine/**, scripts/fetch_test_server.py]
       # embedding-examples-test.py compiles and runs the guides' programs; a step runs native-call-arguments.js under
       # --gc-stress in each tier
-      checks: [docs/embedding.md, docs/late-modules.md, tests/built-ins/Goccia/gc/dropped-value/native-call-arguments.js]
+      # guide-test.py follows the pages about the library
+      checks: [docs/embedding.md, docs/late-modules.md, docs/libgoccia.md, docs/libgoccia-tutorial.md, tests/built-ins/Goccia/gc/dropped-value/native-call-arguments.js]
     platform-build:
       # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test, several-engines-test, sandbox-host-nesting-test and the
       # shared library's C test, which use what this job builds
@@ -302,3 +318,5 @@ workflows:
       checks: [scripts/engine/limit-timer-on-time-test.pas, scripts/engine/test-deadline-end-test.pas]
     platform-test:
       reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**, scripts/engine/cli-options-test.sh, scripts/engine/ci/platform-library.sh, scripts/engine/ci/platform-test.sh]
+      # guide-test.py follows the pages about the library here too, with the commands for macOS and Windows
+      checks: [docs/libgoccia.md, docs/libgoccia-tutorial.md]

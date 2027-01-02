@@ -128,7 +128,10 @@ uses
 
 const
   SLOT_SHIFT = 35;                      { arenas 32 GiB apart: an address's bits below 35 are the same in every one }
-  REGION_BASE = PtrUInt(1) shl 44;
+  { the upper half of an arena's address has several bits set, far apart: a round one is what two small numbers beside
+    each other read as, such as two masks of the RTL heap's free blocks, and a global that changes to one refuses the
+    image (GlobalPointingInto) }
+  REGION_BASE = PtrUInt($1D68) shl 32;
   ARENA_BYTES = PtrUInt(256) shl 20;    { what one arena maps (address space only, until touched) }
   MAX_SLOTS = 256;
   HDR = 16;                             { a block's header: its size, then whether it is live }
@@ -697,7 +700,7 @@ begin
 end;
 
 { the first global the builds changed to an address in [Lo, Hi), 0 for none. Only a changed word counts: the
-  program's constant tables hold words that read as arena addresses by chance (two 32-bit code points near U+1000
+  program's constant tables hold words that read as arena addresses by chance (two 32-bit code points near U+1D68
   make one), and a build that wrote no global left none pointing at its memory. The copy's addresses are read again
   only for the modules still loaded (ScanModule) }
 function GlobalPointingInto(const Before: TGlobalCopy; Lo, Hi: PtrUInt; out Hits: Integer): PtrUInt;

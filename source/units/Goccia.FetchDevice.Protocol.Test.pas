@@ -41,6 +41,7 @@ type
     procedure TestDestinationIsAllowedByURLMethodAndAddress;
     procedure TestPrivateOnlyNameIsRefused;
     procedure TestRequestCarriesTheNetRules;
+    procedure TestAnswerLimitHoldsALineAndABody;
   public
     procedure SetupTests; override;
   end;
@@ -77,6 +78,8 @@ begin
   Test('A name only the private scope allows is refused',
     TestPrivateOnlyNameIsRefused);
   Test('A request carries the run''s net rules', TestRequestCarriesTheNetRules);
+  Test('The limit for an answer holds a line and a body at any response limit',
+    TestAnswerLimitHoldsALineAndABody);
 end;
 
 function TFetchDeviceProtocolTests.Encode(const AMethod: string;
@@ -468,6 +471,31 @@ begin
   Expect<Boolean>(Pos('"net":[{"allowAll":false,' +
     '"allow":["jokes.example","private"],"denyAll":false,' +
     '"deny":["10.0.0.0/8"]}]}', Text) > 0).ToBe(True);
+end;
+
+{ The limits are variables, as the transport's is: the sum has to hold at run
+  time on a 32-bit processor too. }
+procedure TFetchDeviceProtocolTests.TestAnswerLimitHoldsALineAndABody;
+const
+  LINE = FETCH_DEVICE_MAX_HEAD_BYTES + 1;
+  DEFAULT_LIMIT = 8 * 1024 * 1024;
+var
+  MaxResponseBytes: Integer;
+begin
+  MaxResponseBytes := 0;
+  Expect<Integer>(FetchDeviceAnswerLimit(MaxResponseBytes)).ToBe(LINE);
+  MaxResponseBytes := DEFAULT_LIMIT;
+  Expect<Integer>(FetchDeviceAnswerLimit(MaxResponseBytes))
+    .ToBe(DEFAULT_LIMIT + LINE);
+  MaxResponseBytes := FETCH_DEVICE_MAX_ANSWER_BYTES - LINE;
+  Expect<Integer>(FetchDeviceAnswerLimit(MaxResponseBytes))
+    .ToBe(FETCH_DEVICE_MAX_ANSWER_BYTES);
+  Inc(MaxResponseBytes);
+  Expect<Integer>(FetchDeviceAnswerLimit(MaxResponseBytes))
+    .ToBe(FETCH_DEVICE_MAX_ANSWER_BYTES);
+  MaxResponseBytes := High(Integer);
+  Expect<Integer>(FetchDeviceAnswerLimit(MaxResponseBytes))
+    .ToBe(FETCH_DEVICE_MAX_ANSWER_BYTES);
 end;
 
 begin

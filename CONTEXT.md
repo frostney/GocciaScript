@@ -187,11 +187,11 @@ An explicitly created, closable callback handle whose native entry point remains
 _Avoid_: Call-scoped callback, raw callback pointer.
 
 **FFI library guard**:
-A shared lifetime record retained by an open native library and every bound function or symbol derived from it. It separates logical closure from physical library unloading.
+The engine's record of a native library a script opened: whether it is closed, and whether a symbol was taken from it, which keeps it loaded until the process ends.
 _Avoid_: Raw library handle, owning bound function.
 
 **Logical FFI close**:
-The immediate invalidation of a native library and its derived values; physical unloading occurs later when no FFI library guards remain.
+The immediate invalidation of a native library and its derived values. It unloads the library only when no symbol was taken from it.
 _Avoid_: Immediate unload, delayed close.
 
 **FFI aggregate type**:
