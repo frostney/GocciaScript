@@ -5210,6 +5210,12 @@ begin
   Result := Integer(Key^.Hash xor (UInt32(Flags) * 2654435761));
 end;
 
+{ the places for edges once Count fill the list of them }
+function EdgesCap(Count: Integer): Integer; inline;
+begin
+  Result := Count * 2 + 2;
+end;
+
 { the places in the hash made for Count edges }
 function EdgeHashCap(Count: Integer): Integer;
 begin
@@ -5227,7 +5233,7 @@ function EdgeFits(S: PShape): Boolean; noinline;
 var Need: Int64;
 begin
   Need := 0;
-  if S^.EdgeCount >= Length(S^.Edges) then Need := (Int64(S^.EdgeCount) + 2) * SizeOf(TShapeEdge);
+  if S^.EdgeCount >= Length(S^.Edges) then Need := Int64(EdgesCap(S^.EdgeCount) - S^.EdgeCount) * SizeOf(TShapeEdge);
   if Length(S^.EdgeHash) < (S^.EdgeCount + 1) * 2 then
     Inc(Need, Int64(EdgeHashCap(S^.EdgeCount + 1) - Length(S^.EdgeHash)) * SizeOf(Integer));
   Result := (Need < NURSERY_MIN_ROOM) or HeapHasRoom(Need);
@@ -5304,7 +5310,7 @@ begin
     end
     else
     begin
-      if S^.EdgeCount >= Length(S^.Edges) then SetLength(S^.Edges, S^.EdgeCount * 2 + 2);
+      if S^.EdgeCount >= Length(S^.Edges) then SetLength(S^.Edges, EdgesCap(S^.EdgeCount));
       S^.Edges[S^.EdgeCount].Key := Key;
       S^.Edges[S^.EdgeCount].Flags := Flags;
       S^.Edges[S^.EdgeCount].Child := N;

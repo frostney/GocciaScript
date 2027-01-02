@@ -33,7 +33,7 @@ type
     { the script lets go of this, and has the quarter of the limit then. Names stay for as long as the engine does, so
       a program that makes most of its heap of them does not ask }
     Drop: UnicodeString;
-    { limits half as far apart, and twice as many }
+    { limits a third as far apart, and three times as many }
     Finer: Boolean;
   end;
 
@@ -63,8 +63,9 @@ const
      Step: 'new (class extends Same { %fields })();'; Drop: ''),
     (Name: 'a symbol after symbol'; Setup: 'let all = [];'; Step: 'all.push(Symbol("s" + n));'; Drop: ''),
     (Name: 'object after object with one name of its own'; Setup: 'let all = [];'; Step: 'all.push({ ["k" + n]: n });'; Drop: '';
-     { one growth passed every limit in a range 1.7 MB wide. Where the range is depends on what the engine's own set-up
-       charges, so the limits are less than that apart }
+     { the list of transitions and their hash grow one after the other, and each growth went too far past the limit in a
+       range of its own: 650 KB and 780 KB wide, with a gap between them. Where the ranges are depends on what the
+       engine's own set-up charges, so the limits are less than the wider one apart }
      Finer: True),
     (Name: 'spread into object after object'; Setup: WIDE + 'let all = [];'; Step: 'all.push({ ...wide, n });';
      Drop: 'all = wide = null;'),
@@ -189,8 +190,8 @@ begin
     LimitStep := LIMIT_STEP;
     if PROGRAMS[I].Finer then
     begin
-      Limits := Limits * 2;
-      LimitStep := LimitStep div 2;
+      Limits := Limits * 3;
+      LimitStep := LimitStep div 3;
     end;
     for J := 0 to Limits - 1 do
     begin

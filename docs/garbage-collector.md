@@ -151,13 +151,13 @@ their records are freed, except those that machine code compares with. Because s
 old-space growth alone would not start a major collection however many dead prototypes' shapes pile up; the shape
 count trigger above covers that. [Engine design — Heap and GC](engine/design.md#heap-and-gc) has the full rules.
 
-A dictionary shape (an object past 64 properties, or a proxy) belongs to one object and is retired the same way once
-no live object has it: a major collection notes the dictionaries the objects it marks have (`TShape.LiveMajor`), and
-retires the others, those of dead objects and those an object left when its attributes changed or a property was
-deleted. The dictionary made last is kept (`FreshDict`): its object takes it after an allocation that can collect.
-Every shape,
-and every in-place add to a dictionary, takes a version no earlier shape had (`TShape.Version`), so a cache that keeps
-a shape's address and version never matches a later shape at a freed shape's address.
+A dictionary shape (of an object past 64 properties, of a proxy, or of an object whose transition [had no room under the
+memory limit](#gated-growth-points)) belongs to one object and is retired the same way once no live object has it: a
+major collection notes the dictionaries the objects it marks have (`TShape.LiveMajor`), and retires the others, those of
+dead objects and those an object left when its attributes changed or a property was deleted. The dictionary made last is
+kept (`FreshDict`): its object takes it after an allocation that can collect. Every shape, and every in-place add to a
+dictionary, takes a version no earlier shape had (`TShape.Version`), so a cache that keeps a shape's address and version
+never matches a later shape at a freed shape's address.
 
 ### Weak References and Finalization
 
@@ -410,7 +410,10 @@ rest of the limit first. In the same way nothing can refuse a property its shape
 name make the transitions of the shape they start with grow. While a larger table does not fit, that shape records no
 further transition (`EdgeFits`), and an object that would need one gets a dictionary: a shape of its own, which a major
 collection frees once the object is gone. Once there is room, the next such object records its transition again
-([#4161](https://github.com/frostney/GocciaScript/issues/4161)).
+([#4161](https://github.com/frostney/GocciaScript/issues/4161)). Until then such a script is slow: every one of these
+objects charges a dictionary that only a major collection frees, so with a few KB of room there is a major collection
+every few dozen objects. The objects made in that state keep their dictionaries, whose properties the inline caches do
+not remember.
 
 A concatenation's string buffer is reserved first
 (below), and when twice the result does not fit, before any collection or after the one that reserving the result runs,

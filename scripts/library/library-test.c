@@ -3071,7 +3071,7 @@ static void limits_of_the_whole(void) {
   static const char BEGAN[] = "import fs from 'fs'; fs.appendFileSync('/began', '.');";
   static const char HOLDS[] =
       "import { runScript } from 'goccia'; import fs from 'fs'; fs.appendFileSync('/began', '.');"
-      "const held = new Array(100000).fill(1); let r; try { r = runScript('/child.js') } catch (e) { r = { failureKind: e.name } }"
+      "const held = new Array(100000).fill(1); let r; try { r = runScript('/child.js') } catch (e) { r = { failureKind: /memory limit/.test(e.message) ? 'resource-limit' : e.name } }"
       "if (!r.ok) fs.writeFileSync('/end', r.failureKind); held.length";
   goccia_config *config;
   goccia_engine engine;
@@ -3102,8 +3102,9 @@ static void limits_of_the_whole(void) {
     if (times < 2 || times > 200) fail("%lu nested runs began within 2000000 instructions", times);
     printf("  %lu runs within 2000000 instructions\n", times);
   }
-  /* runs inside each other that each hold about 1 MB and wait for the next: the last one finds nothing left. What they
-     held is free again after them */
+  /* runs inside each other that each hold about 1 MB and wait for the next: the last one finds nothing left. That may
+     be as little as the call that starts one more run, which then throws the limit's RangeError. What they held is free
+     again after them */
   engine = engine_with_memory(16 << 20);
   for (i = 0; i < 2; i++) {
     expect_nested(engine, HOLDS, "ok", "true");
