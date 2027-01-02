@@ -842,15 +842,20 @@ begin
       Name := 'a' + Surrogate + '.js';
       Expect<string>(ParseMessage([Name], Options, IsUsageError))
         .ToBe('Invalid argument: ' + SHOWN + REASON);
+      Expect<Boolean>(IsUsageError).ToBe(True);
       Expect<string>(ParseMessage(['--', Name], Options, IsUsageError))
         .ToBe('Invalid argument: ' + SHOWN + REASON);
+      Expect<Boolean>(IsUsageError).ToBe(True);
       Expect<string>(ParseMessage(['--global=' + Name], Options, IsUsageError))
         .ToBe('Invalid value for --global: ' + SHOWN + REASON);
+      Expect<Boolean>(IsUsageError).ToBe(False);
       Expect<string>(ParseMessage(['--global', Name], Options, IsUsageError))
         .ToBe('Invalid value for --global: ' + SHOWN + REASON);
+      Expect<Boolean>(IsUsageError).ToBe(False);
       Expect<string>(ParseMessage(['--allow-read=b.js,' + Name], Options,
         IsUsageError)).ToBe('Invalid value for --allow-read: b.js,' + SHOWN +
         REASON);
+      Expect<Boolean>(IsUsageError).ToBe(False);
     end;
     Expect<Integer>(Repeatable.Values.Count).ToBe(0);
     Expect<Integer>(Scopes.Scopes.Count).ToBe(0);
