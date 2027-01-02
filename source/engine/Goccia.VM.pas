@@ -3728,6 +3728,7 @@ end;
 
 function CreateRealm(var R: Integer): Boolean;
 var Old, NewR, I, TlsSize: Integer; Before, After: array of Byte; Base: PByte; Loan: TNativeStackLoan;
+  Caller: TActivation;
 begin
   if not Assigned(RealmInitProc) then Exit(ThrowTypeError('this host cannot create realms'));
   ReserveSetupStacks;
@@ -3751,6 +3752,7 @@ begin
     Move(Base^, Before[0], TlsSize);
   end;
   Old := CurRealm;
+  Caller := ActivationNow;
   NewR := RealmTotal;
   SaveRealm(Old);
   if NewR = Length(Realms) then SetLength(Realms, NewR + 1);
@@ -3780,7 +3782,9 @@ begin
         if IsEngineFault(E) then raise;
         NativeStackReturn(Loan);
         AbandonRealm(Old, NewR);
-        Pending := VUndefined;
+        { the calls of the realm's functions that the exception cut short, or the caller would go on in the last one. The
+          running realm is the caller's again, so this switches none, which could ask for memory }
+        UnwindActivation(Caller);
         { the system had no memory for the realm: the run ends as it does wherever that happens }
         if E is EOutOfMemory then raise;
         { the realm's set-up did not fit under the memory limit: the limit's refusal, not the stack's }
