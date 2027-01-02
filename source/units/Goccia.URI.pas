@@ -42,10 +42,11 @@ function PercentEncodePath(const APath: string): string;
 
 { RFC 8089 — the host path a `file:` URL names, the inverse of the URLs
   import.meta.url carries: `file:///<path>` or `file://localhost/<path>`,
-  percent-decoded as UTF-8. On Windows `file:///C:/x` names `C:\x`, and
-  `file://server/share/x` the UNC path `\\server\share\x`. False for any
-  other form, for a query or fragment, for an encoded separator or NUL, and
-  for bytes that are not UTF-8. }
+  percent-decoded as UTF-8. On Windows `file:///C:/x` names `C:\x`,
+  `file://server/share/x` the UNC path `\\server\share\x`, and
+  `file:////%3F/<path>` the path `\\?\<path>`. False for any other form, for
+  a query or fragment, for an encoded separator or NUL, and for bytes that
+  are not UTF-8. }
 function TryFileURLToHostPath(const AURL: string; out APath: string): Boolean;
 
 { True when AText is in the `file:` scheme, however well formed. }
@@ -450,6 +451,12 @@ begin
     { A UNC path, as FilePathToUrl writes one. }
     APath := '\\' + Authority + StringReplace(APath, '/', '\',
       [rfReplaceAll]);
+    Exit(True);
+  end;
+  { `//?/Volume<GUID>/file` names `\\?\Volume<GUID>\file`. }
+  if Copy(APath, 1, 4) = '//?/' then
+  begin
+    APath := StringReplace(APath, '/', '\', [rfReplaceAll]);
     Exit(True);
   end;
   { `/C:/dir/file` names `C:\dir\file`. }

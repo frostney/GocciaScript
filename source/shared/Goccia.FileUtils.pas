@@ -85,11 +85,13 @@ function ExtractFileDir(const AFileName: string): string;
 {$ENDIF}
 
 { True when APath is a filesystem root, a path that ends in a separator and
-  is its own directory: `/`, or on Windows a drive root such as `C:\`. }
+  is its own directory: `/`, or on Windows a drive root such as `C:\` or the
+  root of a volume named by its GUID, `\\?\Volume<GUID>\`. }
 function IsHostRootPath(const APath: string): Boolean;
 { ExcludeTrailingPathDelimiter, except that a root keeps its separator: `/`
   stays `/` and `C:\` stays `C:\`. Stripped, they would become `''` and `C:`,
-  which name the working directory and that drive's working directory. }
+  which name the working directory and that drive's working directory, and a
+  volume's root would become its device. }
 function ExcludeTrailingHostPathDelimiter(const APath: string): string;
 
 { The current directory, for every caller that would use SysUtils.GetCurrentDir. Where the RTL has none to give,
@@ -170,15 +172,16 @@ type
       ancestor. On POSIX nothing is there: `realpath` failed with ENOENT or
       ENOTDIR, or the name is empty or has an unpaired surrogate, which no
       host name can hold. On Windows it is the answer whenever the probe
-      cannot open the path or cannot read its final path, as before this
-      result had kinds (see ResolveHostRealPath's Windows branch). }
+      cannot open the path, and for a device such as NUL, which is in no
+      directory. }
     hrpMissing,
     { The path exists, and its real path has no text form in this process:
       the bytes `realpath` returned are not UTF-8. }
     hrpUnrepresentable,
     { The host could not answer, so the path may exist: `realpath` failed
       with an error not named here (EACCES, ELOOP, EIO, ...) or returned
-      more than its buffer holds. Also the answer for a path with an
+      more than its buffer holds, or Windows opened a file on a disk and has
+      no path for it. Also the answer for a path with an
       embedded NUL, which a host call reads only up to the NUL: the file
       before it may exist (HostPathHasNul). }
     hrpUnresolved,
@@ -915,8 +918,34 @@ begin
       SegmentStart - 1))) + Copy(APath, SegmentStart, MaxInt);
 end;
 
+{$IFDEF MSWINDOWS}
+const
+  { Starts a path that Windows takes as it is written, and one that names a
+    device. }
+  VERBATIM_PATH_PREFIX = '\\?\';
+  DEVICE_PATH_PREFIX = '\\.\';
+
+{ True when APath starts with either prefix and has a name after it: the
+  only paths that can name a volume's device as well as its root directory. }
+function CanNameDevice(const APath: string): Boolean;
+var
+  Prefix: string;
+begin
+  Prefix := Copy(APath, 1, Length(VERBATIM_PATH_PREFIX));
+  Result := (Length(APath) > Length(VERBATIM_PATH_PREFIX)) and
+    ((Prefix = VERBATIM_PATH_PREFIX) or (Prefix = DEVICE_PATH_PREFIX));
+end;
+{$ENDIF}
+
 function IsHostRootPath(const APath: string): Boolean;
 begin
+  {$IFDEF MSWINDOWS}
+  { `\\?\Volume<GUID>\`: the one name after the prefix is the volume. }
+  if CanNameDevice(APath) and
+     (Pos(PathDelim, Copy(APath, Length(VERBATIM_PATH_PREFIX) + 1,
+       MaxInt)) = Length(APath) - Length(VERBATIM_PATH_PREFIX)) then
+    Exit(True);
+  {$ENDIF}
   { The separator check keeps out a bare drive such as `C:`, which is its
     own ExtractFileDir too but names that drive's working directory. }
   Result := (APath <> '') and
@@ -1169,9 +1198,8 @@ function HostFchmod(AHandle: cint; AMode: TMode): cint;
 
 {$IFDEF MSWINDOWS}
 { FPC 3.2.2's Windows unit stops at the pre-Vista path API, so the one call
-  that follows reparse points has to be declared here. FILE_NAME_NORMALIZED
-  ($0) plus VOLUME_NAME_DOS ($0) is the drive-letter spelling; the result still
-  carries a `\\?\` (or `\\?\UNC\`) prefix, which the caller strips. }
+  that follows reparse points has to be declared here. AFlags is how the
+  volume is named (FinalPathOfHandle) plus FILE_NAME_NORMALIZED ($0). }
 function GetFinalPathNameByHandleW(AFile: THandle; APath: PWideChar;
   APathLength, AFlags: DWORD): DWORD;
   stdcall; external 'kernel32.dll' name 'GetFinalPathNameByHandleW';
@@ -1182,36 +1210,78 @@ const
 {$ENDIF}
 
 {$IFDEF MSWINDOWS}
-{ The path of an open file as GetFinalPathNameByHandleW reports it, with the
-  `\\?\` (or `\\?\UNC\`) prefix removed; '' when it cannot be read. }
-function FinalPathOfHandle(const AHandle: THandle): string;
-const
-  DEVICE_PATH_PREFIX = '\\?\';
-  DEVICE_UNC_PATH_PREFIX = '\\?\UNC\';
+{ The path GetFinalPathNameByHandleW reports for an open file, its volume
+  named as AVolumeName asks. False when it reports none. }
+function TryFinalPath(const AHandle: THandle; const AVolumeName: DWORD;
+  out APath: string): Boolean;
 var
   Buffer: array of WideChar;
-  Needed: DWORD;
+  Capacity, Needed: DWORD;
   WidePath: UnicodeString;
 begin
-  Result := '';
-  Needed := GetFinalPathNameByHandleW(AHandle, nil, 0, 0);
+  APath := '';
+  Capacity := 0;
+  Needed := GetFinalPathNameByHandleW(AHandle, nil, 0, AVolumeName);
+  { A buffer that is too small is answered with the length it needs, the
+    terminator included; a filled one with the length without it. A file that
+    is renamed in between can need more than the call before asked for. }
+  while Needed > Capacity do
+  begin
+    Capacity := Needed;
+    SetLength(Buffer, Capacity);
+    Needed := GetFinalPathNameByHandleW(AHandle, @Buffer[0], Capacity,
+      AVolumeName);
+  end;
   if Needed = 0 then
-    Exit;
-  { The probing call reports the length *including* the terminator and the
-    filling one reports it without, so a buffer of that size always holds the
-    answer. A second call that asks for more than it fits means the file was
-    renamed between the two, and an unknown beats a truncated path. }
-  SetLength(Buffer, Needed + 1);
-  Needed := GetFinalPathNameByHandleW(AHandle, @Buffer[0], Needed, 0);
-  if (Needed = 0) or (Needed > DWORD(Length(Buffer) - 1)) then
-    Exit;
+    Exit(False);
   SetString(WidePath, PWideChar(@Buffer[0]), Integer(Needed));
-  Result := string(WidePath);
-  if Copy(Result, 1, Length(DEVICE_UNC_PATH_PREFIX)) =
-     DEVICE_UNC_PATH_PREFIX then
-    Result := '\\' + Copy(Result, Length(DEVICE_UNC_PATH_PREFIX) + 1, MaxInt)
-  else if Copy(Result, 1, Length(DEVICE_PATH_PREFIX)) = DEVICE_PATH_PREFIX then
-    Result := Copy(Result, Length(DEVICE_PATH_PREFIX) + 1, MaxInt);
+  APath := string(WidePath);
+  Result := True;
+end;
+
+{ The path of an open file, every link on the way to it resolved. Its volume
+  is named by the first of these it has:
+
+  - a drive letter, a folder it is mounted in, or a share, without the
+    `\\?\` (or `\\?\UNC\`) that Windows puts before it;
+  - its GUID, which Windows writes in braces, `\\?\Volume<GUID>\<path>`;
+  - its device, `\\?\GLOBALROOT\Device\<name>\<path>`, for a file system that
+    Windows' list of volumes does not hold.
+
+  The last two keep the prefix: without it they name nothing, and with it
+  every file call opens them. The form depends on the volume alone, so the
+  paths of a file and of a directory above it compare. '' when the file has
+  no path. }
+function FinalPathOfHandle(const AHandle: THandle): string;
+const
+  VOLUME_NAME_DOS = $0;
+  VOLUME_NAME_GUID = $1;
+  VOLUME_NAME_NT = $2;
+  VERBATIM_UNC_PATH_PREFIX = '\\?\UNC\';
+  DEVICE_NAMESPACE_ROOT = '\\?\GLOBALROOT';
+begin
+  if TryFinalPath(AHandle, VOLUME_NAME_DOS, Result) then
+  begin
+    if Copy(Result, 1, Length(VERBATIM_UNC_PATH_PREFIX)) =
+       VERBATIM_UNC_PATH_PREFIX then
+      Result := '\\' + Copy(Result, Length(VERBATIM_UNC_PATH_PREFIX) + 1, MaxInt)
+    else if Copy(Result, 1, Length(VERBATIM_PATH_PREFIX)) = VERBATIM_PATH_PREFIX then
+      Result := Copy(Result, Length(VERBATIM_PATH_PREFIX) + 1, MaxInt);
+  end
+  else if not TryFinalPath(AHandle, VOLUME_NAME_GUID, Result) and
+     TryFinalPath(AHandle, VOLUME_NAME_NT, Result) then
+    Result := DEVICE_NAMESPACE_ROOT + Result;
+end;
+
+{ Opens APath for its metadata alone: zero desired access needs no read
+  rights, so an unreadable file still canonicalizes, and every share mode is
+  granted so the probe never blocks whoever else has the file open.
+  FILE_FLAG_BACKUP_SEMANTICS is what lets a directory be opened at all. }
+function OpenForMetadata(const APath: string): THandle;
+begin
+  Result := CreateFileW(PWideChar(UnicodeString(APath)), 0,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
+    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
 end;
 
 function OpenPinnedHostFile(const APath: string; out AHandle: THandle;
@@ -1511,29 +1581,32 @@ begin
     so the path is judged as one that is not there. }
   if HostPathIsMalformed(APath) then
     Exit(hrpMissing);
-  { FILE_FLAG_BACKUP_SEMANTICS is what lets a *directory* be opened at all, and
-    zero desired access asks only for the metadata this needs — no read rights,
-    so an unreadable file still canonicalizes. Every share mode is granted so
-    the probe never blocks whoever else has the file open. A probe that
-    cannot open the path is read as a path that is not there. }
-  Handle := CreateFileW(PWideChar(APath), 0,
-    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
-    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+  { `\\?\Volume<GUID>` names the volume's device and only
+    `\\?\Volume<GUID>\` its root directory, which is what a caller that
+    walks up from a path in it means, so a path that can name a device is
+    first asked for as a directory. }
+  Handle := INVALID_HANDLE_VALUE;
+  if CanNameDevice(APath) and (APath[Length(APath)] <> PathDelim) then
+    Handle := OpenForMetadata(APath + PathDelim);
+  if Handle = INVALID_HANDLE_VALUE then
+    Handle := OpenForMetadata(APath);
+  { A probe that cannot open the path is read as a path that is not there. }
   if Handle = INVALID_HANDLE_VALUE then
     Exit(hrpMissing);
   try
     ARealPath := FinalPathOfHandle(Handle);
+    if ARealPath = '' then
+    begin
+      { Something on a disk is somewhere, and the host would open it. A
+        device such as NUL or a pipe is in no directory that a spelling
+        could hide. }
+      if GetFileType(Handle) = FILE_TYPE_DISK then
+        Exit(hrpUnresolved);
+      Exit(hrpMissing);
+    end;
   finally
     CloseHandle(Handle);
   end;
-  { A final path Windows does not report is answered like a path the probe
-    cannot open, as it always was here. GetFinalPathNameByHandleW documents
-    the case: a volume with no drive letter has no path of the form asked for
-    (ERROR_PATH_NOT_FOUND), for any file on it, so "unknown" would refuse
-    every path on such a volume. Issue #2878 tracks the link that leads to
-    one. }
-  if ARealPath = '' then
-    Exit(hrpMissing);
   Result := hrpResolved;
 end;
 {$ELSE}

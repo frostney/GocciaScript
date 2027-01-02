@@ -71,6 +71,7 @@ type
     procedure TestHostRealPathIsUnknown;
     procedure TestResolveHostRealPathTellsMissingFromPresent;
     procedure TestResolveHostRealPathOfALinkLoopIsUnresolved;
+    procedure TestCanonicalHostPathOfAVolumeNamedByItsGUID;
     procedure TestListHostDirectoryReadsUTF8Names;
     procedure TestAHeldDirectoryIsReadWhateverTakesItsName;
     procedure TestAHeldDirectoryRefusesALinkBelowIt;
@@ -288,6 +289,14 @@ begin
     'unresolved rather than missing',
     TestResolveHostRealPathOfALinkLoopIsUnresolved,
     'creating a symlink is not available on this platform');
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Test('A path that names a volume by its GUID is canonicalized as the path ' +
+    'with the drive letter', TestCanonicalHostPathOfAVolumeNamedByItsGUID);
+  {$ELSE}
+  Skip('A path that names a volume by its GUID is canonicalized as the path ' +
+    'with the drive letter', TestCanonicalHostPathOfAVolumeNamedByItsGUID,
+    'only Windows names a volume by a GUID');
   {$ENDIF}
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Test('ListHostDirectory reads each name as its UTF-8 bytes under every ' +
@@ -669,6 +678,10 @@ begin
 end;
 
 procedure TFileUtilsTests.TestARootKeepsItsTrailingSeparator;
+{$IFDEF MSWINDOWS}
+const
+  VOLUME = '\\?\Volume{00000000-0000-0000-0000-000000000000}';
+{$ENDIF}
 var
   Root: string;
 begin
@@ -692,8 +705,60 @@ begin
     .ToBe('C:\');
   { Drive-relative, not a root. }
   Expect<Boolean>(IsHostRootPath('C:')).ToBe(False);
+  { A volume's own name: with its separator the root directory, without it the
+    device. }
+  Expect<Boolean>(IsHostRootPath(VOLUME)).ToBe(False);
+  Expect<Boolean>(IsHostRootPath(VOLUME + '\')).ToBe(True);
+  Expect<string>(ExcludeTrailingHostPathDelimiter(VOLUME + '\'))
+    .ToBe(VOLUME + '\');
+  Expect<Boolean>(IsHostRootPath(VOLUME + '\dir\')).ToBe(False);
+  Expect<string>(ExcludeTrailingHostPathDelimiter(VOLUME + '\dir\'))
+    .ToBe(VOLUME + '\dir');
   {$ENDIF}
 end;
+
+{$IFDEF MSWINDOWS}
+{ Missing from FPC's Windows unit. }
+function GetVolumeNameForVolumeMountPointW(AMountPoint, AVolumeName: PWideChar;
+  ACapacity: DWORD): BOOL;
+  stdcall; external 'kernel32.dll' name 'GetVolumeNameForVolumeMountPointW';
+{$ENDIF}
+
+{ A volume without a drive letter needs an administrator to make one:
+  scripts/test-cli-permissions.ts does. This volume has one, and every
+  spelling must give the same answer. }
+procedure TFileUtilsTests.TestCanonicalHostPathOfAVolumeNamedByItsGUID;
+{$IFDEF MSWINDOWS}
+const
+  VOLUME_NAME_CAPACITY = 64;
+var
+  Name: array[0..VOLUME_NAME_CAPACITY - 1] of WideChar;
+  Drive, FilePath, RealPath, Root: string;
+begin
+  CreateTempFile('on-the-volume.txt');
+  FilePath := CanonicalHostPath(FTempDir + PathDelim + 'on-the-volume.txt');
+  Drive := IncludeTrailingPathDelimiter(ExtractFileDrive(FilePath));
+  if not GetVolumeNameForVolumeMountPointW(PWideChar(UnicodeString(Drive)),
+     @Name[0], VOLUME_NAME_CAPACITY) then
+    Fail('no volume name for ' + Drive);
+  Root := string(UnicodeString(PWideChar(@Name[0])));
+  Expect<string>(CanonicalHostPath(Root)).ToBe(Drive);
+  { What a walk up from a path in the root directory asks for. }
+  Expect<string>(CanonicalHostPath(ExcludeTrailingPathDelimiter(Root)))
+    .ToBe(Drive);
+  Expect<string>(CanonicalHostPath(Root + Copy(FilePath, Length(Drive) + 1,
+    MaxInt))).ToBe(FilePath);
+  Expect<Integer>(Ord(ResolveHostRealPath(Root + 'goccia-absent\file.txt',
+    RealPath))).ToBe(Ord(hrpMissing));
+  { A device is in no directory. }
+  Expect<Integer>(Ord(ResolveHostRealPath('NUL', RealPath))).ToBe(
+    Ord(hrpMissing));
+end;
+{$ELSE}
+begin
+  Expect<Boolean>(True).ToBe(True);
+end;
+{$ENDIF}
 
 procedure TFileUtilsTests.TestCanonicalHostPathIsUnknownForAMissingPath;
 begin
