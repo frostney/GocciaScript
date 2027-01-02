@@ -4122,7 +4122,9 @@ begin
     if F.CtorUsed then T^.Code[CtorNop] := Ins(opLoadCallee, F.CtorReg, 0, 0);
     if F.NewTargetUsed then
     begin
-      T^.Code[NTNop] := Ins(opLoadNewTarget, F.NewTargetReg, 0, 0);
+      { an async function's frame holds its suspended state there, and only eval code can ask for its new.target }
+      if T^.IsAsync then T^.Code[NTNop] := Ins(opLoadUndef, F.NewTargetReg, 0, 0)
+      else T^.Code[NTNop] := Ins(opLoadNewTarget, F.NewTargetReg, 0, 0);
       T^.NewTargetReg := F.NewTargetReg;
     end;
     while FS.ScopeCount > 0 do
@@ -4661,7 +4663,7 @@ begin
   Result := '';
   Seen := NewNameList;
   try
-    { an async function's promise: no code reads it, and a suspended function does not resume once its register is
+    { an async function's promise: eval code cannot name it, and the function does not resume once its register is
       captured (AsyncStep takes the promise from the saved registers, where a captured one is empty) }
     Seen.Add('%promise');
     { the nearest non-arrow function fills the registers eval code may read: home object, new.target, constructor }
