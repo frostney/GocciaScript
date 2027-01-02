@@ -152,10 +152,10 @@ begin
   if I >= 0 then begin Res := GetSlot(ObjOf(SymbolRegistry), I); Exit(True); end;
   if not NewSymbolOfChecked(K, S) then Exit(False);
   PushRoot(S);
-  AddProperty(ObjOf(SymbolRegistry), K, S, pfDefault);
+  Result := ReserveProperty(ObjOf(SymbolRegistry), K);
+  if Result then AddProperty(ObjOf(SymbolRegistry), K, RootAt(TempTop - 1), pfDefault);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
-  Result := True;
 end;
 
 function SymbolRegistryObject: TValue;

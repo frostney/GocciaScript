@@ -169,7 +169,7 @@ artifacts.
 | `suite.sh` | `suite` | Linux x86-64, with GocciaTestRunner |
 | `engine.sh` | `engine` | Linux x86-64, with the engine's programs built; most tests belong here |
 | `platform-build.sh` | `platform-build` | The runner that builds for one of the other five targets |
-| `platform-library.sh` | `platform-test` | That target's own runner, for C programs that use the shared library |
+| `platform-library.sh` | `platform-test` | That target's own runner, for programs that use the shared library |
 | `platform-test.sh` | `platform-test` | That target's own runner |
 
 A test is one block, at the place where it has to run:

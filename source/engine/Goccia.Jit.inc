@@ -437,7 +437,7 @@ procedure Cvt32ToX(X, R: Integer);                  { cvtsi2sd xmmX, R32 }
 begin JB($F2); JRex(False, X, 0, R); JB($0F); JB($2A); JModRR(X, R); end;
 
 var
-  JitVarVStack, JitVarNurseryStart, JitVarNurseryLimit, JitVarNurseryTop, JitVarArrayIterNext, JitVarGenNext, JitVarGlobalObj, JitVarGLexCells: PtrInt;   { threadvars, as offsets from JitVarBase }
+  JitVarVStack, JitVarNurseryStart, JitVarNurseryLimit, JitVarNurseryEnd, JitVarNurseryTop, JitVarArrayIterNext, JitVarGenNext, JitVarGlobalObj, JitVarGLexCells: PtrInt;   { threadvars, as offsets from JitVarBase }
   JitVarFrames, JitVarFrameTop, JitVarStackTop, JitVarJitDepth, JitVarJitDepthMax, JitVarStackFloor: PtrInt;
   JitVarFrameLimit, JitVarGenYielded, JitVarGenStepRet: PtrInt;
   JitVarCurNewTarget, JitVarNativeData, JitVarNativeSelf, JitVarMegaICTab, JitVarInterrupt, JitVarGCEpoch: PtrInt;
@@ -1114,6 +1114,19 @@ begin
   JccExit(ccE, PC);
 end;
 
+{ the barrier's call for the container in rdi: Remember, or under heap verification RememberStored, which first tests
+  the stored value (in Val, tagged or its bare address). Chosen as the code is emitted, so that code emitted without
+  verification carries no test of it }
+procedure CallRemember(Val: Integer);
+begin
+  if GCVerify then
+  begin
+    MovRR(jSI, Val);
+    CallAbs(@RememberStored);
+  end
+  else CallAbs(@Remember);
+end;
+
 { the write barrier after a store of V (in Val) into the container cell in Cell (rdi-safe registers): an old cell
   not yet remembered that now points into the nursery is remembered }
 procedure Barrier(Cell, Val: Integer);
@@ -1131,11 +1144,11 @@ begin
   MovRVar(jR8, JitVarNurseryStart);
   AluRR($39, jDX, jR8, True);
   L3 := JccFwd(ccB);
-  MovRVar(jR8, JitVarNurseryLimit);
+  MovRVar(jR8, JitVarNurseryEnd);
   AluRR($39, jDX, jR8, True);
   L4 := JccFwd(ccAE);
   MovRR(jDI, Cell);
-  CallAbs(@Remember);
+  CallRemember(Val);
   PatchHere(L1); PatchHere(L2); PatchHere(L3); PatchHere(L4);
 end;
 
@@ -2616,9 +2629,8 @@ begin
     Old := ObjOf(R[A])^.Shape;
     CI := ShapeLookup(Old, Key);
   end;
-  XFastDefProp(R[A], Key, R[(I shr 24) and $FFFF]);
-  Result := True;
-  if (Old = nil) or Old^.IsDict or not IsObject(R[A]) then Exit;
+  Result := XFastDefProp(R[A], Key, R[(I shr 24) and $FFFF]);
+  if not Result or (Old = nil) or Old^.IsDict or not IsObject(R[A]) then Exit;
   O := ObjOf(R[A]);
   NS := O^.Shape;
   if NS^.IsDict then Exit;
@@ -2644,7 +2656,7 @@ begin
   case TOp(I and $FF) of
     opClosure: XFastClosure(Fr, R, A, I shr 40);
     opNewObj: XFastNewObj(R, A, I shr 40);
-    opDefProp: XFastDefProp(R[A], PStr(PtrOf(Fr^.Tpl^.Consts[I shr 40])), R[(I shr 24) and $FFFF]);
+    opDefProp: Exit(XFastDefProp(R[A], PStr(PtrOf(Fr^.Tpl^.Consts[I shr 40])), R[(I shr 24) and $FFFF]));
     opNot: R[A] := MkBool(not ToBool(R[(I shr 24) and $FFFF]));
     opTypeof: R[A] := TypeofValue(R[(I shr 24) and $FFFF]);
   end;
@@ -3042,8 +3054,7 @@ begin
   if IsInt(VB) and (ObjOf(VStack[A])^.OKind = okArray) then
     Exit(SetElemV(VStack[A], VB, VStack[Fr^.Base + Integer(I shr 40)]));
   if not ToPropKey(VB, Key) then Exit(False);
-  DefineOwn(VStack[A], Key, VStack[Fr^.Base + Integer(I shr 40)], pfDefault);
-  Result := True;
+  Result := DefineOwnChecked(VStack[A], Key, VStack[Fr^.Base + Integer(I shr 40)], pfDefault);
 end;
 
 { GetIter (JH_Misc's case on its own: JH_Misc's string temporaries give each of its calls an exception frame) }
@@ -6489,10 +6500,10 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
     AluRR($21, jR9, jAX, True);
     MovRVar(jAX, JitVarNurseryStart);
     AluRR($39, jR9, jAX, True); L3 := JccFwd(ccB);
-    MovRVar(jAX, JitVarNurseryLimit);
+    MovRVar(jAX, JitVarNurseryEnd);
     AluRR($39, jR9, jAX, True); L4 := JccFwd(ccAE);
     MovRR(jDI, jDX);
-    CallAbs(@Remember);
+    CallRemember(jR9);
     PatchHere(L1); PatchHere(L2); PatchHere(L3); PatchHere(L4);
     AluRR($31, jAX, jAX, False);
     AddD(JmpFwd);
@@ -9770,6 +9781,7 @@ begin
   JitVarGLexCells := PtrInt(PtrUInt(@GLexCells) - JitVarBase);
   JitVarNurseryStart := PtrInt(PtrUInt(@NurseryStart) - JitVarBase);
   JitVarNurseryLimit := PtrInt(PtrUInt(@NurseryLimit) - JitVarBase);
+  JitVarNurseryEnd := PtrInt(PtrUInt(@NurseryEnd) - JitVarBase);
   JitVarNurseryTop := PtrInt(PtrUInt(@NurseryTop) - JitVarBase);
   JitVarArrayIterNext := PtrInt(PtrUInt(@ArrayIterNextFn) - JitVarBase);
   JitVarGenNext := PtrInt(PtrUInt(@GenNextFn) - JitVarBase);

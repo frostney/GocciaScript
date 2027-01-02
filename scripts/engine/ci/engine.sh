@@ -40,6 +40,10 @@ scripts/library/install-nim.sh build/nim
 PATH=$PWD/build/nim/bin:$PATH scripts/library/languages-test.sh build/library/package-test/libgoccia-test-linux-x64
 STEP
 
+step "Follow the pages about the shared library, in C, Rust, C# and Nim" <<'STEP'
+PATH=$PWD/build/nim/bin:$PATH scripts/library/guide-test.py build/library/package-test/libgoccia-test-linux-x64
+STEP
+
 step "What a program that uses the shared library is told of an engine fault" <<'STEP'
 lwpt build --mode release goccia-fault-injection
 scripts/library/library-test.sh --faults
@@ -104,6 +108,10 @@ STEP
 
 step "Execution limits" <<'STEP'
 bash scripts/engine/limits-test.sh build/engine/goccia
+STEP
+
+step "The development watchdog prints the frames of the run it ends, and the sampler counts them" <<'STEP'
+bash scripts/engine/watchdog-test.sh build/engine/goccia
 STEP
 
 # it links against the runner's units, as an embedder's sandbox does
@@ -697,9 +705,27 @@ scripts/engine/unit-fpc.sh runner \
 timeout 120 build/promoted-cells-limit-test
 STEP
 
+step "An object of many properties is refused before its tables grow past the memory limit" <<'STEP'
+scripts/engine/unit-fpc.sh runner \
+  -obuild/wide-objects-limit-test scripts/engine/wide-objects-limit-test.pas
+timeout 120 build/wide-objects-limit-test
+STEP
+
 step "A chain of values holds what a plain list of the same operations holds, while the heap collects" <<'STEP'
 scripts/engine/unit-fpc.sh engine -obuild/value-chain-test scripts/engine/value-chain-test.pas
 timeout 120 build/value-chain-test
+STEP
+
+step "Heap verification reports a pointer to a moved nursery cell where it is stored, rooted or scanned" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/gc-verify-stale-test scripts/engine/gc-verify-stale-test.pas
+bash scripts/engine/gc-verify-stale-test.sh build/gc-verify-stale-test
+STEP
+
+step "A failed compile gives back its templates and is not repeated" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/failed-compile-templates-test scripts/engine/failed-compile-templates-test.pas
+timeout 300 build/failed-compile-templates-test
 STEP
 
 step "An embedder keeps compiled modules and a hit runs as a compile from source does" <<'STEP'

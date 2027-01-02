@@ -192,6 +192,27 @@ describe("vi mock registry", () => {
     expect(target.size).toBe(1);
   });
 
+  test("restoreAllMocks restores a method behind a getter and setter, without calling the setter", () => {
+    let read = () => "real";
+    const sets = [];
+    const base = { get read() { return read; }, set read(value) { sets.push(value); read = value; } };
+
+    for (const target of [base, Object.create(base)]) {
+      const own = Object.getOwnPropertyDescriptor(target, "read");
+      const before = target.read;
+      const spy = vi.spyOn(target, "read").mockReturnValue("spied");
+      expect(target.read()).toBe("spied");
+      expect(vi.spyOn(target, "read")).toBe(spy);
+
+      vi.restoreAllMocks();
+
+      expect(target.read).toBe(before);
+      expect(Object.getOwnPropertyDescriptor(target, "read")).toEqual(own);
+      expect(spy).toHaveBeenCalledTimes(1);
+    }
+    expect(sets).toEqual([]);
+  });
+
   test("a vi.fn that is spied on stays the mock it is", () => {
     const bare = vi.fn(() => "bare");
     const holder = { bare };

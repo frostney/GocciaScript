@@ -472,7 +472,8 @@ begin
 end;
 
 { stores the complete descriptor M as an own property of P under Key. False, with its RangeError and nothing changed,
-  when the memory limit refuses the elements an array grows to hold an index past its room }
+  when the memory limit refuses the elements an array grows to hold an index past its room, or what a new property
+  makes a wide object's shape and slots grow by }
 function StoreProperty(O: TValue; Key: PStr; const M: TPropDesc): Boolean;
 var P: PObj; Idx: Int64; S: Integer; V, MV, MG, MS: TValue; Fl: Byte; IsIdx, Extends: Boolean;
 begin
@@ -500,6 +501,16 @@ begin
   begin
     { a default data property on an index: an element }
     if DefineElemRaw(O, Idx, MV) then Exit;
+  end;
+  if PropertyGrows(P) then
+  begin
+    PushRoot(O); PushRoot(MV); PushRoot(MG); PushRoot(MS);
+    Result := ReserveProperty(P, Key);
+    O := RootAt(TempTop - 4);
+    MV := RootAt(TempTop - 3); MG := RootAt(TempTop - 2); MS := RootAt(TempTop - 1);
+    PopRoots(4);
+    if not Result then Exit;
+    P := ObjOf(O);
   end;
   if IsIdx and (Idx < P^.Elements^.Len) then
   begin
@@ -783,7 +794,8 @@ begin
   end;
   MergeDesc(D, Found, Cur, M);
   PushRoot(M.Value); PushRoot(M.Get); PushRoot(M.Set_);
-  { (only an array's growth fails, and no array is mapped: the parameter's store above stands) }
+  { (only an array's growth and a new property's fail; no array is mapped, and a mapped index is no new property: the
+    parameter's store above stands) }
   if not StoreProperty(RootAt(TempTop - 4), Key, M) then begin PopRoots(4); Exit(False); end;
   if Mapped then
   begin
@@ -1066,7 +1078,7 @@ begin
     K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
     if not GetV(RootAt(TempTop - 2), K, V) then begin PopRoots(3); Exit(False); end;
     K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
-    DefineOwn(RootAt(TempTop - 3), K, V, pfDefault);
+    if not DefineOwnChecked(RootAt(TempTop - 3), K, V, pfDefault) then begin PopRoots(3); Exit(False); end;
   end;
   PopRoots(3);
   Result := True;
@@ -1114,7 +1126,7 @@ begin
     K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
     if not GetV(RootAt(TempTop - 2), K, V) then begin PopRoots(4); Exit(False); end;
     K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
-    DefineOwn(RootAt(TempTop - 3), K, V, pfDefault);
+    if not DefineOwnChecked(RootAt(TempTop - 3), K, V, pfDefault) then begin PopRoots(4); Exit(False); end;
   end;
   PopRoots(4);
   Result := True;
@@ -1527,7 +1539,7 @@ begin
     if not GetOwnPropertyV(RootAt(TempTop - 3), K, D, Found) then begin PopRoots(3); Exit(False); end;
     if not Found then Continue;
     DO_ := FromPropertyDescriptor(D, True);
-    DefineOwn(RootAt(TempTop - 1), K, DO_, pfDefault);
+    if not DefineOwnChecked(RootAt(TempTop - 1), K, DO_, pfDefault) then begin PopRoots(3); Exit(False); end;
   end;
   Res := RootAt(TempTop - 1);
   PopRoots(3);
@@ -1776,8 +1788,7 @@ end;
 function DeletePropertyV(O: TValue; Key: PStr; var Ok: Boolean): Boolean;
 begin
   if ObjOf(O)^.OKind = okProxy then Exit(ProxyDelete(O, Key, Ok));
-  Ok := DeleteIfConfigurable(ObjOf(O), Key);
-  Result := True;
+  Result := DeleteOrdinary(O, Key, Ok);
 end;
 
 { 28.1.4 Reflect.deleteProperty }

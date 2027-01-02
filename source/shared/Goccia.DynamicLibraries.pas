@@ -24,7 +24,11 @@ const
   NilHandle = TLibHandle(0);
 
 function LoadLibrary(const APath: string): TLibHandle;
-{ Why the last LoadLibrary on this thread gave NilHandle, in the platform's
+{ LoadLibrary for an absolute APath. On Windows what the library needs is looked
+  for in its own directory first; elsewhere this is LoadLibrary, as a library
+  names those directories itself. }
+function LoadLibraryWithNeighbours(const APath: string): TLibHandle;
+{ Why the last load on this thread gave NilHandle, in the platform's
   words; '' when it does not say. Ask before any other call to the loader. }
 function LoadLibraryError: string;
 procedure UnloadLibrary(const AHandle: TLibHandle);
@@ -66,17 +70,30 @@ begin
   {$ENDIF}
 end;
 
+function LoadLibraryWithNeighbours(const APath: string): TLibHandle;
+begin
+  {$IF DEFINED(MSWINDOWS) AND NOT DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
+  Result := TLibHandle(LoadLibraryExW(PWideChar(UnicodeString(APath)), 0,
+    LOAD_WITH_ALTERED_SEARCH_PATH));
+  { That looks in the library's directory in place of the program's, where the
+    plain load still finds what the library needs. }
+  if (Result <> NilHandle) or (GetLastError <> ERROR_MOD_NOT_FOUND) then
+    Exit;
+  {$IFEND}
+  Result := LoadLibrary(APath);
+end;
+
 function LoadLibraryError: string;
 begin
-  {$IFDEF GOCCIA_NO_DYNAMIC_LIBRARIES}
+  {$IF DEFINED(GOCCIA_NO_DYNAMIC_LIBRARIES)}
   Result := '';
+  {$ELSEIF DEFINED(MSWINDOWS)}
+  { not GetLoadErrorStr, which gives nothing for a message with a placeholder,
+    as that of a library for another processor }
+  Result := Trim(SysErrorMessage(GetLastError));
   {$ELSE}
-    {$IFDEF FPC}
-    Result := Trim(UTF8ToString(RawByteString(DynLibs.GetLoadErrorStr)));
-    {$ELSE}
-    Result := Trim(SysErrorMessage(GetLastError));
-    {$ENDIF}
-  {$ENDIF}
+  Result := Trim(UTF8ToString(RawByteString(DynLibs.GetLoadErrorStr)));
+  {$IFEND}
 end;
 
 procedure UnloadLibrary(const AHandle: TLibHandle);

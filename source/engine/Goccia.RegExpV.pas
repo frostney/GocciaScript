@@ -188,12 +188,14 @@ begin
   Result := MkPtr(O);
 end;
 
-{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message. LimitIsError: see
-  Goccia.VM's RegExpValidateHook }
-function ValidateLiteral(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message. LimitIsError and
+  Transient: see Goccia.VM's RegExpValidateHook }
+function ValidateLiteral(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+  out Transient: Boolean): UnicodeString;
 var C: PCompiled; Canon, Shown: UnicodeString; Refusal: ExceptClass;
 begin
   Result := '';
+  Transient := False;
   Refusal := nil;
   { the literal is created with its flags in the order dgimsuvy (opRegExp keeps them as a bitmask), so it is compiled
     and cached under that string; flags that are not each one of dgimsuvy once keep their own order, for the error }
@@ -209,6 +211,7 @@ begin
       Exit('');
     end;
   end;
+  Transient := Refusal.InheritsFrom(EOutOfMemory) or Refusal.InheritsFrom(ERegExpStackLimit);
   { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
     the order dgimsuvy: opRegExp keeps only which flags are set) }
   Shown := 'Invalid regular expression: /' + Pattern + '/';
@@ -563,7 +566,8 @@ begin
 end;
 
 { the groups object of the current match (22.2.7.2 steps 33-34): a name shared by several groups gets the
-  value of the one that participated. False with the memory limit's RangeError when a group's copy does not fit }
+  value of the one that participated. False with the memory limit's RangeError when a group's copy, or its property,
+  does not fit }
 function GroupsObject(Sc: TRegexMatcher; S: PStr; Indices: TValue; out Res: TValue): Boolean;
 var G: PObj; NG: TGocciaRegExpNamedGroups; I, K: Integer; V: TValue; Seen: array of PStr; Key: PStr;
   Dup: Boolean;
@@ -587,7 +591,12 @@ begin
       Res := VUndefined;
       Exit(False);
     end;
-    DefineOwn(RootAt(TempTop - 1), Key, V, pfDefault);
+    if not DefineOwnChecked(RootAt(TempTop - 1), Key, V, pfDefault) then
+    begin
+      PopRoots(3);
+      Res := VUndefined;
+      Exit(False);
+    end;
     if V <> VUndefined then
     begin
       SetLength(Seen, Length(Seen) + 1);
@@ -1494,7 +1503,11 @@ begin
             if Caps[I * (N + 1) * 2 + NG[G].Index * 2] < 0 then Continue;
           end;
           GV := RootAt(TempTop - 1 - (N + 1) + NG[G].Index);
-          DefineOwn(RootAt(TempTop - 1), Key, GV, pfDefault);
+          if not DefineOwnChecked(RootAt(TempTop - 1), Key, GV, pfDefault) then
+          begin
+            PopRoots(Rooted);
+            Exit(False);
+          end;
         end;
       end;
       for G := 0 to N do CallArgs[G] := RootAt(TempTop - Rooted + G);

@@ -7,9 +7,17 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
 
-  <!-- GOCCIA_DIR names the unpacked package. The library goes beside the program, where .NET looks for it -->
+  <!-- GOCCIA_DIR names the unpacked package. The library goes beside the program, where .NET looks for it. On Windows
+       it needs the name that Goccia.cs has, and the libraries with the data for Intl beside it -->
   <ItemGroup>
-    <None Include="$(GOCCIA_DIR)/lib/libgoccia.so" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(GOCCIA_DIR)/lib/libgoccia.so" Condition="$([MSBuild]::IsOSPlatform('Linux'))"
+          CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(GOCCIA_DIR)/lib/libgoccia.dylib" Condition="$([MSBuild]::IsOSPlatform('OSX'))"
+          CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(GOCCIA_DIR)/bin/goccia-1.dll" Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+          Link="goccia.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(GOCCIA_DIR)/bin/icu*.dll" Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+          CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 
 </Project>

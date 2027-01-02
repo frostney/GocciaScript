@@ -18,7 +18,7 @@ and a run can be made deterministic, with a fixed clock and seeded randomness.
 The host is a FreePascal application
 ([Embedding the Engine](docs/embedding.md)), or a program in C or a language that
 calls C, through
-[the shared library](docs/installation.md#the-shared-library).
+[the shared library](docs/libgoccia.md).
 
 [![test262 tests passing on main, live from the compatibility dashboard](https://img.shields.io/endpoint?url=https%3A%2F%2Fwww.gocciascript.dev%2Fapi%2Ftest262%2Fbadge)](https://www.gocciascript.dev/compatibility)
 [![CI](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml)
@@ -104,6 +104,11 @@ refused, and the host resumes by replay instead; a run paused at a checkpoint
 still holds pending promises with no codec, so its snapshot is refused today
 ([Heap Snapshots](docs/heap-snapshots.md)). See
 [Embedding the Engine](docs/embedding.md).
+
+A program in C, Rust, C# or another language that calls C uses `libgoccia`, the
+engine as a shared library.
+[Your First Program with libgoccia](docs/libgoccia-tutorial.md) goes from the
+download to a script that calls a function of the program.
 
 An engine starts with the recommended language profile and without dynamic code
 generation. A host changes that with a few knobs, one by one; there are no
@@ -653,6 +658,9 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Adding Built-in Types](docs/adding-built-in-types.md) | Step-by-step guide for adding new built-in types |
 | [Adding a `goccia:` Module](docs/adding-host-modules.md) | One worked example of a module that scripts import, from its natives to its tests |
 | [Embedding the Engine](docs/embedding.md) | Embedding GocciaScript in FreePascal applications |
+| [Your First Program with libgoccia](docs/libgoccia-tutorial.md) | From the download of the shared library to a script that calls a function of your C program, and the same in Rust, C# and Nim |
+| [Embedding with libgoccia](docs/libgoccia.md) | Hosts in C and languages that call C: ownership, errors, threads, async programs, limits, permissions, modules, unloading and versions |
+| [libgoccia Reference](docs/libgoccia-reference.md) | Every type, constant and function of the shared library, generated with its header |
 | [Raw Engine Values](docs/raw-values.md) | Pascal code on the engine's own values: rooting, natives, shared bytes, closures |
 | [Heap Snapshots](docs/heap-snapshots.md) | Writing and restoring heaps, the pause checkpoint, codecs, and `--heap-snapshots` test diagnostics |
 | [Module Resolution](docs/module-resolution.md) | Resolution order, opt-in `node_modules` lookup, and the deviations from Node |

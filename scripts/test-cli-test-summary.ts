@@ -631,13 +631,13 @@ function verifyAsyncSuites(binary: string, tmp: string): void {
       "await Promise.all([runTests(), runTests()]);",
     ] },
     // timers that keep registering suites spend one limit for the whole collection, which then ends; the one left
-    // queued calls describe in the first test's time, which refuses it as Vitest does
+    // queued calls describe while the test waits, which refuses it as Vitest does
     { name: "suite-chain.js", options: [], passed: "1 (100.00%)",
       summary: "Uncaught exception outside a test: Error: Calling the suite function inside test function is not allowed. It can be only called at the top level or inside another suite function.", source: [
       "let n = 0;",
       'const make = () => { n++; describe("d" + n, () => { setTimeout(make, 1); }); };',
       "make();",
-      'test("x", () => { expect(n).toBeGreaterThan(1); expect(n).toBeLessThan(10010); });',
+      'test("x", async () => { expect(n).toBeGreaterThan(1); expect(n).toBeLessThan(10010); await new Promise((r) => setTimeout(r, 5)); });',
     ] },
     // a file that awaits its own runTests() as it loads: a suite or a test that waits on what nothing can settle fails
     // alone and the file goes on, as in the runner's own pass; one that awaits an interval's tick gets it

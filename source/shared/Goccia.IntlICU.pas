@@ -421,6 +421,7 @@ uses
   Goccia.BCP47,
   Goccia.DynamicLibraries,
   Goccia.ICU,
+  Goccia.NumberBits,
   Goccia.NumericText,
   Goccia.TextEncoding,
   Goccia.ThreadCleanupRegistry,
@@ -1390,6 +1391,17 @@ begin
 end;
 
 { AParts has room for one more after ACount }
+procedure AddFormatPart(var AParts: TIntlFormatPartArray;
+  var ACount: Integer; const APartType, AValue, ASource: string);
+begin
+  AParts[ACount].PartType := APartType;
+  AParts[ACount].Value := AValue;
+  AParts[ACount].Source := ASource;
+  AParts[ACount].UnitIdentifier := '';
+  Inc(ACount);
+end;
+
+{ adds the text to the last part when that is of the same type and source }
 procedure AppendFormatPart(var AParts: TIntlFormatPartArray;
   var ACount: Integer; const APartType, AValue, ASource: string);
 var
@@ -1398,16 +1410,9 @@ begin
   Index := ACount - 1;
   if (Index >= 0) and (AParts[Index].PartType = APartType) and
      (AParts[Index].Source = ASource) then
-  begin
-    AParts[Index].Value := AParts[Index].Value + AValue;
-    Exit;
-  end;
-
-  AParts[ACount].PartType := APartType;
-  AParts[ACount].Value := AValue;
-  AParts[ACount].Source := ASource;
-  AParts[ACount].UnitIdentifier := '';
-  Inc(ACount);
+    AParts[Index].Value := AParts[Index].Value + AValue
+  else
+    AddFormatPart(AParts, ACount, APartType, AValue, ASource);
 end;
 
 { ASpans grows ahead of ACount: whoever collects the spans cuts it to ACount }
@@ -1664,7 +1669,7 @@ function BuildPartsFromFieldSpans(const AFormatted: string;
 var
   Starts, FieldSpans, RangeSpans: TIndexArray;
   I, Count: Integer;
-  Value, Source: string;
+  PartType, Value, Source: string;
 begin
   Starts := SegmentStarts(ASpans, Length(AFormatted));
   FieldSpans := ContainingSpans(ASpans, SpansByLength(ASpans), AFieldCategory,
@@ -1687,8 +1692,13 @@ begin
           1: Source := 'endRange';
         end;
     end;
-    AppendFormatPart(AParts, Count,
-      SegmentPartType(ASpans, FieldSpans[I], Value, AMapper), Value, Source);
+    PartType := SegmentPartType(ASpans, FieldSpans[I], Value, AMapper);
+    // two items of a list with nothing between them are two parts
+    if (PartType = 'element') and (I > 0) and
+       (FieldSpans[I] <> FieldSpans[I - 1]) then
+      AddFormatPart(AParts, Count, PartType, Value, Source)
+    else
+      AppendFormatPart(AParts, Count, PartType, Value, Source);
   end;
   SetLength(AParts, Count);
   Result := True;
@@ -2482,7 +2492,8 @@ begin
     Result := Result + '/w';
 end;
 
-function BuildNumberSkeleton(const AOptions: TIntlNumberFormatOptions): string;
+function BuildNumberSkeleton(const AOptions: TIntlNumberFormatOptions;
+  const AIsHundredfold: Boolean = False): string;
 begin
   Result := '';
 
@@ -2490,7 +2501,8 @@ begin
     insPercent:
     begin
       AddSkeletonToken(Result, 'percent');
-      AddSkeletonToken(Result, 'scale/100');
+      if not AIsHundredfold then
+        AddSkeletonToken(Result, 'scale/100');
     end;
     insCurrency:
     begin
@@ -2538,12 +2550,22 @@ begin
     inugAlways: AddSkeletonToken(Result, 'group-on-aligned');
   end;
 
-  case AOptions.SignDisplay of
-    insdNever: AddSkeletonToken(Result, 'sign-never');
-    insdAlways: AddSkeletonToken(Result, 'sign-always');
-    insdExceptZero: AddSkeletonToken(Result, 'sign-except-zero');
-    insdNegative: AddSkeletonToken(Result, 'sign-negative');
-  end;
+  if (AOptions.Style = insCurrency) and
+     (AOptions.CurrencySign = incsAccounting) then
+    case AOptions.SignDisplay of
+      insdAuto: AddSkeletonToken(Result, 'sign-accounting');
+      insdNever: AddSkeletonToken(Result, 'sign-never');
+      insdAlways: AddSkeletonToken(Result, 'sign-accounting-always');
+      insdExceptZero: AddSkeletonToken(Result, 'sign-accounting-except-zero');
+      insdNegative: AddSkeletonToken(Result, 'sign-accounting-negative');
+    end
+  else
+    case AOptions.SignDisplay of
+      insdNever: AddSkeletonToken(Result, 'sign-never');
+      insdAlways: AddSkeletonToken(Result, 'sign-always');
+      insdExceptZero: AddSkeletonToken(Result, 'sign-except-zero');
+      insdNegative: AddSkeletonToken(Result, 'sign-negative');
+    end;
 
   case AOptions.RoundingMode of
     inrmCeil: AddSkeletonToken(Result, 'rounding-mode-ceiling');
@@ -3031,6 +3053,28 @@ begin
     NormalizeICUNumberFormatParts(ALocale, NumberValue, AOptions, AParts);
 end;
 
+function DoubleToDecimal(const AValue: Double): string;
+begin
+  // ToString drops the sign of negative zero
+  if IsNegativeZero(AValue) then
+    Exit('-0');
+  Result := NumberToString(AValue);
+end;
+
+function HundredfoldDecimal(const ADecimal: string): string;
+var
+  ExponentAt: Integer;
+begin
+  if (ADecimal = '0') or (ADecimal = '-0') or
+     (Pos('Infinity', ADecimal) > 0) then
+    Exit(ADecimal);
+  ExponentAt := Pos('E', UpperCase(ADecimal));
+  if ExponentAt = 0 then
+    Exit(ADecimal + 'E2');
+  Result := Copy(ADecimal, 1, ExponentAt) +
+    IntToStr(StrToInt64(Copy(ADecimal, ExponentAt + 1, MaxInt)) + 2);
+end;
+
 function TryICUFormatNumberRangeInternal(const ALocale: string;
   AUseDecimal: Boolean; AStartDouble, AEndDouble: Double;
   const AStartDecimal, AEndDecimal: string; const AOptions: TIntlNumberFormatOptions;
@@ -3042,10 +3086,32 @@ var
   LocaleBytes, StartBytes, EndBytes: TBytes;
   Formatter, RangeResult, FormattedValue: Pointer;
   StartNumber, EndNumber: Double;
+  StartDecimal, EndDecimal: string;
+  IsPercent, UseDecimal: Boolean;
 begin
   Result := False;
   AFormatted := '';
   SetLength(AParts, 0);
+
+  // ICU 74 applies a skeleton's scale/100 twice when both ends give the same text, so ICU gets the ends of a percent
+  // range already multiplied, as decimals, which keep every digit
+  IsPercent := AOptions.Style = insPercent;
+  UseDecimal := AUseDecimal or IsPercent;
+  if AUseDecimal then
+  begin
+    StartDecimal := AStartDecimal;
+    EndDecimal := AEndDecimal;
+  end
+  else if IsPercent then
+  begin
+    StartDecimal := DoubleToDecimal(AStartDouble);
+    EndDecimal := DoubleToDecimal(AEndDouble);
+  end;
+  if IsPercent then
+  begin
+    StartDecimal := HundredfoldDecimal(StartDecimal);
+    EndDecimal := HundredfoldDecimal(EndDecimal);
+  end;
 
   if not EnsureLoaded or
      not Assigned(IntlFunctions.UnumrfOpenForSkeletonWithCollapseAndIdentityFallback) or
@@ -3054,12 +3120,12 @@ begin
      not Assigned(IntlFunctions.UnumrfClose) or
      not Assigned(IntlFunctions.UnumrfCloseResult) then
     Exit;
-  if AUseDecimal and not Assigned(IntlFunctions.UnumrfFormatDecimalRange) then
+  if UseDecimal and not Assigned(IntlFunctions.UnumrfFormatDecimalRange) then
     Exit;
-  if (not AUseDecimal) and not Assigned(IntlFunctions.UnumrfFormatDoubleRange) then
+  if (not UseDecimal) and not Assigned(IntlFunctions.UnumrfFormatDoubleRange) then
     Exit;
 
-  Skeleton := string(BuildNumberSkeleton(AOptions));
+  Skeleton := string(BuildNumberSkeleton(AOptions, IsPercent));
   if not TryEncodeASCIIBytes(ALocale, LocaleBytes) then
     Exit;
   Status := ICU_SUCCESS;
@@ -3077,10 +3143,10 @@ begin
       Exit;
     try
       Status := ICU_SUCCESS;
-      if AUseDecimal then
+      if UseDecimal then
       begin
-        if not TryEncodeASCIIBytes(AStartDecimal, StartBytes) or
-           not TryEncodeASCIIBytes(AEndDecimal, EndBytes) then
+        if not TryEncodeASCIIBytes(StartDecimal, StartBytes) or
+           not TryEncodeASCIIBytes(EndDecimal, EndBytes) then
           Exit;
         IntlFunctions.UnumrfFormatDecimalRange(Formatter,
           BytePointer(StartBytes), Length(StartBytes) - 1,
