@@ -56,7 +56,9 @@ spelling, as before, and so is a path that cannot be opened.
   That was so before for a letter that changes.
 - A volume that is mounted in a folder of a volume without a letter has its own GUID, so it is not below that folder: to a
   scope the mount folder is a link, like a junction.
-
+- On a share the server follows a junction, and the client sees only the share. For a junction in a shared folder that leads
+  to another volume of the server, Windows reports the path through the share and has no other form, so a grant of the
+  share covers it, as before. A directory link is followed by the client and is judged by its target.
 - The device form is not tested: no CI runner has a file system that needs it.
 
 Alternatives considered:
