@@ -903,11 +903,17 @@ const
     '  // the depth a URL prints as URL {} and a URLSearchParams as [Object], as Node''s do; a Headers prints whole. A URL''s'#10 +
     '  // parts print from depth 0 again, as Node''s own util.inspect of them does'#10 +
     '  const VIEWS = [], VIEW_URL = 0, VIEW_PARAMS = 1, VIEW_HEADERS = 2;'#10 +
-    '  shared.consoleView = (test, view) => append(VIEWS, [test, view]);'#10 +
+    '  // (a class''s build that ran out of memory after this runs again: its view takes the first one''s place)'#10 +
+    '  shared.consoleView = (name, test, view) => {'#10 +
+    '    let i = 0;'#10 +
+    '    while (i < VIEWS.length && VIEWS[i][0] !== name) i++;'#10 +
+    '    if (i === VIEWS.length) append(VIEWS, [name, test, view]);'#10 +
+    '    else VIEWS[i] = [name, test, view];'#10 +
+    '  };'#10 +
     '  function renderView(v, ctor, tag, depth, kinds) {'#10 +
     '    for (let i = 0; i < VIEWS.length; i++) {'#10 +
-    '      if (!VIEWS[i][0](v)) continue;'#10 +
-    '      const parts = VIEWS[i][1](v), kind = parts[0], list = parts[1];'#10 +
+    '      if (!VIEWS[i][1](v)) continue;'#10 +
+    '      const parts = VIEWS[i][2](v), kind = parts[0], list = parts[1];'#10 +
     '      // (Node names a Headers so whatever its class, and the others by their class)'#10 +
     '      const name = kind === VIEW_HEADERS ? ''Headers'' : ctor !== null ? ctor : kind === VIEW_URL ? ''URL'' : ''URLSearchParams'';'#10 +
     '      if (depth >= DEPTH && kind !== VIEW_HEADERS) {'#10 +
