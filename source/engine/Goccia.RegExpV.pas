@@ -193,12 +193,14 @@ begin
   Result := MkPtr(O);
 end;
 
-{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message. LimitIsError: see
-  Goccia.VM's RegExpValidateHook }
-function ValidateLiteral(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message. LimitIsError and
+  Transient: see Goccia.VM's RegExpValidateHook }
+function ValidateLiteral(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+  out Transient: Boolean): UnicodeString;
 var C: PCompiled; Canon, Shown: UnicodeString; Refusal: ExceptClass;
 begin
   Result := '';
+  Transient := False;
   Refusal := nil;
   { the literal is created with its flags in the order dgimsuvy (opRegExp keeps them as a bitmask), so it is compiled
     and cached under that string; flags that are not each one of dgimsuvy once keep their own order, for the error }
@@ -214,6 +216,7 @@ begin
       Exit('');
     end;
   end;
+  Transient := Refusal.InheritsFrom(EOutOfMemory) or Refusal.InheritsFrom(ERegExpStackLimit);
   { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
     the order dgimsuvy: opRegExp keeps only which flags are set) }
   Shown := 'Invalid regular expression: /' + Pattern + '/';

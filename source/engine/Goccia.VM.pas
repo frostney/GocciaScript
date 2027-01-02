@@ -247,8 +247,10 @@ threadvar
   GenYielded: Boolean;
   RegExpCreateHook: function(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
   { Goccia.RegExpV: the early-error check of a regular expression literal ('' when valid). LimitIsError: a size, a
-    nesting depth or a memory limit that the literal's compile meets is an error too }
-  RegExpValidateHook: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+    nesting depth or a memory limit that the literal's compile meets is an error too. Transient: the failure is not
+    the literal's, but want of memory or of native stack, and a later check may pass }
+  RegExpValidateHook: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+    out Transient: Boolean): UnicodeString;
   { compiles a lazy template (TFuncTemplate.Lazy, Goccia.Lazy) before its first frame; False with an exception pending }
   LazyCompileHook: function(T: PFuncTemplate): Boolean;
   InjectThrow: Boolean;
@@ -1144,7 +1146,8 @@ procedure InlinedFrame(I, J: Integer; out Closure: TValue; out Tpl: PFuncTemplat
 
 { calls of this unit's procedural threadvars through a local copy (see the implementation's note) }
 function CallLazyCompileHook(T: PFuncTemplate): Boolean;
-function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+  out Transient: Boolean): UnicodeString;
 
 implementation
 
@@ -1166,11 +1169,14 @@ begin
   Result := H(T);
 end;
 
-function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
-var H: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+  out Transient: Boolean): UnicodeString;
+var
+  H: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+    out Transient: Boolean): UnicodeString;
 begin
   H := RegExpValidateHook;
-  Result := H(Pattern, Flags, LimitIsError);
+  Result := H(Pattern, Flags, LimitIsError, Transient);
 end;
 
 function CallRegExpCreateHook(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
@@ -3988,7 +3994,7 @@ end;
 {$I Goccia.GCLive.inc}
 
 procedure ScanRoots;
-var I: Integer;
+var I, J: Integer;
 begin
   ClearDeadPastStackTop;
   GCClearDead;
@@ -4001,6 +4007,17 @@ begin
     for I := 0 to ExtraRootCount - 1 do CheckRoot(ExtraRoots[I]^, 'extra', I);
     for I := 0 to TempTop - 1 do CheckRoot(TempRoots[I], 'temp', I);
     CheckRoot(GlobalObj, 'global', 0);
+    for I := 0 to GLexCount - 1 do CheckRoot(GLexCells[I], 'global lexical', I);
+    for I := 0 to High(RealmValSlots) do CheckRoot(RealmValSlots[I]^, 'realm slot', I);
+    for J := 0 to High(Realms) do
+      if J <> CurRealm then
+      begin
+        for I := 0 to High(Realms[J].Vals) do CheckRoot(Realms[J].Vals[I], 'realm value', I);
+        for I := 0 to Realms[J].GLexCount - 1 do CheckRoot(Realms[J].GLexCells[I], 'realm global lexical', I);
+      end;
+    CheckRoot(Pending, 'pending', 0);
+    CheckRoot(CurNewTarget, 'new.target', 0);
+    CheckRoot(ConstructNT, 'construct new.target', 0);
   end;
   for I := 0 to StackTop - 1 do GCVisit(VStack[I]);
   for I := 0 to FrameTop - 1 do
