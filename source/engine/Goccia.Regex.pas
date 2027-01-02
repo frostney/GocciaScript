@@ -100,7 +100,9 @@ type
     FFirst: array[0..7] of UInt32;
     FFirstScan: TScanSet;            { FFirst, as a scan reads it }
     FPrefix: UnicodeString;          { what every match starts with, '' when that is not known }
-    FPrefixPair: Int64;              { its first two code units as they stand in the subject, -1 when it has fewer }
+    { the first four code units of FPrefix as they stand in the subject, or the two or three it has, and the bits that
+      hold them; the mask is 0 when it has fewer than two }
+    FPrefixHead, FPrefixMask: UInt64;
     FUseBits: Boolean;               { the current subject uses the bit-set memo }
     FStride: Integer;
     FEmpty: Boolean;
@@ -178,6 +180,8 @@ const
   NEAR_UNITS = 8;
   { the longest text every match has to start with that is compared before an attempt }
   MAX_PREFIX = 32;
+  { the code units of it that one comparison reads }
+  HEAD_UNITS = 4;
 
 const
   MIN_STEP_LIMIT = 10000000;
@@ -1703,7 +1707,8 @@ var Seen: array of Boolean; Paths: TPathsToFollow; I: Integer;
     end;
   end;
 begin
-  FPrefixPair := -1;
+  FPrefixHead := 0;
+  FPrefixMask := 0;
   FFirstOn := False;
   FFirstHigh := False;
   FillChar(FFirst, SizeOf(FFirst), 0);
@@ -1735,7 +1740,12 @@ begin
     Exit;
   end;
   FPrefix := TextFrom(0);
-  if Length(FPrefix) >= 2 then FPrefixPair := Unaligned(PUInt32(PWideChar(FPrefix))^);
+  if Length(FPrefix) >= 2 then
+  begin
+    I := Min(Length(FPrefix), HEAD_UNITS) * SizeOf(WideChar);
+    Move(PWideChar(FPrefix)^, FPrefixHead, I);
+    FillChar(FPrefixMask, I, $FF);
+  end;
   for I := 0 to $FF do FFirstScan.Has[I] := ((FFirst[I shr 5] shr (I and 31)) and 1) <> 0;
   if FFirstHigh then FFirstScan.High := shAll else FFirstScan.High := shNone;
   ListScanValues(FFirstScan);
@@ -2172,22 +2182,30 @@ end;
 { the first position at or after P where an attempt can succeed; FLen + 1 when there is none, or when the thread's
   Interrupt stopped the search on the way there (FErr) }
 function TRegexMatcher.Candidate(P: Integer): Integer;
-var Near, Last: Integer; U, Pair: Cardinal; Possible: Boolean;
+var Near, Last: Integer; U: Cardinal; Head, Mask: UInt64; Possible: Boolean;
 begin
   if FAnchor = 2 then Exit(ScanToCandidate(P));
   if not FFirstOn then Exit(P);
   { often one of the next positions can start a match, sooner than a scan pays off }
   Near := P + NEAR_UNITS;
-  if FPrefixPair >= 0 then
+  if FPrefixMask <> 0 then
   begin
-    { the attempt compares the rest of the prefix }
-    Pair := Cardinal(FPrefixPair);
-    Last := FLen - 1;
-    while P < Last do
+    { an attempt costs much more than to compare the prefix }
+    Head := FPrefixHead;
+    Mask := FPrefixMask;
+    Last := FLen - HEAD_UNITS;
+    while P <= Last do
     begin
-      if Unaligned(PUInt32(FIn + P)^) = Pair then Exit(P);
+      if (UnitsAt(FIn + P) and Mask = Head) and
+         ((Length(FPrefix) <= HEAD_UNITS) or StartsWith(FPrefix, P)) then Exit(P);
       Inc(P);
       if P = Near then Exit(ScanToCandidate(P));
+    end;
+    { the last positions, where fewer than four code units are left }
+    while P + Length(FPrefix) <= FLen do
+    begin
+      if StartsWith(FPrefix, P) then Exit(P);
+      Inc(P);
     end;
     Exit(FLen + 1);
   end;
