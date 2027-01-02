@@ -71,41 +71,44 @@ begin
   Result := Assigned(APtr);
 end;
 
-function TryLoadFunctions: Boolean;
+function LoadFunctions: Boolean;
 var
   S: Pointer;
 begin
+  Result := False;
+
+  if not ICULibraryAvailable then
+    Exit;
+
+  if not LoadSymbol('uset_openEmpty', S) then Exit;
+  FnOpenEmpty := TUsetOpenEmpty(S);
+
+  if not LoadSymbol('uset_applyPropertyAlias', S) then Exit;
+  FnApplyPropertyAlias := TUsetApplyPropertyAlias(S);
+
+  if not LoadSymbol('uset_getItemCount', S) then Exit;
+  FnGetItemCount := TUsetGetItemCount(S);
+
+  if not LoadSymbol('uset_getItem', S) then Exit;
+  FnGetItem := TUsetGetItem(S);
+
+  if not LoadSymbol('uset_close', S) then Exit;
+  FnClose := TUsetClose(S);
+
+  Result := True;
+end;
+
+function TryLoadFunctions: Boolean;
+begin
   CriticalSectionEnter(InitLock);
   try
-    if LoadAttempted then
+    if not LoadAttempted then
     begin
-      Result := LoadSucceeded;
-      Exit;
+      LoadSucceeded := LoadFunctions;
+      // last: a load that memory ran out in is no answer, and the next use tries again
+      LoadAttempted := True;
     end;
-
-    LoadAttempted := True;
-    Result := False;
-
-    if not ICULibraryAvailable then
-      Exit;
-
-    if not LoadSymbol('uset_openEmpty', S) then Exit;
-    FnOpenEmpty := TUsetOpenEmpty(S);
-
-    if not LoadSymbol('uset_applyPropertyAlias', S) then Exit;
-    FnApplyPropertyAlias := TUsetApplyPropertyAlias(S);
-
-    if not LoadSymbol('uset_getItemCount', S) then Exit;
-    FnGetItemCount := TUsetGetItemCount(S);
-
-    if not LoadSymbol('uset_getItem', S) then Exit;
-    FnGetItem := TUsetGetItem(S);
-
-    if not LoadSymbol('uset_close', S) then Exit;
-    FnClose := TUsetClose(S);
-
-    LoadSucceeded := True;
-    Result := True;
+    Result := LoadSucceeded;
   finally
     CriticalSectionLeave(InitLock);
   end;

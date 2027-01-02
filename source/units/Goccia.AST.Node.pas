@@ -8,6 +8,7 @@ uses
   Classes,
   Generics.Collections,
 
+  Goccia.Coverage.Hints,
   Goccia.SourceSpan;
 
 type
@@ -62,7 +63,6 @@ type
     class function NewInstance: TObject; override;
     procedure FreeInstance; override;
     procedure AfterConstruction; override;
-    procedure BeforeDestruction; override;
   end;
 
   { Owns the AST objects of one parse. Freeing it frees every object still in
@@ -369,6 +369,7 @@ type
     FHasTopLevelAwait: Boolean;
     FHoldsUnrunCode: Boolean;
     FDirectEvalUsage: TGocciaDirectEvalUsage;
+    FCoverageHints: TGocciaCoverageHints;
     FNodeArena: TGocciaASTArena;
   public
     property NodeArena: TGocciaASTArena read FNodeArena;
@@ -392,6 +393,10 @@ type
       write FHoldsUnrunCode;
     property DirectEvalUsage: TGocciaDirectEvalUsage read FDirectEvalUsage
       write FDirectEvalUsage;
+    { The comments that leave code out of the coverage, when the parse was to
+      collect them: a run with coverage. }
+    property CoverageHints: TGocciaCoverageHints read FCoverageHints
+      write FCoverageHints;
   end;
 
 { Reports a recorded leaf part, if the parser recorded one. }
@@ -645,6 +650,10 @@ end;
 
 procedure TGocciaASTObject.FreeInstance;
 begin
+  // Here and not in BeforeDestruction, which an object whose constructor
+  // raised an exception is freed without.
+  if Assigned(FArena) then
+    FArena.Forget(Self);
   if FInArenaMemory then
     CleanupInstance
   else
@@ -658,13 +667,6 @@ begin
   // a chunk joins here.
   if (not FInArenaMemory) and Assigned(GActiveASTArena) and JoinsArena then
     GActiveASTArena.Adopt(Self);
-end;
-
-procedure TGocciaASTObject.BeforeDestruction;
-begin
-  if Assigned(FArena) then
-    FArena.Forget(Self);
-  inherited;
 end;
 
 { TGocciaASTArena }
@@ -714,6 +716,9 @@ var
   I: Integer;
   AObject: TGocciaASTObject;
 begin
+  // Create that found no memory for the list
+  if not Assigned(FObjects) then
+    Exit;
   for I := 0 to FObjects.Count - 1 do
   begin
     AObject := TGocciaASTObject(FObjects[I]);

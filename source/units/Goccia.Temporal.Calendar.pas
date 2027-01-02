@@ -388,8 +388,9 @@ begin
   try
     if not CalendarICULoadAttempted then
     begin
-      CalendarICULoadAttempted := True;
       CalendarICUAvailable := TryLoadCalendarICU(CalendarICU);
+      // last: a load that memory ran out in is no answer, and the next use tries again
+      CalendarICULoadAttempted := True;
     end;
 
     AICU := CalendarICU;

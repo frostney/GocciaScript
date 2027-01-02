@@ -251,8 +251,9 @@ procedure TOrderedMap<TKey, TValue>.Rehash(ANewBucketCount: Integer);
 var
   I, Idx: Integer;
 begin
+  // The array first: refused memory leaves the map as it was.
+  SetLength(FBuckets, ANewBucketCount);
   FBucketCount := ANewBucketCount;
-  SetLength(FBuckets, FBucketCount);
   for I := 0 to FBucketCount - 1 do
     FBuckets[I] := EMPTY_SLOT;
 

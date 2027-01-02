@@ -419,7 +419,6 @@ begin
   try
     if not LoadAttempted then
     begin
-      LoadAttempted := True;
       LoadedHandle := NilHandle;
 
       {$IFDEF DARWIN}
@@ -442,6 +441,8 @@ begin
 
       if LoadSucceeded then
         LibraryHandle := LoadedHandle;
+      // last: a load that memory ran out in is no answer, and the next use tries again
+      LoadAttempted := True;
     end;
 
     AHandle := LibraryHandle;
