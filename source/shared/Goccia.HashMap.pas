@@ -172,13 +172,15 @@ end;
 
 procedure THashMap<TKey, TValue>.Grow;
 var
-  OldSlots: array of TSlot;
+  OldSlots, NewSlots: array of TSlot;
   OldCapacity, I: Integer;
 begin
+  // The array first: refused memory leaves the map as it was.
+  SetLength(NewSlots, FCapacity * 2);
   OldSlots := FSlots;
   OldCapacity := FCapacity;
   FCapacity := FCapacity * 2;
-  SetLength(FSlots, FCapacity);
+  FSlots := NewSlots;
   for I := 0 to FCapacity - 1 do
     FSlots[I].Used := False;
   FCount := 0;

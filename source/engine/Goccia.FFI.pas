@@ -2064,14 +2064,17 @@ begin
   { (PtrHeads holds up to two chains for each) }
   if not CountRecord(SizeOf(TBound) + 2 * SizeOf(Integer), True) then Exit(False);
   SetLength(Bounds, B + 1);
-  Bounds[B].Symbol := Address;
   Bounds[B].Sig := DescSigs[Desc];
   Bounds[B].Lib := Lib;
   Bounds[B].Name := 'pointer';
   Bounds[B].Variadic := False;
   Bounds[B].Desc := Desc;
-  Inc(PtrCount);
-  if PtrCount > Length(PtrHeads) then
+  { without its address, which it gets once it is whole, the entry is never found: the memory for the rest may be refused }
+  F := NewNativeFunctionData(Bound_Call, '', Bounds[B].Sig.ArgumentCount, B);
+  PushRoot(F);
+  SetProto(ObjOf(RootAt(TempTop - 1)), PtrFnProto);
+  DefineElemRaw(PtrFns, B, RootAt(TempTop - 1));
+  if PtrCount >= Length(PtrHeads) then
   begin
     SetLength(PtrHeads, 2 * Length(PtrHeads));
     for I := 0 to High(PtrHeads) do PtrHeads[I] := -1;
@@ -2086,10 +2089,8 @@ begin
   C := PtrChain(Address, Desc, Lib);
   Bounds[B].Next := PtrHeads[C];
   PtrHeads[C] := B;
-  F := NewNativeFunctionData(Bound_Call, '', Bounds[B].Sig.ArgumentCount, B);
-  PushRoot(F);
-  SetProto(ObjOf(RootAt(TempTop - 1)), PtrFnProto);
-  DefineElemRaw(PtrFns, B, RootAt(TempTop - 1));
+  Bounds[B].Symbol := Address;
+  Inc(PtrCount);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
@@ -3000,13 +3001,8 @@ function InstallFFI(const Caps: TGocciaCapabilities; var Err: UnicodeString): Bo
 var T: PFuncTemplate; Fun: TValue; I: Integer;
 begin
   Goccia.FFI.Caps := Caps;
-  if FirstInEngine(RootedGen) then
-  begin
-    AddRoot(@FFIObj); AddRoot(@LibProto); AddRoot(@PtrProto); AddRoot(@NullPtr);
-    AddRoot(@TypeProto); AddRoot(@AggProto); AddRoot(@ABProto); AddRoot(@AccFns);
-    AddRoot(@PtrFns); AddRoot(@PtrFnProto);
-    AddRoot(@CbFns); AddRoot(@CallPending); AddRoot(@CbProto); AddRoot(@VAProto); AddRoot(@CbCloseFn);
-  end;
+  RootInEngine(RootedGen, [@FFIObj, @LibProto, @PtrProto, @NullPtr, @TypeProto, @AggProto, @ABProto, @AccFns, @PtrFns,
+    @PtrFnProto, @CbFns, @CallPending, @CbProto, @VAProto, @CbCloseFn]);
   KLib := NewKeyAtom('%ffiLibrary', kfInternal or kfBuiltinSlot);
   KPtr := NewKeyAtom('%ffiPointer', kfInternal or kfBuiltinSlot);
   KPtrLib := NewKeyAtom('%ffiPointerLibrary', kfInternal);

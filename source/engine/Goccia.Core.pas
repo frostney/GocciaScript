@@ -3700,22 +3700,24 @@ begin
 end;
 
 procedure AtomGrow;
-var Old: array of PStr; I, J: Integer;
+var Old, Grown: array of PStr; I, J, Mask: Integer;
 begin
   Old := AtomTable;
-  if Length(Old) = 0 then SetLength(AtomTable, 4096) else SetLength(AtomTable, Length(Old) * 2);
-  { the table only grows: its new slots are the atoms' too }
-  HeapNativeCharge(Int64(Length(AtomTable) - Length(Old)) * SizeOf(PStr), True);
-  AtomTable := Copy(AtomTable, 0, Length(AtomTable));
-  for I := 0 to High(AtomTable) do AtomTable[I] := nil;
-  AtomMask := High(AtomTable);
+  { the table in use is replaced only once the new one is whole: the memory for it can be refused }
+  Grown := nil;
+  if Length(Old) = 0 then SetLength(Grown, 4096) else SetLength(Grown, Length(Old) * 2);   { zeroed }
+  Mask := High(Grown);
   for I := 0 to High(Old) do
     if Old[I] <> nil then
     begin
-      J := Integer(Old[I]^.Hash) and AtomMask;
-      while AtomTable[J] <> nil do J := (J + 1) and AtomMask;
-      AtomTable[J] := Old[I];
+      J := Integer(Old[I]^.Hash) and Mask;
+      while Grown[J] <> nil do J := (J + 1) and Mask;
+      Grown[J] := Old[I];
     end;
+  AtomTable := Grown;
+  AtomMask := Mask;
+  { the table only grows: its new slots are the atoms' too }
+  HeapNativeCharge(Int64(Length(Grown) - Length(Old)) * SizeOf(PStr), True);
 end;
 
 function AtomFind(P: PWideChar; Len: Integer; H: UInt32): PStr;
@@ -3820,8 +3822,8 @@ begin
   B := List;
   if (B = nil) or (B^.Count > High(B^.Cells)) then
   begin
-    HeapNativeCharge(SizeOf(B^) + NATIVE_BLOCK_OVERHEAD, True);
     New(B);
+    HeapNativeCharge(SizeOf(B^) + NATIVE_BLOCK_OVERHEAD, True);
     B^.Next := List;
     B^.Count := 0;
     List := B;
@@ -4616,6 +4618,7 @@ end;
 
 function NewShape(Parent: PShape; Proto: TValue): PShape;
 begin
+  if ShapeCount >= Length(AllShapes) then SetLength(AllShapes, ShapeCount * 2 + 1024);
   Inc(ShapesMade);
   New(Result);
   FillChar(Result^, SizeOf(TShape), 0);
@@ -4624,7 +4627,6 @@ begin
   Result^.HashMask := -1;
   Inc(ShapeVersionNext);
   Result^.Version := ShapeVersionNext;
-  if ShapeCount >= Length(AllShapes) then SetLength(AllShapes, ShapeCount * 2 + 1024);
   AllShapes[ShapeCount] := Result;
   Inc(ShapeCount);
   ShapeRecharge(Result);
@@ -5068,8 +5070,8 @@ begin
     WriteLn(ErrOutput, 'RootShapeFor: a stale prototype ', IntToHex(Proto, 16));
     PInteger(nil)^ := 0;   { stop here under a debugger }
   end;
-  Result := NewShape(nil, Proto);
   if RootShapeCount >= Length(RootShapes) then SetLength(RootShapes, RootShapeCount * 2 + 256);
+  Result := NewShape(nil, Proto);
   I := RootShapeCount;
   RootShapes[I].P := Proto;
   RootShapes[I].S := Result;
@@ -5140,12 +5142,22 @@ begin
   while Result < Count * 2 do Result := Result * 2;
 end;
 
+{ gives S room for the hash of Count keys. S has none until BuildHash fills it, also when the memory is refused }
+procedure MakeHashRoom(S: PShape; Count: Integer);
+var N: Integer;
+begin
+  S^.HashMask := -1;
+  N := ShapeHashCap(Count);
+  { a SetLength to the length it has asks for memory too }
+  if Length(S^.HashKeys) <> N then SetLength(S^.HashKeys, N);
+  if Length(S^.HashSlots) <> N then SetLength(S^.HashSlots, N);
+end;
+
 procedure BuildHash(S: PShape); noinline;   { cold: inlined, its dynamic arrays put an exception frame on every ShapeLookup }
 var N, I, J: Integer;
 begin
-  N := ShapeHashCap(S^.Count);
-  SetLength(S^.HashKeys, N);
-  SetLength(S^.HashSlots, N);
+  MakeHashRoom(S, S^.Count);
+  N := Length(S^.HashKeys);
   for I := 0 to N - 1 do S^.HashKeys[I] := nil;
   S^.HashMask := N - 1;
   for I := 0 to S^.Count - 1 do
@@ -5210,18 +5222,20 @@ begin
   Result := Integer(Key^.Hash xor (UInt32(Flags) * 2654435761));
 end;
 
-{ index edge E of S in its hash, rebuilding the table when it fills past half }
+{ index edge E, the one after S's last, in S's edge hash, making the table again when it fills past half. The caller
+  counts the edge in only after it: the memory for the table can be refused }
 procedure EdgeIndexAdd(S: PShape; E: Integer);
-var N, I, J: Integer;
+var N, I, J: Integer; Grown: array of Integer;
 begin
-  if Length(S^.EdgeHash) < S^.EdgeCount * 2 then
+  if Length(S^.EdgeHash) < (E + 1) * 2 then
   begin
     N := 32;
-    while N < S^.EdgeCount * 4 do N := N * 2;
-    SetLength(S^.EdgeHash, N);
-    FillChar(S^.EdgeHash[0], N * SizeOf(Integer), 0);
+    while N < (E + 1) * 4 do N := N * 2;
+    Grown := nil;
+    SetLength(Grown, N);   { zeroed }
+    S^.EdgeHash := Grown;
     S^.EdgeMask := N - 1;
-    for I := 0 to S^.EdgeCount - 1 do
+    for I := 0 to E do
     begin
       if S^.Edges[I].Key^.Hash = 0 then StrHash(S^.Edges[I].Key);
       J := EdgeSlot(S^.Edges[I].Key, S^.Edges[I].Flags) and S^.EdgeMask;
@@ -5236,9 +5250,24 @@ begin
   S^.EdgeHash[J] := E + 1;
 end;
 
-{ a new transition, or a dictionary's in-place add: out of ShapeAdd's frame (its Copy calls need one) }
+{ gives S's arrays, and the hash of a dictionary, room for one more key. S stays as it is when the memory is refused }
+procedure MakeKeyRoom(S: PShape);
+begin
+  if S^.Count >= Length(S^.Keys) then
+  begin
+    { a lent array is copied by the growth (its parent still holds it): S's own from now on. The flags grow first: the
+      length of Keys tells whether both have room }
+    SetLength(S^.PFlags, ShapeKeysCap(S^.Count));
+    SetLength(S^.Keys, ShapeKeysCap(S^.Count));
+    S^.KeysShared := False;
+  end;
+  if S^.IsDict and ((S^.HashMask < 0) or ((S^.Count + 1) * 2 > S^.HashMask + 1)) then MakeHashRoom(S, S^.Count + 1);
+end;
+
+{ a new transition, or a dictionary's in-place add: out of ShapeAdd's frame (its Copy calls need one). Every array grows
+  before what it is for changes, and S learns of the new shape last: a refused allocation leaves S as it was }
 function ShapeAddSlow(S: PShape; Key: PStr; Flags: Byte): PShape; noinline;
-var I, J: Integer; N: PShape; MakeDict: Boolean; Idx64: Int64;
+var I, J, E: Integer; N: PShape; MakeDict: Boolean; Idx64: Int64;
 begin
   { very wide objects get a private dictionary shape, so they stop minting shared shapes }
   MakeDict := (S^.Count >= WIDE_SHAPE_KEYS) and not S^.IsDict;
@@ -5275,30 +5304,25 @@ begin
     begin
       N^.IsDict := True;   { unregistered: no other object can reach it }
       FreshDict := N;
-    end
-    else
-    begin
-      if S^.EdgeCount >= Length(S^.Edges) then SetLength(S^.Edges, S^.EdgeCount * 2 + 2);
-      S^.Edges[S^.EdgeCount].Key := Key;
-      S^.Edges[S^.EdgeCount].Flags := Flags;
-      S^.Edges[S^.EdgeCount].Child := N;
-      Inc(S^.EdgeCount);
-      if S^.EdgeCount > 8 then EdgeIndexAdd(S, S^.EdgeCount - 1);
     end;
   end;
-  if N^.Count >= Length(N^.Keys) then
+  MakeKeyRoom(N);
+  if (S <> N) and not MakeDict then
   begin
-    { a lent array is copied by the growth (its parent still holds it): N's own from now on }
-    SetLength(N^.Keys, ShapeKeysCap(N^.Count));
-    SetLength(N^.PFlags, ShapeKeysCap(N^.Count));
-    N^.KeysShared := False;
+    E := S^.EdgeCount;
+    if E >= Length(S^.Edges) then SetLength(S^.Edges, E * 2 + 2);
+    S^.Edges[E].Key := Key;
+    S^.Edges[E].Flags := Flags;
+    S^.Edges[E].Child := N;
+    if E >= 8 then EdgeIndexAdd(S, E);
+    Inc(S^.EdgeCount);
   end;
   N^.Keys[N^.Count] := Key;
   N^.PFlags[N^.Count] := Flags;
   Inc(N^.Count);
   if (Flags and pfAccessor) <> 0 then N^.HasAccessors := True;
   if (Key^.Hdr.Extra = 0) and IndexFromString(Key, Idx64) then N^.HasIndexKeys := True;
-  if N^.IsDict and (N^.HashMask >= 0) and (N^.Count * 2 <= N^.HashMask + 1) then
+  if N^.IsDict and (N^.HashMask >= 0) then
   begin
     { in-place dictionary: insert into the existing table }
     if Key^.Hash = 0 then StrHash(Key);
@@ -5633,14 +5657,46 @@ begin
   Result := ShapeLookup(O^.Shape, Key);
 end;
 
-{ adds a property that is known to be absent; may allocate (overflow growth) }
-function AddProperty(O: PObj; Key: PStr; V: TValue; Flags: Byte): Integer;
+function GrowValueCap(Cap, Need, Least: Integer): Integer; forward;
+
+{ gives the object rooted at TempTop - 2 an overflow array with room for its value I; may collect }
+procedure GrowOverflow(I: Integer); noinline;
+var NewCap: Integer; O: PObj; NO: PValueArray;
 begin
-  if ((Flags and (pfAccessor or pfWritable)) <> pfWritable) and (O^.Hdr.Extra <> 0) then ProtoChanged;
-  Result := AddPropertyTo(O, ShapeAdd(O^.Shape, Key, Flags), V);
+  O := ObjOf(RootAt(TempTop - 2));
+  if O^.Overflow = nil then NewCap := 4 else NewCap := GrowValueCap(O^.Overflow^.Cap, I + 1, 4);
+  NO := NewValueArray(NewCap);
+  O := ObjOf(RootAt(TempTop - 2));
+  if O^.Overflow <> nil then
+    Move(O^.Overflow^.Data[0], NO^.Data[0], O^.Overflow^.Len * SizeOf(TValue));
+  if O^.Overflow <> nil then NO^.Len := O^.Overflow^.Len else NO^.Len := 0;
+  O^.Overflow := NO;
+  WriteBarrier(@O^.Hdr, MkPtr(NO));
+  if (NO^.Hdr.Flags and cfOld) <> 0 then Remember(@NO^.Hdr);
 end;
 
-function GrowValueCap(Cap, Need, Least: Integer): Integer; forward;
+{ adds a property that is known to be absent; may allocate (overflow growth) }
+function AddProperty(O: PObj; Key: PStr; V: TValue; Flags: Byte): Integer;
+var I: Integer;
+begin
+  if ((Flags and (pfAccessor or pfWritable)) <> pfWritable) and (O^.Hdr.Extra <> 0) then ProtoChanged;
+  if O^.Shape^.IsDict then
+  begin
+    { a dictionary takes the key in place: its value has room first, as the memory for the room can be refused }
+    I := O^.Shape^.Count - O^.InlineCap;
+    if (I >= 0) and ((O^.Overflow = nil) or (I >= Integer(O^.Overflow^.Cap))) then
+    begin
+      { the shape's room before it: the collection that the value's can start sees all that the property adds }
+      MakeKeyRoom(O^.Shape);
+      ShapeRecharge(O^.Shape);
+      PushRoot(MkPtr(O)); PushRoot(V);
+      GrowOverflow(I);
+      O := ObjOf(RootAt(TempTop - 2)); V := RootAt(TempTop - 1);
+      PopRoots(2);
+    end;
+  end;
+  Result := AddPropertyTo(O, ShapeAdd(O^.Shape, Key, Flags), V);
+end;
 
 const
   SHAPE_KEY_BYTES = SizeOf(PStr) + SizeOf(Byte);
@@ -5696,7 +5752,7 @@ begin
 end;
 
 function AddPropertyTo(O: PObj; NewShape: PShape; V: TValue): Integer;
-var Idx, NewCap, I: Integer; NO: PValueArray;
+var Idx, I: Integer;
 begin
   Idx := NewShape^.Count - 1;
   if Idx >= O^.InlineCap then
@@ -5704,17 +5760,10 @@ begin
     I := Idx - O^.InlineCap;
     if (O^.Overflow = nil) or (I >= Integer(O^.Overflow^.Cap)) then
     begin
-      if O^.Overflow = nil then NewCap := 4 else NewCap := GrowValueCap(O^.Overflow^.Cap, I + 1, 4);
       PushRoot(MkPtr(O)); PushRoot(V);
-      NO := NewValueArray(NewCap);
+      GrowOverflow(I);
       O := ObjOf(RootAt(TempTop - 2)); V := RootAt(TempTop - 1);
       PopRoots(2);
-      if O^.Overflow <> nil then
-        Move(O^.Overflow^.Data[0], NO^.Data[0], O^.Overflow^.Len * SizeOf(TValue));
-      if O^.Overflow <> nil then NO^.Len := O^.Overflow^.Len else NO^.Len := 0;
-      O^.Overflow := NO;
-      WriteBarrier(@O^.Hdr, MkPtr(NO));
-      if (NO^.Hdr.Flags and cfOld) <> 0 then Remember(@NO^.Hdr);
     end;
     if Integer(O^.Overflow^.Len) <= I then O^.Overflow^.Len := I + 1;
   end;
@@ -5829,7 +5878,7 @@ end;
 
 { same keys in the same order, one key's attributes changed }
 procedure ChangeFlags(O: PObj; Key: PStr; Flags: Byte);
-var Idx, I: Integer; Old, N: PShape; Vals: array of TValue;
+var Idx, I: Integer; Old, N: PShape;
 begin
   if ((Flags and (pfAccessor or pfWritable)) <> pfWritable) and (O^.Hdr.Extra <> 0) then ProtoChanged;
   Idx := ShapeLookup(O^.Shape, Key);
@@ -5844,13 +5893,12 @@ begin
     O^.Shape := N;
     Exit;
   end;
-  SetLength(Vals, Old^.Count);
-  for I := 0 to Old^.Count - 1 do Vals[I] := GetSlot(O, I);
-  O^.Shape := RootShapeFor(Old^.Proto);
+  { the same keys in the same slots: the object takes the shape once all of it is there }
+  N := RootShapeFor(Old^.Proto);
   for I := 0 to Old^.Count - 1 do
-    if I = Idx then O^.Shape := ShapeAdd(O^.Shape, Old^.Keys[I], Flags)
-    else O^.Shape := ShapeAdd(O^.Shape, Old^.Keys[I], Old^.PFlags[I]);
-  for I := 0 to Old^.Count - 1 do SetSlot(O, I, Vals[I]);
+    if I = Idx then N := ShapeAdd(N, Old^.Keys[I], Flags)
+    else N := ShapeAdd(N, Old^.Keys[I], Old^.PFlags[I]);
+  O^.Shape := N;
 end;
 
 procedure ProtoChanged;

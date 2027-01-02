@@ -909,10 +909,10 @@
     var zoneIndex = null;   // a name, as spelled in the database and lowercased -> { id, primary }
     var UTC_ALIASES = ["Etc/UTC", "Etc/GMT", "GMT", "Etc/Universal", "Etc/Zulu", "Etc/UCT", "Etc/Greenwich", "UCT",
       "Universal", "Zulu", "Greenwich", "Etc/GMT0", "Etc/GMT+0", "Etc/GMT-0", "GMT0", "GMT+0", "GMT-0"];
-    function indexZone(id, primary) { zoneIndex[id] = zoneIndex[asciiLower(id)] = { id: id, primary: primary }; }
+    function indexZone(index, id, primary) { index[id] = index[asciiLower(id)] = { id: id, primary: primary }; }
     function loadZoneIndex() {
-      zoneIndex = ObjectCreate(null);
-      indexZone("UTC", "UTC");
+      var index = ObjectCreate(null);
+      indexZone(index, "UTC", "UTC");
       var text = tzIndex();
       if (typeof text === "string") {
         var lines = StringPrototypeSplit(text, "\n"), links = newList();
@@ -921,7 +921,7 @@
           if (StringPrototypeCharCodeAt(l, l.length - 1) === 13) l = StringPrototypeSlice(l, 0, -1);   // a CRLF file
           if (StringPrototypeCharCodeAt(l, 0) === 90 && StringPrototypeCharCodeAt(l, 1) === 32) {          // "Z name ..."
             var name = StringPrototypeSplit(StringPrototypeSlice(l, 2), " ")[0];
-            if (zoneIndex[asciiLower(name)] === undefined) indexZone(name, name);
+            if (index[asciiLower(name)] === undefined) indexZone(index, name, name);
           } else if (StringPrototypeCharCodeAt(l, 0) === 76 && StringPrototypeCharCodeAt(l, 1) === 32) {   // "L target link"
             var p = StringPrototypeSplit(StringPrototypeSlice(l, 2), " ");
             append(links, p);
@@ -929,12 +929,13 @@
         }
         for (var k = 0; k < links.length; k++) {
           var target = links[k][0], link = links[k][1];
-          if (zoneIndex[asciiLower(link)] !== undefined) continue;
-          var t = zoneIndex[asciiLower(target)];
-          indexZone(link, t !== undefined ? t.primary : target);
+          if (index[asciiLower(link)] !== undefined) continue;
+          var t = index[asciiLower(target)];
+          indexZone(index, link, t !== undefined ? t.primary : target);
         }
       }
-      for (var u = 0; u < UTC_ALIASES.length; u++) indexZone(UTC_ALIASES[u], "UTC");
+      for (var u = 0; u < UTC_ALIASES.length; u++) indexZone(index, UTC_ALIASES[u], "UTC");
+      zoneIndex = index;   // whole: a run that ends on the way leaves none
     }
     // GetAvailableNamedTimeZoneIdentifier: { identifier, primaryIdentifier } or undefined
     function GetAvailableNamedTimeZoneIdentifier(name) {

@@ -1,6 +1,6 @@
 # Built-in Objects
 
-<!-- doc-length-limit: 1140 -->
+<!-- doc-length-limit: 1160 -->
 
 *For contributors adding or modifying built-in objects, and for script authors looking up available APIs.*
 
@@ -848,6 +848,8 @@ The `"goccia"` module exposes sandbox orchestration helpers.
 | `runScript(path, options?)` | Execute another sandbox entry path on an engine of its own. Shared VFS is the default; `{ sandbox: true }` creates a child VFS. Returns `{ ok, exitCode, stdout, stderr, result, error, diff, failureKind }`. The lines of `stdout`, `stderr`, `error` and `diff` end in `\n` on every system |
 
 `$` accepts tagged templates or command strings. Tagged-template substitutions are shell-quoted before command parsing. The sandbox shell supports pipelines (`|`), command chaining (`&&`, `||`, `;`, newlines), globs, redirections (`<`, `>`, `>>`, `2>`, `2>>`, `2>&1`, `1>&2`, `/dev/null`), `$VAR`/`$?` expansion, scoped `VAR=VALUE` assignments, and coreutils (`pwd`, `cd`, `ls`, `mkdir`, `touch`, `cat`, `echo`, `printf`, `rm`, `cp`, `mv`, `stat`, `tree`, `df`, `true`, `false`, `test`/`[`, `export`, `unset`, `env`, `basename`, `dirname`, `tee`, `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `tr`, `xargs`, `find`, `sed`, `grep`, `help`, plus `goccia <entry>`). `rm` deletes a directory only with `-r`, an empty one included. `mv` and `cp` go into a directory: a second `cp -r` writes into the copy that is there, and `mv` refuses a name that is a directory with something in it. `.cwd(path)` and `.env(vars)` scope a single command without mutating the shell's working directory or environment. Bash control-flow scripting (`if`, `for`, `while`, `eval`, `$(...)`, process substitution, heredocs, background jobs) is rejected with exit code `2`. `await` on a command gives what `.run()` gives: `{ exitCode, stdout, stderr, ok }`, with the output as strings. A command that exits with another code than `0` rejects with a `TypeError` that names the code and the command's standard error; after `.nothrow()` it gives its result instead. `.quiet()` changes nothing: in Bun it stops the echo to the terminal and keeps the output, and the sandbox shell never echoes.
+
+On a native build, a command that goes down a folder tree (`ls -R`, `tree`, `find`, `grep -r`, `**` in a glob) or into a nested expression (`find`, `test`) checks how much of the native stack is left. When too little is, as at the end of a deep recursion, it rejects with a `RangeError`, also after `.nothrow()`.
 
 ```javascript
 const name = "hello world";

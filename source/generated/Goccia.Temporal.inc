@@ -912,10 +912,10 @@ const
     '    var zoneIndex = null;   // a name, as spelled in the database and lowercased -> { id, primary }'#10 +
     '    var UTC_ALIASES = ["Etc/UTC", "Etc/GMT", "GMT", "Etc/Universal", "Etc/Zulu", "Etc/UCT", "Etc/Greenwich", "UCT",'#10 +
     '      "Universal", "Zulu", "Greenwich", "Etc/GMT0", "Etc/GMT+0", "Etc/GMT-0", "GMT0", "GMT+0", "GMT-0"];'#10 +
-    '    function indexZone(id, primary) { zoneIndex[id] = zoneIndex[asciiLower(id)] = { id: id, primary: primary }; }'#10 +
+    '    function indexZone(index, id, primary) { index[id] = index[asciiLower(id)] = { id: id, primary: primary }; }'#10 +
     '    function loadZoneIndex() {'#10 +
-    '      zoneIndex = ObjectCreate(null);'#10 +
-    '      indexZone("UTC", "UTC");'#10 +
+    '      var index = ObjectCreate(null);'#10 +
+    '      indexZone(index, "UTC", "UTC");'#10 +
     '      var text = tzIndex();'#10 +
     '      if (typeof text === "string") {'#10 +
     '        var lines = StringPrototypeSplit(text, "\n"), links = newList();'#10 +
@@ -924,7 +924,7 @@ const
     '          if (StringPrototypeCharCodeAt(l, l.length - 1) === 13) l = StringPrototypeSlice(l, 0, -1);   // a CRLF file'#10 +
     '          if (StringPrototypeCharCodeAt(l, 0) === 90 && StringPrototypeCharCodeAt(l, 1) === 32) {          // "Z name ..."'#10 +
     '            var name = StringPrototypeSplit(StringPrototypeSlice(l, 2), " ")[0];'#10 +
-    '            if (zoneIndex[asciiLower(name)] === undefined) indexZone(name, name);'#10 +
+    '            if (index[asciiLower(name)] === undefined) indexZone(index, name, name);'#10 +
     '          } else if (StringPrototypeCharCodeAt(l, 0) === 76 && StringPrototypeCharCodeAt(l, 1) === 32) {   // "L target link"'#10 +
     '            var p = StringPrototypeSplit(StringPrototypeSlice(l, 2), " ");'#10 +
     '            append(links, p);'#10 +
@@ -932,12 +932,13 @@ const
     '        }'#10 +
     '        for (var k = 0; k < links.length; k++) {'#10 +
     '          var target = links[k][0], link = links[k][1];'#10 +
-    '          if (zoneIndex[asciiLower(link)] !== undefined) continue;'#10 +
-    '          var t = zoneIndex[asciiLower(target)];'#10 +
-    '          indexZone(link, t !== undefined ? t.primary : target);'#10 +
+    '          if (index[asciiLower(link)] !== undefined) continue;'#10 +
+    '          var t = index[asciiLower(target)];'#10 +
+    '          indexZone(index, link, t !== undefined ? t.primary : target);'#10 +
     '        }'#10 +
     '      }'#10 +
-    '      for (var u = 0; u < UTC_ALIASES.length; u++) indexZone(UTC_ALIASES[u], "UTC");'#10 +
+    '      for (var u = 0; u < UTC_ALIASES.length; u++) indexZone(index, UTC_ALIASES[u], "UTC");'#10 +
+    '      zoneIndex = index;   // whole: a run that ends on the way leaves none'#10 +
     '    }'#10 +
     '    // GetAvailableNamedTimeZoneIdentifier: { identifier, primaryIdentifier } or undefined'#10 +
     '    function GetAvailableNamedTimeZoneIdentifier(name) {'#10 +
