@@ -100,4 +100,54 @@ describe("a statement ended by a line break, inside an arrow function's paramete
     }) => a
     expect(f()()).toBe("function3")
   })
+
+  test("a block on the line after a call, which is no method's body", () => {
+    const calls = []
+    const call = (x) => calls.push(x), of = call, async = call, get = call
+    const f = (a = () => {
+      call(1)
+      { let x = 2; call(x) }
+      of(3)
+      { call(4) }
+      async(5)
+      { call(6) }
+      get(7)
+      { call(8) }
+      return 9
+    }) => a
+    expect(f()()).toBe(9)
+    expect(calls).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+  })
+
+  test("a name on the line after a variable named get, set or async", () => {
+    const calls = []
+    const call = (x) => calls.push(x)
+    const f = (a = () => {
+      let get = 1, set = 2, async = 3, x
+      get
+      x = 4
+      set
+      call(x)
+      async
+      call(5)
+      { call(6) }
+      get
+      if (x) { call(7) }
+      return x
+    }) => a
+    expect(f()()).toBe(4)
+    expect(calls).toEqual([4, 5, 6, 7])
+  })
+
+  test("an expression that starts with a variable named get or set", () => {
+    const f = (a = () => {
+      let get = [1, (x) => x * 2], set = { a: 1 }, key = "a"
+      get[0] = 5;
+      get [1](1);
+      set instanceof Object;
+      key in set;
+      return [get[0], get [1](4), set instanceof Object, set [key]]
+    }) => a
+    expect(f()()).toEqual([5, 8, true, 1])
+  })
 })
