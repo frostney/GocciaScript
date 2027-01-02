@@ -899,7 +899,7 @@ begin
   { with its entries in Descs, DescSigs and FieldRefs }
   Bytes := DescriptorBytes(D) + 2 * SizeOf(Pointer);
   if D.IsAggregate then Inc(Bytes, Int64(N) * SizeOf(TFieldRef));
-  if not CountRecord(Bytes, True) then
+  if not ReserveHeap(Bytes) then
   begin
     if D.IsAggregate then
     begin
@@ -911,6 +911,7 @@ begin
   end;
   Id := Length(Descs);
   SetLength(Descs, Id + 1);
+  HeapNativeCharge(Bytes, True);
   Descs[Id] := D;
   if D.IsAggregate then
   begin
