@@ -3840,15 +3840,18 @@ function attachVolumeWithoutALetter(dir: string, disk: string): string | undefin
   return root;
 }
 
-/** Detaches the disk in the file `disk`, if it got as far as being attached. */
-function detachVolume(dir: string, disk: string): void {
-  if (existsSync(disk)) powershell(dir, "if ((Get-DiskImage $args[0]).Attached) { Dismount-DiskImage $args[0] | Out-Null }", disk);
+/** Detaches the disk in the file `disk`, if it got as far as being attached, and deletes the file. */
+function removeVolume(dir: string, disk: string): void {
+  if (!existsSync(disk)) return;
+  powershell(dir, "if ((Get-DiskImage $args[0]).Attached) { Dismount-DiskImage $args[0] | Out-Null }", disk);
+  rmSync(disk);
 }
 
 if (isWindows) {
   console.log("A path on a volume without a drive letter is judged where it is (#2878)...");
   const tmp = makeTmp();
-  const disk = join(tmp, "volume.vhd");
+  // Not in `tmp`: diskpart takes no apostrophe in a quoted file name.
+  const disk = join(process.env.SystemRoot ?? "C:\\Windows", "Temp", `${basename(tmp)}.vhd`);
   const links: string[] = [];
   const link = (kind: "/J" | "/D", path: string, target: string): void => {
     const made = spawnSync(["cmd", "/c", "mklink", kind, path, target]);
@@ -3970,7 +3973,7 @@ if (isWindows) {
     if (written !== "on the volume\nand changed\n") throw new Error(`--copy-rw of a directory on the volume wrote ${JSON.stringify(written)}`);
   });
   for (const path of links.reverse()) attempt(() => removeLink(path));
-  attempt(() => detachVolume(tmp, disk));
+  attempt(() => removeVolume(tmp, disk));
   if (failure !== undefined) throw failure;
   clean(tmp);
 }
