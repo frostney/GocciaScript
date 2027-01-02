@@ -3305,9 +3305,10 @@ end;
   Collecting the var names of each statement walks all the blocks inside it,
   so a nest of blocks would be walked again from every level (#4164). A list
   that starts at AStart is therefore walked only when a name that it declares
-  lexically is among AVarPlaces since then, which is an error that the walk
-  places. A list whose functions are vars, and the program's own, is walked at
-  once: VAR_NAMES_WALKED. }
+  lexically is among AVarPlaces since then. That is an error that the walk
+  places, unless the var is in a loop that warning mode skipped: then the walk
+  finds none. A list whose functions are vars, and the program's own, is walked
+  at once: VAR_NAMES_WALKED. }
 threadvar   { per thread: each one fills its own, so none reads a half-written entry }
   { thread-owned: what holds of a Pascal class, whichever engine asks }
   DeclMaskCache: TClassMaskCache;

@@ -8938,8 +8938,9 @@ console.log("Nested blocks around var declarations...");
   // inside it that stands. The names are noted once as they are read, so a
   // nest of blocks does not collect them again at every level (#4164). On
   // x86_64 Linux one read of 200 levels took 1.0 to 1.2 times as long as eight
-  // of 25; collecting them at every level, it took 6.0 to 7.1 times. Not
-  // measured on the macOS Intel runner.
+  // of 25; collecting them at every level, it took 6.0 to 7.1 times. Labels
+  // never did that: their row fails when a name is noted again for each label
+  // of its declaration. Not measured on the macOS Intel runner.
   const tmp = mkdtemp("goccia-var-names-");
   // Each level declares a name of its own, which no var repeats. A "#" stands
   // for the number of the level, counted from the outside.
@@ -17796,7 +17797,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       column: 33,
     },
     {
-      desc: "var of a catch pattern's name below a try in the catch block",
+      desc: "var of a catch pattern's name before a try in the catch block",
       source: "try {} catch ({ a }) { var a; try {} catch ({ b }) {} finally { var b; } }\n",
       args: ["--compat-var"],
       messageIncludes: "Identifier 'a' has already been declared",
