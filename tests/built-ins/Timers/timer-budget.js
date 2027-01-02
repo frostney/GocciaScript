@@ -4,7 +4,7 @@ features: [Timers]
 ---*/
 
 // A chain longer than the 10,000 timers the load may fire: it goes on with the
-// tests, which have a budget of their own.
+// tests that wait, which have a budget of their own.
 let loaded = 0;
 const loadChain = () => {
   loaded += 1;
@@ -25,7 +25,8 @@ describe("timers a test file starts while it loads", () => {
     expect(waiting).toBe(11000);
   });
 
-  test("the chain went on with the tests", () => {
+  test("the chain goes on while a test waits", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20000));
     expect(loaded).toBe(15000);
   });
 });
