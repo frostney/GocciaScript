@@ -5248,6 +5248,20 @@ begin
   S^.EdgeHash[J] := E + 1;
 end;
 
+{ gives S's arrays, and the hash of a dictionary, room for one more key. S stays as it is when the memory is refused }
+procedure MakeKeyRoom(S: PShape);
+begin
+  if S^.Count >= Length(S^.Keys) then
+  begin
+    { a lent array is copied by the growth (its parent still holds it): S's own from now on. The flags grow first: the
+      length of Keys tells whether both have room }
+    SetLength(S^.PFlags, ShapeKeysCap(S^.Count));
+    SetLength(S^.Keys, ShapeKeysCap(S^.Count));
+    S^.KeysShared := False;
+  end;
+  if S^.IsDict and ((S^.HashMask < 0) or ((S^.Count + 1) * 2 > S^.HashMask + 1)) then MakeHashRoom(S, S^.Count + 1);
+end;
+
 { a new transition, or a dictionary's in-place add: out of ShapeAdd's frame (its Copy calls need one). Every array grows
   before what it is for changes, and S learns of the new shape last: a refused allocation leaves S as it was }
 function ShapeAddSlow(S: PShape; Key: PStr; Flags: Byte): PShape; noinline;
@@ -5290,15 +5304,7 @@ begin
       FreshDict := N;
     end;
   end;
-  if N^.Count >= Length(N^.Keys) then
-  begin
-    { a lent array is copied by the growth (its parent still holds it): N's own from now on. The flags grow first: the
-      length of Keys tells whether both have room }
-    SetLength(N^.PFlags, ShapeKeysCap(N^.Count));
-    SetLength(N^.Keys, ShapeKeysCap(N^.Count));
-    N^.KeysShared := False;
-  end;
-  if N^.IsDict and ((N^.HashMask < 0) or ((N^.Count + 1) * 2 > N^.HashMask + 1)) then MakeHashRoom(N, N^.Count + 1);
+  MakeKeyRoom(N);
   if (S <> N) and not MakeDict then
   begin
     E := S^.EdgeCount;
@@ -5678,6 +5684,9 @@ begin
     I := O^.Shape^.Count - O^.InlineCap;
     if (I >= 0) and ((O^.Overflow = nil) or (I >= Integer(O^.Overflow^.Cap))) then
     begin
+      { the shape's room before it: the collection that the value's can start sees all that the property adds }
+      MakeKeyRoom(O^.Shape);
+      ShapeRecharge(O^.Shape);
       PushRoot(MkPtr(O)); PushRoot(V);
       GrowOverflow(I);
       O := ObjOf(RootAt(TempTop - 2)); V := RootAt(TempTop - 1);
