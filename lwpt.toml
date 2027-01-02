@@ -5,14 +5,14 @@ name = "gocciascript"
 version = "0.24.1"
 units = ["source/engine", "source/units", "source/shared", "source/generated", "source/app"]
 
-# lwpt's packages, committed in .lwpt/ (docs/build-system.md).
+# lwpt's packages, from one commit of its main and committed in .lwpt/ (docs/build-system.md).
 [dependencies]
-semver = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/semver/**"], exclude = ["**/*.Test.pas"] }
-cli = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/cli/**"], exclude = ["**/*.Test.pas"] }
-httpclient = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/httpclient/lwpt.toml", "packages/httpclient/source/*.*"], exclude = ["**/*.Test.pas", "**/Tests.*"] }
+semver = { source = "frostney/lwpt", version = "52da883f13b2419aee8e38036521545b628e96da", include = ["packages/semver/**"], exclude = ["**/*.Test.pas"] }
+cli = { source = "frostney/lwpt", version = "52da883f13b2419aee8e38036521545b628e96da", include = ["packages/cli/**"], exclude = ["**/*.Test.pas"] }
+httpclient = { source = "frostney/lwpt", version = "52da883f13b2419aee8e38036521545b628e96da", include = ["packages/httpclient/lwpt.toml", "packages/httpclient/source/*.*"], exclude = ["**/*.Test.pas", "**/Tests.*"] }
 
 [dev-dependencies]
-testing = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/testing/**"], exclude = ["**/*.Test.pas"] }
+testing = { source = "frostney/lwpt", version = "52da883f13b2419aee8e38036521545b628e96da", include = ["packages/testing/**"], exclude = ["**/*.Test.pas"] }
 
 # The compiler is the fpc on PATH. toolchain.lock names the exact build; CI installs that one.
 [compiler]
