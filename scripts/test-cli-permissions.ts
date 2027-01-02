@@ -3811,9 +3811,9 @@ function powershell(dir: string, script: string, ...args: string[]): string {
 }
 
 /**
- * Makes a 64 MB NTFS volume in the file `disk` of the directory `dir`, without a drive letter or a mount folder, and
- * answers its root directory, `\\?\Volume{<GUID>}\`. Undefined when this process may not: only an administrator can
- * attach a disk.
+ * Makes a 64 MB NTFS volume in the file `disk`, without a drive letter or a mount folder, and answers its root
+ * directory, `\\?\Volume{<GUID>}\`. Undefined when this process may not: only an administrator can attach a disk.
+ * `dir` holds the scripts that do it.
  */
 function attachVolumeWithoutALetter(dir: string, disk: string): string | undefined {
   const commands = join(dir, "attach.txt");
