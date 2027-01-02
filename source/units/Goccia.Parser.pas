@@ -1298,6 +1298,9 @@ type
     // Levels of nesting open at the current token; see EnterNesting and
     // Goccia.NestingLimit.
     FNestingDepth: Integer;
+    // Expressions in types being stepped over, each in one around it
+    // (SkipExpressionInType).
+    FTypeExpressionDepth: Integer;
     // One per open level of nesting, FNestingFrames[0] for the top level:
     // the chain links parsed directly in the level, and the greatest height
     // of the levels it has closed (see LeaveNesting).
@@ -1360,6 +1363,7 @@ type
     procedure LeaveNesting; {$IFDEF FPC}inline;{$ENDIF}
     procedure ResetNesting;
     procedure RaiseNestingLimitExceeded;
+    function NestingLimitMessage(const ADepth: Integer): string;
     procedure RaiseTreeHeightExceeded;
     function NestedUnary: TGocciaExpression;
     // A link of a chain the parser builds in a loop (`a + b + c`,
@@ -1866,6 +1870,8 @@ type
       const AStack: TTypeBracketStack): TTypeLeftShiftReading;
     procedure SkipTypeTemplate(const ARequired: Boolean;
       const AOuter: PScanLexicalState = nil);
+    function SkipExpressionInType(const AStopTokens: TTypeTokenSet;
+      const ARaiseOnBracketError: Boolean): Boolean;
     function StepTypeScannerToken(var AStack: TTypeBracketStack;
       const AStartIndex: Integer; const ARaiseOnBracketError: Boolean;
       const ALeftShift: TTypeLeftShiftReading;
@@ -2446,8 +2452,9 @@ type
   // A computed key inside another in a type argument list that no reading gets
   // past (TGocciaParser.SkipPatternKeyExpression): the outermost list ends.
   TGocciaBrokenKeyError = class(TGocciaSyntaxError);
-  // A computed key in such a list that nests past the limit: a SyntaxError of
-  // the source, whatever the list would have been.
+  // A computed key in such a list, or an expression in a type
+  // (TGocciaParser.SkipExpressionInType), that nests past the limit: a
+  // SyntaxError of the source, whatever the list or the type would have been.
   TGocciaDeepKeyError = class(TGocciaSyntaxError);
   // A group inside one being scanned whose brackets no reading pairs up
   // (TGocciaParser.ScannedGroupClose), which ends the scan of the outermost
@@ -2835,17 +2842,21 @@ end;
 // (EGocciaUnpairedGroup), and the caller of the outermost steps over the tokens:
 // each level would else be read down to the limit again.
 procedure TGocciaParser.RaiseNestingLimitExceeded;
-var
-  Message: string;
 begin
   if FScannedGroupStart >= 0 then
     raise EGocciaUnpairedGroup.Create('');
-  if FNestingDepth > MAX_NESTING_DEPTH then
-    Message := Format(SErrorNestingLimitExceeded, [MAX_NESTING_DEPTH])
+  raise TGocciaSyntaxError.Create(NestingLimitMessage(FNestingDepth),
+    CursorLine, CursorColumn, FFileName, FSourceLines,
+    SSuggestNestingLimitExceeded);
+end;
+
+// For a nest ADepth levels deep that NestingDepthExceeded refuses.
+function TGocciaParser.NestingLimitMessage(const ADepth: Integer): string;
+begin
+  if ADepth > MAX_NESTING_DEPTH then
+    Result := Format(SErrorNestingLimitExceeded, [MAX_NESTING_DEPTH])
   else
-    Message := SErrorNestingStackExhausted;
-  raise TGocciaSyntaxError.Create(Message, CursorLine, CursorColumn, FFileName,
-    FSourceLines, SSuggestNestingLimitExceeded);
+    Result := SErrorNestingStackExhausted;
 end;
 
 procedure TGocciaParser.RaiseTreeHeightExceeded;
@@ -24673,7 +24684,8 @@ end;
 // Every TGocciaSyntaxError the read raises is a no, whatever its cause: the
 // causes above, and the limit on nesting too. The limit is not lost by that:
 // the caller skips the template itself, and SkipTemplateLiteral raises it again
-// where it reaches the same depth.
+// where it reaches the same depth. It does not count the expressions in types,
+// so their limit (TGocciaDeepKeyError) is passed on from here.
 function TGocciaParser.ReadsTemplateTypeSubstitutions: Boolean;
 var
   TemplateIndex: Integer;
@@ -24738,6 +24750,8 @@ begin
   try
     Result := ReadTemplate;
   except
+    on TGocciaDeepKeyError do
+      raise;
     on TGocciaSyntaxError do
       Result := False;
   end;
@@ -24764,6 +24778,31 @@ begin
   end;
 end;
 
+// Steps over the expression at the cursor in a type that is read for the first
+// time, a computed key's or a default's, as a level of nesting. Its groups can
+// hold an assertion or type parameters with a type of their own, whose read
+// comes back here from inside this one. Nothing else counts such a nest, which
+// the parse never enters: it erases the type. So past the limit, or with the
+// native stack nearly spent, the source is refused here, also where a guess
+// reads it (EndsOutermostList). The levels are counted apart from
+// FNestingDepth, which counts some of these constructs itself: a nest of fewer
+// of them than the limit would else be refused.
+function TGocciaParser.SkipExpressionInType(const AStopTokens: TTypeTokenSet;
+  const ARaiseOnBracketError: Boolean): Boolean;
+begin
+  Inc(FTypeExpressionDepth);
+  try
+    if NestingDepthExceeded(FTypeExpressionDepth) then
+      raise TGocciaDeepKeyError.Create(
+        NestingLimitMessage(FTypeExpressionDepth), CursorLine, CursorColumn,
+        FFileName, FSourceLines, SSuggestNestingLimitExceeded);
+    Result := SkipTypeExpression(FCurrent, -1, AStopTokens, True,
+      ARaiseOnBracketError);
+  finally
+    Dec(FTypeExpressionDepth);
+  end;
+end;
+
 // Shared per-token step for every lexing type scanner
 // (CollectTypeAnnotationTokens, CollectGenericParameters,
 // SkipDeclarationTypeList,
@@ -24772,7 +24811,8 @@ end;
 // parameter/destructuring defaults as expressions, and updates the bracket
 // stack (raising on mismatched closers when ARaiseOnBracketError is True, or
 // returning tssrBracketError in a speculative probe). ALeftShift says how a
-// '<<' is read.
+// '<<' is read. An expression past the nesting limit ends the read in either
+// (SkipExpressionInType).
 function TGocciaParser.StepTypeScannerToken(var AStack: TTypeBracketStack;
   const AStartIndex: Integer; const ARaiseOnBracketError: Boolean;
   const ALeftShift: TTypeLeftShiftReading;
@@ -24818,8 +24858,7 @@ begin
        ExpressionStopTokens) then
   begin
     Advance;
-    if not SkipTypeExpression(FCurrent, -1, ExpressionStopTokens, True,
-         ARaiseOnBracketError) then
+    if not SkipExpressionInType(ExpressionStopTokens, ARaiseOnBracketError) then
       Exit(tssrBracketError);
     Result := FinishSkippedTypeExpression(CurrentToken, ExpressionStopTokens,
       FCurrent, -1, True, ARaiseOnBracketError);
@@ -25249,8 +25288,10 @@ begin
   except
     on E: TGocciaSyntaxError do
     begin
-      RaiseEarlierTypeGrammarFault(StartIndex, FCurrent, tgcAnnotation,
-        E.Line, E.Column);
+      // The nesting limit cuts a type short: no token before it is at fault.
+      if E.Suggestion <> SSuggestNestingLimitExceeded then
+        RaiseEarlierTypeGrammarFault(StartIndex, FCurrent, tgcAnnotation,
+          E.Line, E.Column);
       raise;
     end;
   end;
@@ -26450,8 +26491,9 @@ begin
   except
     on E: TGocciaSyntaxError do
     begin
-      RaiseEarlierTypeGrammarFault(StartIndex, FCurrent, tgcType, E.Line,
-        E.Column);
+      if E.Suggestion <> SSuggestNestingLimitExceeded then
+        RaiseEarlierTypeGrammarFault(StartIndex, FCurrent, tgcType, E.Line,
+          E.Column);
       raise;
     end;
   end;
@@ -26734,10 +26776,12 @@ end;
 // Whether an error is that of a broken key inside another
 // (TGocciaBrokenKeyError), which a probe inside the keys being scanned passes
 // on: a probe that took it for its own failure would have each level read the
-// rest of the source again.
+// rest of the source again. So is one for an expression in a type past the
+// nesting limit (TGocciaDeepKeyError), which ends every read of the type.
 function TGocciaParser.EndsOutermostList(const AError: TObject): Boolean;
 begin
-  Result := (AError is TGocciaBrokenKeyError) and (FKeysScanned > 0);
+  Result := (AError is TGocciaDeepKeyError) or
+    ((AError is TGocciaBrokenKeyError) and (FKeysScanned > 0));
 end;
 
 // Steps over a computed key in a type argument list, a destructuring
@@ -28624,8 +28668,6 @@ begin
   except
     // A lexer error, or a template literal past the nesting limit, which leaves
     // the levels it entered open.
-    on E: TGocciaDeepKeyError do
-      raise;
     on E: TGocciaSyntaxError do
     begin
       if EndsOutermostList(E) then

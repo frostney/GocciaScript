@@ -14210,6 +14210,34 @@ console.log("Nesting limit...");
       { messageIncludes: NESTING, line: 2, column: untyped.json.error.column + returnType.length, timeout: 60_000 });
   }
 
+  // An expression in a type, such as a computed key, that holds an expression
+  // with a type of its own (#3839). The parser erases the types, so only the
+  // scan that steps over them enters such a nest: it ended the process from
+  // about 25,000 levels. 1,000 levels stay accepted.
+  const typeShapes: Array<[string, string, string, number]> = [
+    ["groups in the keys of asserted types", "(b as { [", "]: 1 })", 9234],
+    ["groups in the keys of satisfied types", "(b satisfies { [", "]: 1 })", 16409],
+    ["array literals in the keys of asserted types", "[b as { [", "]: 1 }]", 9234],
+    ["asserted types in the keys of asserted types", "b as { [", "]: 1 }", 16401],
+    ["calls in the keys of asserted types", "f(b as { [", "]: 1 })", 10259],
+    ["arrow defaults in the keys of asserted types", "(a = b as { [", "]: 1 }) => 1", 13347],
+    ["arrow defaults in asserted tuple types", "(a = b as [", "]) => 1", 22564],
+    ["defaults in asserted function types", "(b as (p = ", ") => 1)", 11284],
+    ["type parameters of arrows in keys", "<U extends { [", "]: 1 }>(a) => 1", 28695],
+    ["pattern defaults in asserted function types", "(b as ({ q = ", " }) => 1)", 13334],
+    ["template types in the keys of asserted types", "(b as `a${{ [", "]: 1 }}`)", 13331],
+    ["asserted types in template literals", "`${b as ({ q = ", " }) => 1}`", 15372],
+  ];
+  for (const [desc, open, close, column] of typeShapes) {
+    const program = (levels: number): string =>
+      `const b = 1;\nlet r = ${open.repeat(levels)}1${close.repeat(levels)};\n`;
+    assertSyntaxError(program(100_000), `${desc} nested 100,000 deep`, [],
+      { messageIncludes: NESTING, line: 2, column, timeout: 60_000 });
+    const below = runLoaderJson(`const t = () => {\n${program(1000)}};\nconsole.log("read");\n`, [], { timeout: 60_000 });
+    if (below.exitCode !== 0 || normalizeLineEndings(below.json.output) !== "read\n")
+      throw new Error(`${desc} nested 1,000 deep should be accepted, got exit ${below.exitCode} ${JSON.stringify(below.json.error)}`);
+  }
+
   // A malformed group deep inside nested defaults: the probe's verdict at each
   // enclosing "(" and the parser's error position stay what they were.
   const malformed: Array<[string, string, string, string, number, string]> = [
@@ -14281,6 +14309,8 @@ console.log("Nesting limit...");
   const lowStackCases: Array<[string, string, readonly string[]]> = [
     ["new RegExp", `new RegExp("(".repeat(1000) + "a" + ")".repeat(1000)).test("a")`, []],
     ["ShadowRealm.prototype.evaluate", `new ShadowRealm().evaluate("[".repeat(1000) + "]".repeat(1000) + ".length")`, ["--unsafe-shadowrealm"]],
+    // Only a scan enters this nest: the expressions are in types (#3839).
+    ["a nest in asserted types", `new ShadowRealm().evaluate("let b = 1; " + "(b as { [".repeat(1000) + "1" + "]: 1 })".repeat(1000))`, ["--unsafe-shadowrealm"]],
     // A chain costs the parser no stack but the passes after it recurse once
     // per link, some without a stack check of their own (the compiler's
     // closure scan of a loop body, freeing the tree).
