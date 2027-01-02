@@ -25,6 +25,7 @@ type
     procedure TestAThreadsBoundsHoldItsWholeStack;
     procedure TestAThreadCanUseItsStackDownToTheLimit;
     procedure TestAStackAboveDoesNotHoldTheCaller;
+    procedure TestTheLimitsOfAStackAboveAreNotKept;
     {$IFDEF LINUX}
     procedure TestTheMainThreadsBoundsWithoutTheMemoryMap;
     {$ENDIF}
@@ -128,6 +129,25 @@ begin
   Expect<Boolean>(RunsOffNativeStack(Here.High, Here.High + SMALLEST_NATIVE_STACK)).ToBe(True);
 end;
 
+{ on 32-bit targets too, where the distance to a stack further up is a negative number }
+procedure TNativeStackBoundsTests.TestTheLimitsOfAStackAboveAreNotKept;
+var
+  Here, Above: TNativeStack;
+begin
+  Here := FindNativeStack;
+  Above := Here;
+  Above.Low := Here.High;
+  Above.Bottom := Here.High;
+  Above.High := Here.High + SMALLEST_NATIVE_STACK;
+  UseNativeStack(Above);
+  RefreshNativeStack;
+  Expect<Boolean>(NativeStackLimitsNow.Bottom = Here.Bottom).ToBe(True);
+  { its own stays as it was found }
+  UseNativeStack(Here);
+  RefreshNativeStack;
+  Expect<Boolean>(NativeStackLimitsNow.Size = Here.High - Here.Bottom).ToBe(True);
+end;
+
 {$IFDEF LINUX}
 { A program that may open no file cannot read /proc/self/maps, as where there is no /proc. The runtime library's bounds
   would not do: it takes the top of the stack from the first frame it saw. }
@@ -161,6 +181,7 @@ begin
     TestAThreadsBoundsHoldItsWholeStack);
   Test('A thread can use its stack down to its limit', TestAThreadCanUseItsStackDownToTheLimit);
   Test('A stack further up does not hold the caller', TestAStackAboveDoesNotHoldTheCaller);
+  Test('The limits of a stack further up are not kept for this one', TestTheLimitsOfAStackAboveAreNotKept);
   {$IFDEF LINUX}
   Test('The bounds of the main thread are the same without the memory map', TestTheMainThreadsBoundsWithoutTheMemoryMap);
   {$ENDIF}
