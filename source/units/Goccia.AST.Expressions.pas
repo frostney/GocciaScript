@@ -1454,7 +1454,6 @@ var
   I: Integer;
 begin
   inherited Create(ASpan);
-  FProperties := AProperties;
   FPropertyInsertionOrder := TStringList.Create;
   FPropertyInsertionOrder.Duplicates := dupIgnore;
 
@@ -1463,6 +1462,8 @@ begin
     for I := 0 to APropertyOrder.Count - 1 do
       FPropertyInsertionOrder.Add(APropertyOrder[I]);
 
+  // The maps are the caller's until nothing here can raise any more.
+  FProperties := AProperties;
   FComputedProperties := nil; // No computed properties in this constructor
   FGetters := nil; // No getters in this constructor
   FSetters := nil; // No setters in this constructor
@@ -1476,7 +1477,6 @@ var
   I: Integer;
 begin
   inherited Create(ASpan);
-  FProperties := AProperties;
   FPropertyInsertionOrder := TStringList.Create;
   FPropertyInsertionOrder.Duplicates := dupIgnore;
 
@@ -1485,6 +1485,8 @@ begin
     for I := 0 to APropertyOrder.Count - 1 do
       FPropertyInsertionOrder.Add(APropertyOrder[I]);
 
+  // The maps are the caller's until nothing here can raise any more.
+  FProperties := AProperties;
   FComputedProperties := AComputedProperties;
   FGetters := nil; // No getters in this constructor
   FSetters := nil; // No setters in this constructor
@@ -1500,7 +1502,6 @@ var
   I: Integer;
 begin
   inherited Create(ASpan);
-  FProperties := AProperties;
   FPropertyInsertionOrder := TStringList.Create;
   FPropertyInsertionOrder.Duplicates := dupIgnore;
 
@@ -1509,6 +1510,8 @@ begin
     for I := 0 to APropertyOrder.Count - 1 do
       FPropertyInsertionOrder.Add(APropertyOrder[I]);
 
+  // The maps are the caller's until nothing here can raise any more.
+  FProperties := AProperties;
   FComputedProperties := AComputedProperties;
   FGetters := AGetters;
   FSetters := ASetters;
@@ -1526,7 +1529,6 @@ var
   I: Integer;
 begin
   inherited Create(ASpan);
-  FProperties := AProperties;
   FPropertyInsertionOrder := TStringList.Create;
   FPropertyInsertionOrder.Duplicates := dupIgnore;
 
@@ -1535,6 +1537,8 @@ begin
     for I := 0 to APropertyOrder.Count - 1 do
       FPropertyInsertionOrder.Add(APropertyOrder[I]);
 
+  // The maps are the caller's until nothing here can raise any more.
+  FProperties := AProperties;
   FComputedProperties := AComputedProperties;
   FComputedPropertiesInOrder := AComputedPropertiesInOrder;
   FGetters := AGetters;

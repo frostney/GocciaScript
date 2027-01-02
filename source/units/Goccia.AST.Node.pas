@@ -62,7 +62,6 @@ type
     class function NewInstance: TObject; override;
     procedure FreeInstance; override;
     procedure AfterConstruction; override;
-    procedure BeforeDestruction; override;
   end;
 
   { Owns the AST objects of one parse. Freeing it frees every object still in
@@ -645,6 +644,10 @@ end;
 
 procedure TGocciaASTObject.FreeInstance;
 begin
+  // Here and not in BeforeDestruction, which an object whose constructor
+  // raised never meets: the arena would free that one a second time.
+  if Assigned(FArena) then
+    FArena.Forget(Self);
   if FInArenaMemory then
     CleanupInstance
   else
@@ -658,13 +661,6 @@ begin
   // a chunk joins here.
   if (not FInArenaMemory) and Assigned(GActiveASTArena) and JoinsArena then
     GActiveASTArena.Adopt(Self);
-end;
-
-procedure TGocciaASTObject.BeforeDestruction;
-begin
-  if Assigned(FArena) then
-    FArena.Forget(Self);
-  inherited;
 end;
 
 { TGocciaASTArena }
@@ -714,14 +710,16 @@ var
   I: Integer;
   AObject: TGocciaASTObject;
 begin
-  for I := 0 to FObjects.Count - 1 do
-  begin
-    AObject := TGocciaASTObject(FObjects[I]);
-    if not Assigned(AObject) then
-      Continue;
-    AObject.FArena := nil;
-    AObject.Free;
-  end;
+  // No list: memory ran out in the constructor, which frees the arena.
+  if Assigned(FObjects) then
+    for I := 0 to FObjects.Count - 1 do
+    begin
+      AObject := TGocciaASTObject(FObjects[I]);
+      if not Assigned(AObject) then
+        Continue;
+      AObject.FArena := nil;
+      AObject.Free;
+    end;
   FObjects.Free;
   // Every object placed in a chunk has been freed above, or earlier.
   for I := 0 to FChunkCount - 1 do
