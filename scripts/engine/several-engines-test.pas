@@ -5,7 +5,8 @@ program SeveralEnginesTest;
   The cases. Engines freed in every order leave the others as they were. Engines that call one another through host
   functions keep apart, with script errors and the host's own exceptions crossing between them. What cannot work is
   refused by name. A deadline, a stop request, an instruction and a memory limit reach the engine they are for and no
-  other, and so do the refusals of a memory limit, whose row belongs to one run. A waiter of Atomics.waitAsync, a
+  other, and so do the refusals of a memory limit, whose row belongs to one run. An engine that is used from a coroutine
+  or a fiber has the limits of that stack there, and those of its thread's afterwards. A waiter of Atomics.waitAsync, a
   suspended generator, a handle that another thread releases, native code that calls back and a module that the host
   supplies later all find their engine, whichever is current. An engine that cannot be made leaves the others alone,
   and one engine's fetch requests hold up no other's. No global of the program is left pointing into the memory of the
@@ -25,7 +26,8 @@ program SeveralEnginesTest;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  {$IFDEF LINUX}BaseUnix, Sockets,{$ENDIF}
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  {$IFDEF LINUX}Sockets,{$ENDIF}
   Classes,
   SysUtils,
   Goccia.Capabilities,
@@ -1459,8 +1461,9 @@ end;
 procedure CheckReserves;
 var
   A, B: TGocciaEngine;
-  Plain, Kept: NativeUInt;
+  Bare, Plain, Kept: NativeUInt;
 begin
+  Bare := Goccia.NativeStackBounds.NativeStackLimit;
   A := NewEngine;
   B := nil;
   try
@@ -1481,7 +1484,326 @@ begin
     A.Free;
     B.Free;
   end;
-  Check(Goccia.NativeStackBounds.NativeStackLimit = Plain, 'the reserve outlived its engine');
+  Check(Goccia.NativeStackBounds.NativeStackLimit = Bare, 'the reserve outlived its engine');
+end;
+
+{ ---- another stack than the thread's ---- }
+
+const
+  OTHER_STACK = 1024 * 1024;
+
+type
+  { what runs on a coroutine's stack, or on Windows a fiber's }
+  TOnOther = record
+    Act: TAction;
+    Engine: TGocciaEngine;
+    Failure: string;
+  end;
+
+var
+  { the innermost one }
+  OnOther: TOnOther;
+
+{ no exception may leave the stack that it was raised on }
+procedure ActOnOther;
+begin
+  try
+    OnOther.Act(OnOther.Engine);
+  except
+    on E: Exception do OnOther.Failure := E.ClassName + ': ' + E.Message;
+  end;
+end;
+
+{$IFDEF MSWINDOWS}
+type
+  TFiberStart = procedure(AData: Pointer); stdcall;
+
+function ConvertThreadToFiber(AData: Pointer): Pointer; stdcall; external 'kernel32' name 'ConvertThreadToFiber';
+function ConvertFiberToThread: LongBool; stdcall; external 'kernel32' name 'ConvertFiberToThread';
+{ CreateFiber's size is what the system commits at once, and the stack is as large as the program's }
+function CreateFiberEx(ACommit, AReserve: PtrUInt; AFlags: LongWord; AStart: TFiberStart; AData: Pointer): Pointer; stdcall;
+  external 'kernel32' name 'CreateFiberEx';
+procedure SwitchToFiber(AFiber: Pointer); stdcall; external 'kernel32' name 'SwitchToFiber';
+procedure DeleteFiber(AFiber: Pointer); stdcall; external 'kernel32' name 'DeleteFiber';
+
+procedure StartFiber(AHome: Pointer); stdcall;
+begin
+  ActOnOther;
+  SwitchToFiber(AHome);
+end;
+
+var
+  { the fiber that runs; nil while the thread is none }
+  Running: Pointer;
+
+procedure SwitchToOther(AGuarded: Boolean);
+var
+  Outer, Home, Fiber: Pointer;
+begin
+  Outer := Running;
+  Home := Outer;
+  if Home = nil then Home := ConvertThreadToFiber(nil);
+  Check(Home <> nil, 'ConvertThreadToFiber');
+  Fiber := CreateFiberEx(0, OTHER_STACK, 0, StartFiber, Home);
+  Check(Fiber <> nil, 'CreateFiberEx');
+  Running := Fiber;
+  SwitchToFiber(Fiber);
+  Running := Outer;
+  DeleteFiber(Fiber);
+  if Outer = nil then ConvertFiberToThread;
+end;
+{$ELSE}
+const
+  { ucontext_t: its size at the most, and the words that makecontext reads }
+  CONTEXT_BYTES = 16 * 1024;
+  {$IFDEF DARWIN}
+  CONTEXT_STACK = 8;
+  CONTEXT_SIZE = 16;
+  CONTEXT_LINK = 32;
+  {$ELSE}
+  CONTEXT_LINK = 8;
+  CONTEXT_STACK = 16;
+  CONTEXT_SIZE = 32;
+  {$ENDIF}
+  GUARD_BYTES = 64 * 1024;
+
+type
+  TContextStart = procedure; cdecl;
+
+function getcontext(AContext: PByte): LongInt; cdecl; external 'c' name 'getcontext';
+procedure makecontext(AContext: PByte; AStart: TContextStart; ACount: LongInt); cdecl; external 'c' name 'makecontext';
+function swapcontext(AFrom, ATo: PByte): LongInt; cdecl; external 'c' name 'swapcontext';
+function mprotect(AMemory: Pointer; ASize: PtrUInt; AProtection: LongInt): LongInt; cdecl; external 'c' name 'mprotect';
+
+procedure StartContext; cdecl;
+begin
+  ActOnOther;
+end;
+
+procedure SwitchToOther(AGuarded: Boolean);
+var
+  Memory: PByte;
+  Contexts: array of Byte;
+  Home, There: PByte;
+begin
+  Memory := fpMMap(nil, GUARD_BYTES + OTHER_STACK, PROT_NONE, MAP_PRIVATE or MAP_ANONYMOUS, -1, 0);
+  Check(PtrInt(Memory) <> -1, 'mmap');
+  Check(mprotect(Memory + GUARD_BYTES, OTHER_STACK, PROT_READ or PROT_WRITE) = 0, 'mprotect');
+  if not AGuarded then fpMUnMap(Memory, GUARD_BYTES);
+  SetLength(Contexts, 2 * CONTEXT_BYTES + 64);
+  Home := PByte((PtrUInt(@Contexts[0]) + 63) and not PtrUInt(63));
+  There := Home + CONTEXT_BYTES;
+  Check(getcontext(There) = 0, 'getcontext');
+  PPointer(There + CONTEXT_STACK)^ := Memory + GUARD_BYTES;
+  PPtrUInt(There + CONTEXT_SIZE)^ := OTHER_STACK;
+  PPointer(There + CONTEXT_LINK)^ := Home;
+  makecontext(There, StartContext, 0);
+  Check(swapcontext(Home, There) = 0, 'swapcontext');
+  if AGuarded then fpMUnMap(Memory, GUARD_BYTES + OTHER_STACK)
+  else fpMUnMap(Memory + GUARD_BYTES, OTHER_STACK);
+end;
+{$ENDIF}
+
+procedure RunOnOther(AAct: TAction; AEngine: TGocciaEngine; AGuarded: Boolean = True);
+var
+  Outer: TOnOther;
+  Failure: string;
+begin
+  Outer := OnOther;
+  OnOther := Default(TOnOther);
+  OnOther.Act := AAct;
+  OnOther.Engine := AEngine;
+  SwitchToOther(AGuarded);
+  Failure := OnOther.Failure;
+  OnOther := Outer;
+  Check(Failure = '', 'on another stack: ' + Failure);
+end;
+
+{ how deep a recursion through a built-in gets }
+function DepthOf(AEngine: TGocciaEngine): Integer;
+begin
+  Result := StrToInt(Eval(AEngine, 'let deepest = 0; const down = (d) => { deepest = d; [1].map(() => down(d + 1)); }; ' +
+    'try { down(1); } catch (e) { if (e.name !== "RangeError") throw e; } deepest;'));
+end;
+
+procedure ExpectDepth(AEngine: TGocciaEngine; AWant: Integer; const AWhat: string);
+var
+  Got: Integer;
+begin
+  Got := DepthOf(AEngine);
+  Check((Got > AWant * 0.9) and (Got < AWant * 1.1), Format('a recursion %s: %d calls deep, not %d', [AWhat, Got, AWant]));
+end;
+
+const
+  RESERVE = 1024 * 1024;
+
+var
+  { what an action made there }
+  MadeThere: TGocciaEngine;
+
+procedure ReserveThere(AEngine: TGocciaEngine);
+begin
+  AEngine.NativeStackReserve := RESERVE;
+end;
+
+procedure MakeThere(AEngine: TGocciaEngine);
+begin
+  MadeThere := NewEngine;
+end;
+
+{ the shared code's limit is for the stack that this runs on }
+procedure ExpectLimitHere(const AWhat: string);
+var
+  Limit, Here: NativeUInt;
+begin
+  Limit := Goccia.NativeStackBounds.NativeStackLimit;
+  Here := NativeStackPosition;
+  Check((Limit < Here) and (Here - Limit < OTHER_STACK), AWhat);
+end;
+
+procedure DeepThere(AEngine: TGocciaEngine);
+begin
+  Check(DepthOf(AEngine) > 5, 'a recursion on a stack further on');
+end;
+
+procedure CurrentThere(AEngine: TGocciaEngine);
+var
+  Before, After: TStackLimits;
+begin
+  RaiseMaxFrameCount := 16;
+  AEngine.MakeCurrent;
+  ExpectLimitHere('MakeCurrent set no limit for the stack that it was called on');
+  Check(RaiseMaxFrameCount = 0, 'MakeCurrent left Free Pascal''s walk over the frames on');
+  DoToRaw(AEngine);
+  { raw values are in use }
+  PushRoot(VUndefined);
+  try
+    AEngine.MakeCurrent;
+    ExpectLimitHere('the second MakeCurrent changed the limit');
+    { a use on a third stack, such as in a callback, gives this one's limits back }
+    Before := StackLimitsNow;
+    RunOnOther(DeepThere, AEngine);
+    After := StackLimitsNow;
+    Check((After.Guard.Limit = Before.Guard.Limit) and (After.Guard.Shared.Limit = Before.Guard.Shared.Limit) and
+      (After.ReentryFloor = Before.ReentryFloor), 'a use on a third stack left its limits');
+  finally
+    PopRoots(1);
+  end;
+  Check(DepthOf(AEngine) > 5, 'a recursion after MakeCurrent');
+end;
+
+type
+  TThere = class
+    Engine: TGocciaEngine;
+    procedure Act;
+  end;
+
+procedure TThere.Act;
+begin
+  ExpectLimitHere('Within set no limit for the stack that it was called on');
+  DoToRaw(Engine);
+end;
+
+procedure WithinThere(AEngine: TGocciaEngine);
+var
+  There: TThere;
+begin
+  Refused('MakeCurrent on another stack than the call that is under way', 'Within works there', DoMakeCurrent, AEngine);
+  There := TThere.Create;
+  try
+    There.Engine := AEngine;
+    AEngine.Within(There.Act);
+  finally
+    There.Free;
+  end;
+end;
+
+function VisitThere(AVisit: TVisit; const AText: string): string;
+begin
+  RunOnOther(WithinThere, AVisit.Engine);
+  Result := 'back';
+end;
+
+{$IFNDEF MSWINDOWS}
+procedure DoMake(AEngine: TGocciaEngine);
+begin
+  NewEngine.Free;
+end;
+
+procedure WithoutEndThere(AEngine: TGocciaEngine);
+const
+  WHY = 'PROT_NONE';
+begin
+  Refused('a run on a stack without a guard', WHY, DoRun, AEngine);
+  Refused('a turn on a stack without a guard', WHY, DoStep, AEngine);
+  { neither may leave Free Pascal's walk over the frames on: it reads past the end of this stack }
+  RaiseMaxFrameCount := 16;
+  Refused('MakeCurrent on a stack without a guard', WHY, DoMakeCurrent, AEngine);
+  Check(RaiseMaxFrameCount = 0, 'MakeCurrent on a stack without a guard left the walk over the frames on');
+  RaiseMaxFrameCount := 16;
+  Refused('a new engine on a stack without a guard', WHY, DoMake, nil);
+  Check(RaiseMaxFrameCount = 0, 'a new engine on a stack without a guard left the walk over the frames on');
+  try
+    AEngine.NativeStackReserve := RESERVE;
+    raise Exception.Create('a reserve on a stack without a guard was not refused');
+  except
+    on E: EStackWithoutEnd do;
+  end;
+end;
+{$ENDIF}
+
+procedure CheckOtherStacks;
+var
+  A: TGocciaEngine;
+  InA: TVisit;
+  Bare, Kept: NativeUInt;
+  Plain, Reserved: Integer;
+begin
+  { of a thread that never had an engine }
+  ForgetNativeStack;
+  Bare := Goccia.NativeStackBounds.NativeStackLimit;
+  A := NewEngine;
+  InA := TVisit.Create(A);
+  try
+    Plain := DepthOf(A);
+    { a reserve that is set there holds here too, with this stack's bounds }
+    A.NativeStackReserve := RESERVE;
+    Kept := Goccia.NativeStackBounds.NativeStackLimit;
+    Reserved := DepthOf(A);
+    A.NativeStackReserve := 0;
+    ExpectDepth(A, Plain, 'without the reserve');
+    RunOnOther(ReserveThere, A);
+    Check(Goccia.NativeStackBounds.NativeStackLimit = Kept, 'a reserve that was set on another stack');
+    ExpectDepth(A, Reserved, 'with the reserve that was set on another stack');
+    A.NativeStackReserve := 0;
+    { the current engine there, for raw values }
+    RunOnOther(CurrentThere, A);
+    ExpectDepth(A, Plain, 'after MakeCurrent on another stack');
+    InA.Act := VisitThere;
+    Expect(A, 'host("")', 'back', 'a visit to another stack');
+    ExpectDepth(A, Plain, 'after a visit to another stack');
+    { an engine that was made there leaves no limits of that stack behind }
+    MadeThere := nil;
+    RunOnOther(MakeThere, nil);
+    try
+      Check(Goccia.NativeStackBounds.NativeStackLimit = Bare, 'an engine made on another stack left its limits');
+      ExpectDepth(MadeThere, Plain, 'of an engine that was made on another stack');
+      ExpectDepth(A, Plain, 'beside an engine that was made on another stack');
+      RunOnOther(DoFree, MadeThere);
+    except
+      MadeThere.Free;
+      raise;
+    end;
+    {$IFNDEF MSWINDOWS}
+    RunOnOther(WithoutEndThere, A, False);
+    ExpectDepth(A, Plain, 'after what a stack without a guard refused');
+    RunOnOther(DoFree, A, False);
+    A := nil;
+    {$ENDIF}
+  finally
+    A.Free;
+    InA.Free;
+  end;
 end;
 
 { ---- the program's globals ---- }
@@ -1500,28 +1822,80 @@ const
 type
   { a piece of the program's writable data, and what was in it }
   TGlobals = record
-    From, Till: PtrUInt;
+    From: PtrUInt;
     Words: TArray<PtrUInt>;
   end;
-  TMapped = record
-    From, Till: PtrUInt;
-    Writable, Named: Boolean;
+  { a program header of a 64-bit ELF file, and what dl_iterate_phdr says of a loaded one }
+  TProgramHeader = record
+    Kind, Flags: Cardinal;
+    Offset, Address, PhysicalAddress, FileSize, MemorySize, Alignment: QWord;
   end;
+  PProgramHeader = ^TProgramHeader;
+  TLoadedFile = record
+    Base: PtrUInt;
+    Name: PAnsiChar;
+    Headers: PProgramHeader;
+    Count: Word;
+  end;
+  PLoadedFile = ^TLoadedFile;
+  TLoadedFileCallback = function(AFile: PLoadedFile; ASize: SizeUInt; AData: Pointer): LongInt; cdecl;
+
+const
+  LOADED_PART = 1;
+  WRITABLE_PART = 2;
 
 var
   { a pointer that the look at the globals has to find }
   Planted: Pointer;
 
-{ the process's mappings; Named: the file that this program came from is mapped there, which is a library's when the
-  program was built as one (scripts/library/program-as-library.sh) }
-function ReadMappings: TArray<TMapped>;
+function dl_iterate_phdr(ACallback: TLoadedFileCallback; AData: Pointer): LongInt; cdecl; external 'c';
+
+{ copies AFile's writable data to the array at AData when AFile holds this code, and ends the walk with 1 }
+function CopyOwnData(AFile: PLoadedFile; ASize: SizeUInt; AData: Pointer): LongInt; cdecl;
+var
+  Globals: ^TArray<TGlobals>;
+  Header: PProgramHeader;
+  From, Till: PtrUInt;
+  I, N: Integer;
+begin
+  Result := 0;
+  Globals := AData;
+  for I := 0 to AFile^.Count - 1 do
+  begin
+    Header := AFile^.Headers + I;
+    if Header^.Kind <> LOADED_PART then Continue;
+    From := AFile^.Base + Header^.Address;
+    Till := From + Header^.MemorySize;
+    if (PtrUInt(@CopyOwnData) >= From) and (PtrUInt(@CopyOwnData) < Till) then Result := 1;
+    if Header^.Flags and WRITABLE_PART = 0 then Continue;
+    From := Align(From, SizeOf(PtrUInt));
+    N := Length(Globals^);
+    SetLength(Globals^, N + 1);
+    Globals^[N].From := From;
+    SetLength(Globals^[N].Words, (Till - From) div SizeOf(PtrUInt));
+    Move(Pointer(From)^, Globals^[N].Words[0], Length(Globals^[N].Words) * SizeOf(PtrUInt));
+  end;
+  if Result = 0 then Globals^ := nil;
+end;
+
+{ the program's writable data as it is now: that of the file this code came from, which is a library's when the program
+  was built as one (scripts/library/program-as-library.sh). Its program headers say where the data ends: another
+  library, and then memory of the engines, can lie right behind it }
+function CopyGlobals: TArray<TGlobals>;
+begin
+  Result := nil;
+  dl_iterate_phdr(@CopyOwnData, @Result);
+  Check(Length(Result) > 0, 'the program''s writable data was not found');
+end;
+
+{ the process's mapping that holds AAddress }
+procedure FindMapping(AAddress: Pointer; out AFrom, ATill: PtrUInt);
 var
   Stream: TFileStream;
   Lines: TStringList;
   Buffer: array[0..65535] of Byte;
   Text: RawByteString;
-  Line, Range, Own: string;
-  Files: TArray<string>;
+  Line, Range: string;
   N, Dash: Integer;
 begin
   Text := '';
@@ -1538,72 +1912,31 @@ begin
   Lines := TStringList.Create;
   try
     Lines.Text := string(Text);
-    SetLength(Result, Lines.Count);
-    SetLength(Files, Lines.Count);
-    Own := '';
-    for N := 0 to Lines.Count - 1 do
+    for Line in Lines do
     begin
-      Line := Lines[N];
       Range := Copy(Line, 1, Pos(' ', Line) - 1);
       Dash := Pos('-', Range);
-      Result[N].From := PtrUInt(StrToQWord('$' + Copy(Range, 1, Dash - 1)));
-      Result[N].Till := PtrUInt(StrToQWord('$' + Copy(Range, Dash + 1, MaxInt)));
-      Result[N].Writable := Pos(' rw-p ', Line) > 0;
-      if Pos('/', Line) > 0 then Files[N] := Copy(Line, Pos('/', Line), MaxInt);
-      if (PtrUInt(@ReadMappings) >= Result[N].From) and (PtrUInt(@ReadMappings) < Result[N].Till) then Own := Files[N];
+      AFrom := PtrUInt(StrToQWord('$' + Copy(Range, 1, Dash - 1)));
+      ATill := PtrUInt(StrToQWord('$' + Copy(Range, Dash + 1, MaxInt)));
+      if (PtrUInt(AAddress) >= AFrom) and (PtrUInt(AAddress) < ATill) then Exit;
     end;
-    Check(Own <> '', 'the program''s own file is mapped');
-    for N := 0 to High(Result) do Result[N].Named := Files[N] = Own;
   finally
     Lines.Free;
   end;
-end;
-
-{ the program's writable data as it is now: its initialized part, which is mapped from its file, and the rest, which is
-  mapped right after }
-function CopyGlobals: TArray<TGlobals>;
-var
-  Mapped: TMapped;
-  Ends: PtrUInt;
-  N: Integer;
-begin
-  Result := nil;
-  Ends := 0;
-  for Mapped in ReadMappings do
-    if Mapped.Named or (Mapped.From = Ends) then
-    begin
-      Ends := Mapped.Till;
-      if not Mapped.Writable then Continue;
-      N := Length(Result);
-      SetLength(Result, N + 1);
-      Result[N].From := Mapped.From;
-      Result[N].Till := Mapped.Till;
-      SetLength(Result[N].Words, (Mapped.Till - Mapped.From) div SizeOf(PtrUInt));
-      Move(Pointer(Mapped.From)^, Result[N].Words[0], Mapped.Till - Mapped.From);
-    end;
-  Check(Length(Result) > 0, 'the program''s writable data is mapped');
+  Check(False, 'the clone''s memory is not mapped');
 end;
 
 { how many words changed since ABefore to an address in the mapping that holds AInside, which is the memory of a clone.
   A word that did not change can look like one by chance }
 function GlobalsInto(const ABefore: TArray<TGlobals>; AInside: Pointer; out AFirst: string): Integer;
 var
-  Mapped: TMapped;
   Globals: TGlobals;
   Lo, Hi, W: PtrUInt;
   I: Integer;
 begin
   Result := 0;
   AFirst := '';
-  Lo := 0;
-  Hi := 0;
-  for Mapped in ReadMappings do
-    if (PtrUInt(AInside) >= Mapped.From) and (PtrUInt(AInside) < Mapped.Till) then
-    begin
-      Lo := Mapped.From;
-      Hi := Mapped.Till;
-    end;
-  Check(Hi > Lo, 'the clone''s memory is mapped');
+  FindMapping(AInside, Lo, Hi);
   for Globals in ABefore do
     for I := 0 to High(Globals.Words) do
     begin
@@ -2221,6 +2554,7 @@ begin
       Check(Template.Available, 'no image for the template: ' + string(Template.Reason));
       {$ENDIF}
       CheckReserves;
+      CheckOtherStacks;
       CheckLimits(nil);
       CheckLimits(Template);
       CheckGlobals(Template);

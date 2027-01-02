@@ -357,7 +357,7 @@ locale's code page, from the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is
 set and not empty: ASCII for `C`, `POSIX` or an ASCII codeset, ISO-8859-1 or -15
 for those codesets, and UTF-8 otherwise. The command line and the environment
 are in that code page too, which `ParamStr` and `GetEnvironmentVariable` miss:
-read text with `Goccia.CLI.Arguments`, `LocaleParamStr` and `LocaleEnvironmentVariable`,
+read text with `Goccia.CLI.Arguments`, `LocaleParamStr`, `LocaleParamCount` and `LocaleEnvironmentVariable`,
 and a path from its own bytes as UTF-8 with `Goccia.CLI.Arguments` (`NamesHostPath`,
 `ModuleNameBeforeEquals`, positionals), `ParamHostPath`, `EnvironmentHostPath` or
 `HostTempDirectory`. `TChildProcess` gives a child its program, directory,
@@ -661,11 +661,10 @@ heaptrc costs about 0.6 µs per allocation and free, so a file that allocates
 per character or per digit is slow under it; see
 [`WideChar in [set]` Allocates](#widechar-in-set-allocates).
 
-Both run on Linux only, and neither runs per-PR. Findings upload as artifacts
-with a 30-day retention. Neither looks inside the engine's own heap: the engine allocates its
-cells in its nursery and old-space pages (`Goccia.Core`), so a read of a moved or
-freed cell reads memory those pages still own, and a missing root is a
-[GC stress](#gc-stress) finding instead.
+Both run on Linux only, and neither runs per-PR. Findings upload as artifacts with a 30-day
+retention. Neither looks inside the engine's own heap: the engine allocates its cells in its
+nursery and old-space pages (`Goccia.Core`), so a read of a moved or freed cell reads memory
+those pages still own, and a missing root is a [GC stress](#gc-stress) finding instead.
 
 ### GC stress
 
@@ -679,11 +678,12 @@ certain at run time, except for an object a normal run still has young when the 
 |---|---|
 | `--gc-stress` (`goccia` command line) | Every allocation runs a minor collection, and every eighth minor collection a major one (`GCStress` in `Goccia.Core`). The JIT's and the optimizing tier's inline allocations take the helper path, which allocates through the collector. |
 | `GCStressAt` (`Goccia.Core`, set with `GCStress` by an engine test) | A single minor collection, at the Nth nursery allocation from then on, after which `GCStress` goes off, so that a sweep over N meets an object that is still young wherever the window falls; see [GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) and `scripts/engine/new-field-init-collection-test.pas`. |
-| `--gc-verify` (`goccia` command line) | After each collection, `VerifyHeap` checks that no live old cell points into the nursery or at a freed cell, and the VM checks that a nursery pointer it is about to use (a closure's upvalues, a captured register) still leads to the start of a live cell (`NurseryCellOK`). A minor collection fills the emptied nursery with `$DB`, so a pointer a collection did not update meets a header no cell has. A failure prints the cell and field, then the `Engine fault:` diagnostic, and exits 70. |
+| `--gc-verify` (`goccia` command line) | A minor collection tests each nursery pointer before it follows it (each root, each remembered cell's fields, each field of a cell it copies) for the start of a cell in the nursery's used part, and the write barrier, compiled code's included, tests the nursery pointer it stores against that part's end, so a pointer to a moved cell is reported where it is found. After each collection, `VerifyHeap` checks that no live old cell points into the nursery or at a freed cell, and the VM checks that a nursery pointer it is about to use (a closure's upvalues, a captured register) still leads to the start of a live cell (`NurseryCellOK`). A minor collection fills the emptied nursery with `$DB`. A failure prints the cell and field, then the `Engine fault:` diagnostic, and exits 70. |
 | `GOCCIA_NURSERY_KB=<n>` (environment) | Sizes the nursery in KB, so collections run every few kilobytes (`GOCCIA_NURSERY_MB` in MB). `Goccia.Engine` reads it at start-up into `EngineNurseryBytes`, so every host's engines take it: `goccia` with or without `--test`, the applications (GocciaTestRunner included) and the test262 host. A mistyped value is ignored silently; see [GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification). |
 | `GOCCIA_GC_VERIFY=<any value>` (environment) | `--gc-verify` for every host, GocciaTestRunner included; see [GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification). |
 | `GOCCIA_GC_LIVENESS=0` (environment) | A collection keeps every register of a live frame, as before [ADR 0394](../adr/0394-a-collection-keeps-only-the-registers-a-frame-still-reads.md); for measuring what clearing the registers a frame does not read again costs and frees. See [GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification). |
 | `GOCCIA_ROOTCHECK=1` (environment, `goccia`) | Each native call must leave the temporary root stack as it found it; an imbalance prints the native, then the `Engine fault:` diagnostic, and exits 70. |
+| `GOCCIA_WATCHDOG=<seconds>` (environment, `goccia`) | Ends a run still going after that many seconds with exit status 9, after printing its frames to stderr, innermost first, each as its function's name and line, where a run that hangs is. The frames are read twice from another thread while the run goes on, so they are an approximation: one that differs between the two reads is left out, and the header then says how many held still, but a change that ends as it began is not seen. A run that ends while they are printed waits and ends with status 9 too. A value that is not a whole number of seconds from 1 to 2147483 is refused as an invalid option value is. `scripts/engine/watchdog-test.sh` checks it. |
 | `GOCCIA_HOST=1` (environment, `goccia`) | Installs the hidden `GocciaHost` object, whose `gc()` collects at once. |
 | `GOCCIA_LAZY_SETUP=0` (environment) | Sets up Temporal and Intl with the engine instead of on their first use, the host modules with the host instead of on their first import, and the web platform's globals with the host instead of on their first use (`Goccia.LazySetup`, [ADR 0266](../adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md), [ADR 0267](../adr/0267-host-modules-are-set-up-on-their-first-import.md), [ADR 0269](../adr/0269-the-web-platform-is-set-up-on-its-first-use.md)): the engine as it was in what a script sees and in instruction counts, which `scripts/engine/lazy-setup-test.pas` compares against, though not in memory ([Embedding — Memory Limit](../embedding.md#memory-limit)) nor in the few instructions ADR 0267 and ADR 0269 move in the host modules and the web platform, which they move in both modes. |
 
@@ -708,12 +708,12 @@ GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1 build/GocciaTestRunner -P tests/built-in
   a 16 KB nursery and `GOCCIA_GC_VERIFY=1`, and reports a stressed run that differs
   as `BAD` and a plain run that does not pass as `FAIL` ([what each means](../garbage-collector.md#gc-stress-and-verification)).
 
-It prints the number of `OK` lines and every `BAD`, `FAIL` and `TIMEOUT` line. The
-sweep and `gcstress-tests.py` each run a temporary copy of their binary, so
-rebuilding it meanwhile does not fail the rest of the run. A
-`TIMEOUT` is not a failure: verifying a large heap at every collection is slow,
-which is why the tests that build large heaps read `Goccia.build.gcStress` (below). Run it
-for any change near allocation or rooting, as part of the
+It prints the number of `OK` lines and every `BAD`, `FAIL`, `TIMEOUT` and `LEFT OUT` line, and exits 1 when one is `BAD` or `FAIL`. It exits 2 when none
+is but the pass is incomplete: a bundle, script or test file is `TIMEOUT`, or a part is `LEFT OUT`, such as the bundles when
+`GOCCIA_WT_DIR` or `GOCCIA_JS_DIR` is not set or holds none ([what each exit status means](../garbage-collector.md#gc-stress-and-verification)).
+The sweep and `gcstress-tests.py` each run a temporary copy of their binary, so rebuilding it meanwhile does not fail the
+rest of the run. A `TIMEOUT` is no finding: verifying a large heap at every collection is slow, which is why the tests that
+build large heaps read `Goccia.build.gcStress` (below). Run it for any change near allocation or rooting, as part of the
 [engine gate](../engine/README.md#gate); CI does not run the whole sweep. On every pull request that changes the engine, the Engine workflow runs
 the regress scripts `scripts/engine/ci/platform-test.sh` lists on i386-win32 with a 16 KB nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB
 nursery, which collects inside realm setup calls a 16 KB one passes over ([#2662](https://github.com/frostney/GocciaScript/issues/2662)).

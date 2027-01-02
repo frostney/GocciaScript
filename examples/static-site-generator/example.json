@@ -12,6 +12,7 @@
     "goccia.json"
   ],
   "network": "https://esm.sh/@mdx-js/mdx@3?bundle&target=deno",
+  "page": { "shows": "out/index.html" },
   "runs": [
     {
       "command": "GocciaRunner build.tsx --copy-rw .=/ --allow-net=esm.sh",

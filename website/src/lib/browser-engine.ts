@@ -119,6 +119,15 @@ function concat(chunks: Uint8Array[]): string {
   return new TextDecoder().decode(out);
 }
 
+/** What a caller hears of a run while it goes on. */
+export type RunHooks = {
+  /** The module is loaded. */
+  onStarted?: () => void;
+  /** The run waits for a file: one its script asked for at `url`, or ICU's
+   *  data. It gets null when the run goes on. */
+  onWait?: (file: { url?: string } | null) => void;
+};
+
 export class BrowserEngine {
   private worker: WorkerLike | null = null;
   private nextId = 1;
@@ -147,7 +156,7 @@ export class BrowserEngine {
   run(
     module: string | BrowserModule,
     request: WasmRunRequest,
-    hooks: { onStarted?: () => void } = {},
+    hooks: RunHooks = {},
   ): Promise<Record<string, unknown>> {
     const { url: moduleUrl, icuDataUrl } =
       typeof module === "string" ? { url: module } : module;
@@ -235,12 +244,20 @@ export class BrowserEngine {
             return;
           case "waiting":
             if (!started) return;
+            hooks.onWait?.(message.waiting ? { url: message.url } : null);
             if (message.waiting && runTimer !== null) {
               clearTimeout(runTimer);
               runTimer = null;
               runLeftMs = Math.max(0, runLeftMs - (Date.now() - runSince));
               waitTimer = setTimeout(
-                () => fail(new Error("the browser engine's data did not load")),
+                () =>
+                  fail(
+                    new Error(
+                      message.url
+                        ? `${new URL(message.url).host} did not answer`
+                        : "the browser engine's data did not load",
+                    ),
+                  ),
                 this.waitMs,
               );
             } else if (!message.waiting && runTimer === null) {
@@ -305,21 +322,34 @@ export class BrowserEngine {
   }
 }
 
+/** The module that took the place of the one at `goneUrl`, which the site no
+ *  longer has (HTTP 404): a page opened before a redeploy holds the old
+ *  deployment's URLs, whose digests the new one does not serve. Without one,
+ *  the error says what the visitor can do. */
+export async function moduleAfterRedeploy<
+  Module extends string | BrowserModule,
+>(goneUrl: string, currentModule: () => Promise<Module | null>) {
+  const current = await currentModule().catch(() => null);
+  if (!current)
+    throw new Error(
+      "a newer engine was deployed; reload the page to run it in the browser",
+    );
+  if ((typeof current === "string" ? current : current.url) === goneUrl)
+    throw new Error("this version's browser engine is missing from the site");
+  return current;
+}
+
 /** Run `request` on the module at `moduleUrl`, and once more on the module
- *  `currentModuleUrl` names when the first is gone (HTTP 404): a page opened
- *  before a redeploy holds the old deployment's URLs, whose digests the new
- *  one no longer serves. When no newer module is found, the run fails
- *  telling the visitor to reload. */
+ *  `currentModuleUrl` names when the first is gone (`moduleAfterRedeploy`). */
 export async function runWithRedeployRetry(
   engine: Pick<BrowserEngine, "run">,
   module: string | BrowserModule,
   request: WasmRunRequest,
-  options: {
-    onStarted?: () => void;
+  options: RunHooks & {
     currentModuleUrl: () => Promise<string | BrowserModule | null>;
   },
 ): Promise<Record<string, unknown>> {
-  const hooks = { onStarted: options.onStarted };
+  const { currentModuleUrl: _, ...hooks } = options;
   const moduleUrl = typeof module === "string" ? module : module.url;
   try {
     return await engine.run(module, request, hooks);
@@ -329,23 +359,12 @@ export async function runWithRedeployRetry(
       error.cause instanceof ModuleNotLoaded &&
       error.cause.status === 404;
     if (!gone) throw error;
-    let current: string | BrowserModule | null = null;
-    try {
-      current = await options.currentModuleUrl();
-    } catch {
-      current = null;
-    }
-    const currentUrl = typeof current === "string" ? current : current?.url;
-    if (!current || currentUrl === moduleUrl) {
-      throw new BrowserRunError(
-        new Error(
-          current
-            ? "this version's browser engine is missing from the site"
-            : "a newer engine was deployed; reload the page to run it in the browser",
-        ),
-        false,
-      );
-    }
+    const current = await moduleAfterRedeploy(
+      moduleUrl,
+      options.currentModuleUrl,
+    ).catch((error) => {
+      throw new BrowserRunError(error, false);
+    });
     return await engine.run(current, request, hooks);
   }
 }
@@ -368,6 +387,19 @@ export async function fetchDeployedBrowserEngine(
     typeof entry.modules.testRunner === "string"
     ? entry
     : null;
+}
+
+/** Where this deployment has the engine for `version`, or `null`. */
+export async function fetchDeployedBrowserModule(
+  version: string,
+): Promise<BrowserModule | null> {
+  const deployed = await fetchDeployedBrowserEngine(version);
+  return (
+    deployed && {
+      url: deployed.modules.loader,
+      icuDataUrl: deployed.modules.icuData,
+    }
+  );
 }
 
 /** The worker the playground runs modules in. The `new Worker(new URL(…,

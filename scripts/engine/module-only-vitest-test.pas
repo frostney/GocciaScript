@@ -13,7 +13,7 @@ const
   UnresolvedVitest = 'Cannot resolve bare module specifier "vitest"';
   { every name the test runner installs as a global; an import of vitest must publish none of them }
   NoTestGlobals = '["describe", "test", "it", "expect", "mock", "spyOn", "beforeAll", "beforeEach", "afterEach",' +
-    ' "afterAll", "onTestFinished", "runTests", "__gocciaTest262Describe", "__gocciaTest262Test", "vi"]' +
+    ' "afterAll", "onTestFinished", "onTestFailed", "runTests", "__gocciaTest262Describe", "__gocciaTest262Test", "vi"]' +
     '.every(name => globalThis[name] === undefined)';
 
 procedure Check(const ACondition: Boolean; const AMessage: UnicodeString);

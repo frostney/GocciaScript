@@ -33,7 +33,7 @@ uses
   SysUtils, Classes, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.Bytecode.Profile;
 
 const
-  GOCCIA_GBC_VERSION = 212;
+  GOCCIA_GBC_VERSION = 213;
   GOCCIA_GBC_RUNTIME_TAG = 'goccia-engine';
   { the bounds every reader applies; SaveArtifact keeps a file to the first, so that it writes none a reader refuses }
   GOCCIA_GBC_MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -76,7 +76,8 @@ type
 
 { reads and verifies Size bytes at Data (borrowed for the call only, but for aloLazyBodies): False with Err set when they
   are not a valid bytecode file for this engine. The templates are registered with this thread's engine (they live as
-  long as it); their ModuleId is ModuleId and their SourceName RuntimeName (the module's logical address). }
+  long as it), and given back when the file fails after some of them were read; their ModuleId is ModuleId and their
+  SourceName RuntimeName (the module's logical address). }
 function LoadArtifact(Data: PByte; Size: Int64; const RuntimeName: UnicodeString; ModuleId: Integer;
   out A: TGocciaArtifact; var Err: UnicodeString; Options: TGocciaArtifactLoadOptions = []): Boolean;
 { reads and verifies the body of T, a function an aloLazyBodies load left for its first call (T^.Lazy a PLazyStub with
@@ -1402,7 +1403,7 @@ end;
 
 function LoadArtifact(Data: PByte; Size: Int64; const RuntimeName: UnicodeString; ModuleId: Integer;
   out A: TGocciaArtifact; var Err: UnicodeString; Options: TGocciaArtifactLoadOptions): Boolean;
-var R: TReader; St: TLoadState; Held: IInterface; I: Integer;
+var R: TReader; St: TLoadState; Held: IInterface; I, Mark: Integer;
 begin
   Result := False;
   A := Default(TGocciaArtifact);
@@ -1410,6 +1411,7 @@ begin
   St := TLoadState.Create;
   Held := St;
   St.Options := Options;
+  Mark := TemplateMark;
   try
     ReadHead(R, Data, Size, A.SourcePath);
     ReadProfile(R, A.Profile, A.Unrestricted);
@@ -1443,6 +1445,8 @@ begin
       Err := UnicodeString(E.Message);
       FreeAndNil(A.Info);
       A.Top := nil;
+      { the templates read before the file failed: nothing refers to them (#3005) }
+      FreeTemplatesFrom(Mark);
     end;
   end;
   KeepLiveness := False;

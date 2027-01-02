@@ -137,12 +137,12 @@ package file makes of its own files, whether the specifier is literal or
 computed: resolution there is confined to pinned files, each verified when it
 loads, so no `read` grant is involved.
 
-Sandbox mode resolves only an `--import-map` given on its command line, and
-never the root config's import map; when that map has provider entries it
-warns once, `<config> sets provider imports, which GocciaRunner sandbox mode
-does not apply; ignoring them`. A provider entry of an explicit
-`--import-map` is refused with `PermissionDenied`, since sandbox mode grants
-no `import` capability.
+Sandbox mode resolves only an import map that `--import-map` or the root
+config's `import-map` names, and never the root config's `imports`; when those
+have provider entries it warns once, `<config> sets provider imports, which
+GocciaRunner sandbox mode does not apply; ignoring them`. A provider entry of a
+named map is refused with `PermissionDenied`, since sandbox mode grants no
+`import` capability.
 
 Importing never implies FFI. A package that ships native libraries still needs
 `--allow-ffi` for the cache path, such as
@@ -230,10 +230,22 @@ Linux and the pinned handle on Windows, and from its path just before the
 load on macOS and other Unix systems. The descriptor or handle fixes which
 file is loaded, not its contents, so everywhere a library rewritten in place
 between the hash and the load is not detected (see
-[Permissions](permissions.md#read-and-ffi-paths)). A package's native library
-must not load sibling libraries through `$ORIGIN` or `@loader_path`: on Linux
-the library is loaded through `/proc/self/fd`, so such a lookup fails, and on
-macOS a sibling would load without a pin check.
+[Permissions](permissions.md#read-and-ffi-paths)).
+
+A package's native library can need others from its own directory. Each of them
+must be pinned too, so a module of the package has to name it. What happens then
+depends on the platform:
+
+- **Linux** — `FFI.open` checks each one that the library's run path (`$ORIGIN`)
+  finds against its pin and loads it first. One without a pin is refused.
+- **Windows** — they are not looked for in the library's directory. Open them
+  first, those that need nothing before those that need them: each is checked,
+  and Windows takes a library that is already loaded. One that was not opened
+  first loads without a pin check when the program's directory, a system
+  directory, the working directory or `PATH` has it, or when the process has
+  loaded one of that name.
+- **macOS** — a sibling found through `@loader_path` loads without a pin check,
+  so a package must not rely on one.
 
 ## Package files
 
@@ -293,15 +305,19 @@ gets ([ADR 0366](adr/0366-a-module-name-or-import-map-key-argument-is-utf-8-in-e
 The import map edited is the `goccia.json` found walking up from the working
 directory, created by `--add` when there is none. Only its `imports` member
 changes; every other byte stays, and so does the file's mode (narrowed by the
-umask). An `--import-map` file, or a `goccia.json` that is a symbolic link, is
-never edited: `--add` and `--remove` print the JSON line to change and write
-nothing. An import map named by `--import-map` or a config's `import-map` that
-is not there fails with status 2 and `Import map not found: <path>`, as a run
-does, with the [ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)
+umask). An `--import-map` file, a file that a config's `import-map` names, or a
+`goccia.json` that is a symbolic link is never edited: `--add` and `--remove`
+print the JSON line to change and write nothing. An import map named by
+`--import-map` or a config's `import-map` that is not there fails with status 2
+and `Import map not found: <path>`, as a run does, with the [ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)
 reason when its path holds an embedded NUL or an unpaired surrogate, before the
 lockfile or the cache is touched; only a `goccia.json` found walking up may be
-missing. Runs read imports only from `goccia.json` or `--import-map`, so a
-`goccia.toml` or `goccia.json5` root config is a usage error in install mode.
+missing. An empty value names none, as when a config drops the import map of the
+config it extends. Runs read imports only from a `goccia.json` or a map that
+`--import-map` or a config's `import-map` names, so a `goccia.toml` or
+`goccia.json5` root config that names no map is a usage error in install mode. The root config's permissions govern the
+install of a map that a config's `import-map` names; for any other map, those of
+the config that governs the map do.
 An `--add`, `--remove`, or `--update` touches only the packages it names;
 `--install` touches every package. A touched package is re-derived from all
 of its entries, and a package no entry names any more is dropped and pruned.

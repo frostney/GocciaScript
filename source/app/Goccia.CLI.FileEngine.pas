@@ -97,9 +97,10 @@ procedure ApplySettings(const AEngine: TGocciaEngine; const ASettings: TGocciaFi
   so a runner sets its own default first. Apart from ApplySettings because a sandbox run's limits come from its
   host, not the file's settings. }
 procedure ApplyLimits(const AEngine: TGocciaEngine; const ASettings: TGocciaFileSettings);
+{ --deterministic and its seed for a file, as ResolveSeedFlagOption finds them }
+procedure ApplyDeterministic(const AEngine: TGocciaEngine; const AEngineOptions: TGocciaEngineOptions;
+  const AFileConfig: TConfigEntryArray);
 
-{ a path a config names, against the config's directory (Goccia.CLI.Application's ConfigInputPath) }
-function ConfigInputPath(const AWritten, AConfigPath: string): string;
 { a file's globals (GocciaRunner's ApplyDataGlobalsToEngine): the root config's globals files (AConfigEntries, read
   as the script's), then the command line's, then each --global name=value }
 function InjectGlobals(const AEngine: TGocciaEngine; const AConfigEntries: TConfigEntryArray;
@@ -130,15 +131,16 @@ function RuntimeSuggestion(const AMessage: string): string;
   frame from the file it is in. AEngine says which files the run loaded; AWithheld names a file whose source no
   report shows; AFrameSource: the virtual filesystem a sandbox run's modules come from (nil: the host's files);
   AFrames: a code frame at all; ASuggestions: the host's suggestions; ATimeoutMs and AMaxInstructions: the limits
-  a spent one names }
+  a spent one names; ALineBreak: what ends each line }
 function FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
-  AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64): string;
+  AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64;
+  const ALineBreak: string = sLineBreak): string;
 { a run or suite abort as a JSON report's error object (type, message, null line and column, fileName under
   --hide-paths), shared by ErrorInfoOf and GocciaTestRunner's suite aborts }
 function AbortErrorInfoOf(const AFileName: string; const AAborted: TGocciaAbort;
   const AErrorText: UnicodeString; const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
-{ the run's error as a JSON report's error object (type, message, line, column, fileName under --hide-paths), shared
+{ the run's error as a JSON report's error object (type, message, line, column, fileName under --hide-paths, feature), shared
   by GocciaRunner and GocciaTestRunner so both report the same error fields }
 function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
   const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
@@ -255,6 +257,15 @@ begin
   { The option's Maximum keeps the depth within Integer; a bound keeps compiled code out (Goccia.VM SetMaxFrames). }
   if ASettings.MaxStackSet then
     AEngine.MaxFrames := Integer(ASettings.MaxStack);
+end;
+
+procedure ApplyDeterministic(const AEngine: TGocciaEngine; const AEngineOptions: TGocciaEngineOptions;
+  const AFileConfig: TConfigEntryArray);
+var
+  Seed: Int64;
+begin
+  AEngine.Deterministic := ResolveSeedFlagOption(AEngineOptions.Deterministic, AFileConfig, Seed);
+  AEngine.DeterministicSeed := Seed;
 end;
 
 constructor TGocciaConsoleCapture.Create;
@@ -479,22 +490,6 @@ begin
   Resolver.VerifyProviderContent(HostPath, Bytes);
 end;
 
-function IsAbsoluteFilePath(const APath: string): Boolean;
-begin
-  Result := (APath <> '') and ((APath[1] = PathDelim) or
-    ((Length(APath) >= 2) and (APath[2] = ':')));
-end;
-
-{ a path a config names, against the config's directory (Goccia.CLI.Application's ConfigInputPath) }
-function ConfigInputPath(const AWritten, AConfigPath: string): string;
-begin
-  if IsAbsoluteFilePath(AWritten) then
-    Result := ExpandHostFileName(AWritten)
-  else
-    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
-      ExtractFileDir(AConfigPath)) + AWritten);
-end;
-
 { the file at APath; an error names it as diagnostics show it under ARoot (--hide-paths) }
 function ReadFileUnicode(const APath, ARoot: string): UnicodeString;
 var
@@ -529,7 +524,7 @@ begin
 end;
 
 { GocciaRunner's globals (ApplyDataGlobalsToEngine): the root config's globals files, then the command line's, then
-  each --global name=value. Globals modules (a .js file's exports) are not supported yet. }
+  each --global name=value. A globals module (a .js file) gives its named exports. }
 function InjectGlobals(const AEngine: TGocciaEngine; const AConfigEntries: TConfigEntryArray;
   const AGlobalFiles, AInlineGlobals: TRepeatableOption; out AError: string): Boolean;
 var
@@ -548,7 +543,7 @@ begin
   try
     for I := 0 to High(Entries) do
     begin
-      Path := ConfigInputPath(Entries[I].Value, Entries[I].SourcePath);
+      Path := ResolveConfigPath(Entries[I].Value, Entries[I].SourcePath);
       { judged against the config that names it (an extends base names its own files) }
       AEngine.GuestScope(ExtractFileDir(ExpandFileName(Entries[I].SourcePath)));
       if IsStructuredGlobalsFile(Path) then
@@ -605,8 +600,8 @@ begin
 end;
 
 { GocciaRunner's virtual modules (ApplyConfiguredVirtualModules): the root config's, the file's own config's when
-  it has another, then the command line's --modules manifests and --module definitions. JavaScript and TypeScript
-  manifests are not supported yet. A root config the application holds the text of (ARootConfigHeld: a pipe, which
+  it has another, then the command line's --modules manifests, which may be JavaScript or TypeScript modules, and
+  --module definitions. A root config the application holds the text of (ARootConfigHeld: a pipe, which
   cannot be read again) is defined from that text. }
 function DefineVirtualModules(const AEngine: TGocciaEngine; const ARootConfigPath, AFileConfigPath: string;
   const AEngineOptions: TGocciaEngineOptions; out AError: string; const ARootConfigHeld: Boolean;
@@ -890,7 +885,8 @@ end;
   suggestions (meant for the host, not for a sandbox child's caller). }
 function FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
-  AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64): string;
+  AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64;
+  const ALineBreak: string = sLineBreak): string;
 var
   Name, Suggestion, ErrorPath, FramePath, Resolved, Root: string;
   Source, Loaded: TStringList;
@@ -912,7 +908,7 @@ begin
   begin
     { a limit a set-up step spent is followed by the file that spent it (SetupAbortOf) }
     if AResult.ErrorFile <> '' then
-      Result := Result + sLineBreak + '  --> ' + HiddenDiagnosticPath(AResult.ErrorFile, Root);
+      Result := Result + ALineBreak + '  --> ' + HiddenDiagnosticPath(AResult.ErrorFile, Root);
     Exit;
   end;
   if not AResult.ErrorIsError then
@@ -929,7 +925,7 @@ begin
       Resolved := HiddenDiagnosticPath(Resolved, Root);
     Exit(FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText),
       HiddenDiagnosticPath(AResult.ErrorFile, Root), AResult.ErrorLine, AResult.ErrorColumn, nil, AColor,
-      '') + '  Resolved to: ' + Resolved + sLineBreak);
+      '', 1, ALineBreak) + '  Resolved to: ' + Resolved + ALineBreak);
   end;
   Suggestion := '';
   if ASuggestions then
@@ -979,7 +975,7 @@ begin
     try
       Result := FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText),
         HiddenDiagnosticPath(ErrorPath, Root), AResult.ErrorLine, AResult.ErrorColumn,
-        Source, AColor, Suggestion);
+        Source, AColor, Suggestion, 1, ALineBreak);
     finally
       Loaded.Free;
     end;
@@ -1052,6 +1048,7 @@ begin
   Result.FileName := HiddenDiagnosticPath(Result.FileName, AEngine.DiagnosticPathRoot);
   Result.Line := AResult.ErrorLine;
   Result.Column := AResult.ErrorColumn;
+  Result.Feature := ToWellFormedUTF16(AResult.ErrorFeature);
 end;
 
 function LocatedSetupFailure(const AEngine: TGocciaEngine; var AError: string; out AFailure: TGocciaRunResult): Boolean;

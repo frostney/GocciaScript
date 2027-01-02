@@ -53,6 +53,9 @@
     "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@examples/hono": "npm:hono@5.0.6",
+    "@examples/react": "npm:react@19.3.1",
+    "@examples/react-dom": "npm:react-dom@19.3.1",
     "@astryxdesign/cli": "0.7.33",
     "@biomejs/biome": "2.4.13",
     "@mdx-js/mdx": "^3.1.1",

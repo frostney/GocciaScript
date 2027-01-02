@@ -157,10 +157,10 @@ begin
   if I >= 0 then begin Res := GetSlot(ObjOf(SymbolRegistry), I); Exit(True); end;
   if not NewSymbolOfChecked(K, S) then Exit(False);
   PushRoot(S);
-  AddProperty(ObjOf(SymbolRegistry), K, S, pfDefault);
+  Result := ReserveProperty(ObjOf(SymbolRegistry), K);
+  if Result then AddProperty(ObjOf(SymbolRegistry), K, RootAt(TempTop - 1), pfDefault);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
-  Result := True;
 end;
 
 function SymbolRegistryObject: TValue;
@@ -656,6 +656,8 @@ begin
       ' exceeds maximum of ' + UnicodeString(IntToStr(MAX_ARGUMENTS_LIST_LENGTH))));
   end
   else N := Trunc(D);
+  { an array of up to a million values, which the script's length chooses }
+  if not ReserveElements(N) then begin PopRoots(1); Exit(False); end;
   A := NewArray(0, Max(4, N));
   PushRoot(MkPtr(A));
   for I := 0 to N - 1 do

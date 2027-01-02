@@ -450,6 +450,7 @@ const
   SErrorFFIMaxCallbackArguments = 'FFI supports a maximum of %d callback arguments';
   SErrorFFICallbackArgsArray = 'FFI callback args must be an array';
   SErrorFFICallbackVariadicUnsupported = 'FFI callbacks cannot be variadic';
+  SErrorFFICallbackStdcallBoolean = 'FFI callback stdcall must be a boolean';
   SErrorFFICallbackCreateCallable = 'FFI callback creation requires a callable value';
   SErrorFFITypeCannotCreateValue = 'Only aggregate and callback FFI types can create values';
   SErrorFFIAggregateFieldValue = 'FFI aggregate field requires a matching aggregate value';

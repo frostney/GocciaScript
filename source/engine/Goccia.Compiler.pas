@@ -24,6 +24,9 @@ type
   EEarlySyntaxError = class(ECompileError)
   public
     Line, Column: Integer;
+    { want of memory or of native stack while a regular expression literal was checked, not an error of the source: a
+      later compile may pass }
+    Transient: Boolean;
     constructor CreateAt(const Msg: UnicodeString; LineNo, ColumnNo: Integer);
   end;
   { a limit of the bytecode or the native stack, reported at the code that meets it as an early error is }
@@ -202,7 +205,7 @@ implementation
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
   Goccia.NativeLimits, Goccia.ThreadState, Goccia.ProcessEncoding, Goccia.Error.Messages, Goccia.NativeStackBounds,
-  Goccia.DiagnosticPaths, Goccia.StringHash;
+  Goccia.DiagnosticPaths, Goccia.EngineFault, Goccia.StringHash;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -472,8 +475,11 @@ begin
     for I := 0 to T^.CodeLen - 1 do
     begin
       Q := T^.Code[I];
-      WriteLn(StdErr, Format('%4d  %-16s A=%d B=%d C=%d', [I, GetEnumName(TypeInfo(TOp), Q and $FF),
-        (Q shr 8) and $FFFF, (Q shr 24) and $FFFF, SarInt64(Int64(Q), 40)]));
+      if InsOp(Q) in [opGetUpv, opSetUpv] then
+        WriteLn(StdErr, Format('%4d  %-16s A=%d K=%d', [I, GetEnumName(TypeInfo(TOp), Q and $FF), InsA(Q), InsUpv(Q)]))
+      else
+        WriteLn(StdErr, Format('%4d  %-16s A=%d B=%d C=%d', [I, GetEnumName(TypeInfo(TOp), Q and $FF),
+          (Q shr 8) and $FFFF, (Q shr 24) and $FFFF, SarInt64(Int64(Q), 40)]));
     end;
   end;
   for I := 0 to High(T^.Children) do DumpTemplates(T^.Children[I], Pat);
@@ -2310,6 +2316,19 @@ begin
     raise EEarlySyntaxError.CreateAt(Msg, 0, 0);
 end;
 
+{ 13.2.7.2: a regular expression literal's pattern and flags are early errors. LimitIsError: a limit that the pattern
+  meets is one too }
+procedure CheckRegExpLiteral(E: TGocciaRegexLiteralExpression; LimitIsError: Boolean); noinline;
+var Msg: UnicodeString; Transient: Boolean; Error: EEarlySyntaxError;
+begin
+  if not Assigned(RegExpValidateHook) then Exit;
+  Msg := CallRegExpValidateHook(E.Pattern, E.Flags, LimitIsError, Transient);
+  if Msg = '' then Exit;
+  Error := EEarlySyntaxError.CreateAt(Msg, E.Line, E.Column);
+  Error.Transient := Transient;
+  raise Error;
+end;
+
 procedure RaiseLimitError(const Msg: UnicodeString; Node: TGocciaASTNode); noinline;
 begin
   raise ELimitSyntaxError.CreateAt(Msg, Node.Line, Node.Column);
@@ -2606,7 +2625,7 @@ begin
   if ResolveLocal(F.Parent, N, Reg) then
   begin
     if Length(T^.Upvals) >= MAX_UPVALS then
-      raise ECompileError.Create('Too many upvalues in one function: more than 65536');
+      raise ECompileError.CreateFmt('Too many upvalues in one function: more than %d', [MAX_UPVALS]);
     MarkCaptured(F.Parent, Reg);
     F.AddUpvalName(N);
     SetLength(T^.Upvals, Length(T^.Upvals) + 1);
@@ -2617,7 +2636,7 @@ begin
   PIdx := ResolveUpval(F.Parent, N);
   if PIdx < 0 then Exit(-1);
   if Length(T^.Upvals) >= MAX_UPVALS then
-    raise ECompileError.Create('Too many upvalues in one function: more than 65536');
+    raise ECompileError.CreateFmt('Too many upvalues in one function: more than %d', [MAX_UPVALS]);
   F.AddUpvalName(N);
   SetLength(T^.Upvals, Length(T^.Upvals) + 1);
   T^.Upvals[High(T^.Upvals)].FromParentLocal := False;
@@ -2955,6 +2974,17 @@ end;
 { N's value into register Dest; a read that throws leaves a variable's own register (y = later) as it was }
 procedure TCompiler.LoadIdentStatic(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
 var Reg, U, T: Integer; F: TFuncState;
+
+  { whether N is the arguments object that --compat-arguments-object would make: the name inside a function that is no
+    arrow function. A name that no binding takes is then the global of a host or a ReferenceError, which says so }
+  function MissesArgumentsObject: Boolean;
+  begin
+    if (N <> 'arguments') or ProfileArgumentsObject then Exit(False);
+    F := FS;
+    while (F <> nil) and F.IsArrow do F := F.Parent;
+    Result := (F <> nil) and (F.Parent <> nil);
+  end;
+
 begin
   if ResolveLocal(FS, N, Reg) then
   begin
@@ -2978,7 +3008,7 @@ begin
     begin
       T := Dest;
       if InTDZ(N) and IsVarReg(Dest) then T := AllocReg;
-      Emit(Ins(opGetUpv, T, U, 0));
+      Emit(InsWithUpv(opGetUpv, T, U));
       if InTDZ(N) then Emit(Ins(opCheckHole, T, 0, AtomConst(N)));
       if T <> Dest then
       begin
@@ -2997,7 +3027,7 @@ begin
     if (F <> nil) and F.IsEvalOuter then
     begin
       U := ResolveUpval(FS, '%arguments');
-      if U >= 0 then begin Emit(Ins(opGetUpv, Dest, U, 0)); Exit; end;
+      if U >= 0 then begin Emit(InsWithUpv(opGetUpv, Dest, U)); Exit; end;
     end;
     { a Script's or global eval code's top level has no arguments binding; isolated code (goal 0, including a
       direct eval inside a function until the engine gives it its caller's scope) keeps an arguments object of its own }
@@ -3006,7 +3036,7 @@ begin
       F.ArgsUsed := True;
       if not SafeArgsUse then F.ArgsEscaped := True;
       if F = FS then Emit(Ins(opMov, Dest, F.ArgsReg, 0))
-      else Emit(Ins(opGetUpv, Dest, ResolveUpval(FS, '%arguments'), 0));
+      else Emit(InsWithUpv(opGetUpv, Dest, ResolveUpval(FS, '%arguments')));
       Exit;
     end;
   end;
@@ -3018,7 +3048,7 @@ begin
   if N = 'Infinity' then begin LoadNumber(Infinity, Dest); Exit; end;
   U := GLexIndexOf(N);
   if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opGetGLex, Dest, 0, U)); Exit; end;
-  Emit(Ins(opGetGlobal, Dest, 0, NewIC(N)));
+  Emit(Ins(opGetGlobal, Dest, Ord(MissesArgumentsObject), NewIC(N)));
 end;
 
 procedure TCompiler.StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean; Node: TGocciaASTNode;
@@ -3136,7 +3166,7 @@ begin
       if InTDZ(N) then
       begin
         T := AllocReg;
-        Emit(Ins(opGetUpv, T, U, 0));
+        Emit(InsWithUpv(opGetUpv, T, U));
         Emit(Ins(opCheckHole, T, 0, AtomConst(N)));
         FreeTo(T);
       end;
@@ -3144,7 +3174,7 @@ begin
     end;
     T := BindingType(N);
     if T <> 0 then Emit(Ins(opCheckType, Src, 0, T));
-    Emit(Ins(opSetUpv, Src, U, 0));
+    Emit(InsWithUpv(opSetUpv, Src, U));
     Exit;
   end;
   if ModImportsVisible and (ModImportSlot(N) >= 0) then
@@ -3166,14 +3196,14 @@ begin
     if (F <> nil) and F.IsEvalOuter then
     begin
       U := ResolveUpval(FS, '%arguments');
-      if U >= 0 then begin Emit(Ins(opSetUpv, Src, U, 0)); Exit; end;
+      if U >= 0 then begin Emit(InsWithUpv(opSetUpv, Src, U)); Exit; end;
     end;
     if (F <> nil) and ((F.Parent <> nil) or (Goal = 0)) then
     begin
       F.ArgsUsed := True;
       F.ArgsEscaped := True;
       if F = FS then begin if F.ArgsReg <> Src then Emit(Ins(opMov, F.ArgsReg, Src, 0)); end
-      else Emit(Ins(opSetUpv, Src, ResolveUpval(FS, '%arguments'), 0));
+      else Emit(InsWithUpv(opSetUpv, Src, ResolveUpval(FS, '%arguments')));
       Exit;
     end;
   end;
@@ -3346,6 +3376,7 @@ begin
   { a named function expression calls itself by its name, bound around it (CompileFuncExpr) }
   if (ffExpression in R^.Flags) and (R^.Name <> '') then ResolveUpval(FS, R^.Name);
   New(Stub);
+  Stub^.Failed := False;
   Stub^.Src := Src;
   Stub^.Id := Id;
   Stub^.CompileName := Name;
@@ -3545,7 +3576,7 @@ begin
   if Length(PresetUpvals) > 0 then
   begin
     if Length(PresetUpvals) > MAX_UPVALS then
-      raise ECompileError.Create('Too many upvalues in one function: more than 65536');
+      raise ECompileError.CreateFmt('Too many upvalues in one function: more than %d', [MAX_UPVALS]);
     SetLength(T^.Upvals, Length(PresetUpvals));
     for I := 0 to High(PresetUpvals) do
     begin
@@ -4497,11 +4528,11 @@ begin
     if (F <> nil) and F.IsEvalOuter then
     begin
       U := ResolveUpval(FS, '%arguments');
-      if U >= 0 then begin Emit(Ins(opSetUpv, Src, U, 0)); Exit; end;
+      if U >= 0 then begin Emit(InsWithUpv(opSetUpv, Src, U)); Exit; end;
     end;
   end;
   U := ResolveUpval(FS, FD.Name);
-  if U >= 0 then Emit(Ins(opSetUpv, Src, U, 0))
+  if U >= 0 then Emit(InsWithUpv(opSetUpv, Src, U))
   { B.3.2.2 and B.3.2.3 call SetMutableBinding on the global environment without resolving a reference }
   else if (FS.Parent = nil) and (Goal in [1, 2]) then Emit(Ins(opSetGlobal, Src, 1, NewIC(FD.Name)));
 end;
@@ -4779,7 +4810,7 @@ begin
   if EvalOuterFlags('%var ' + N) >= 0 then
   begin
     U := ResolveUpval(FS, '%var ' + N);
-    if U >= 0 then begin Emit(Ins(opSetUpv, R, U, 0)); Exit; end;
+    if U >= 0 then begin Emit(InsWithUpv(opSetUpv, R, U)); Exit; end;
   end;
   if EvalVarEnv = '' then Exit(False);
   U := AllocReg;
@@ -9590,9 +9621,9 @@ begin
     LoadIdentInternal('%ctor', Base);
     LoadIdentInternal('%newtarget', Base + 1);
     Argc := CompileArgs(E.Arguments, Base + 2, Spread, E);
-    { C: the this binding's upvalue, with SUPER_UP_SPREAD when the arguments are one array in R[A + 2] }
+    { C: the this binding's upvalue (below MAX_UPVALS, so below the flag), with SUPER_UP_SPREAD when the arguments
+      are one array in R[A + 2] }
     J := ResolveUpval(FS, '%this');
-    if J >= SUPER_UP_SPREAD then raise ECompileError.Create('Too many upvalues in one function');
     if Spread then J := J or SUPER_UP_SPREAD;
     Emit(Ins(opSuperCallUp, Base, Argc, J));
     if Dest <> Base then Emit(Ins(opMov, Dest, Base, 0));
@@ -9664,18 +9695,8 @@ begin
 end;
 
 procedure TCompiler.CompileNew(E: TGocciaNewExpression; Dest: Integer);
-var Base, Argc: Integer; Spread: Boolean; B: TGocciaExpression;
+var Base, Argc: Integer; Spread: Boolean;
 begin
-  { 13.3.10: an ImportCall is not a MemberExpression: new import(...) and new import(...).x are SyntaxErrors
-    (a parenthesized one is a primary expression) }
-  B := E.Callee;
-  while not B.Parenthesized do
-  begin
-    if B is TGocciaImportCallExpression then RaiseEarlyError('Cannot use new with import', B);
-    if B is TGocciaMemberExpression then B := TGocciaMemberExpression(B).ObjectExpr
-    else if B is TGocciaCallExpression then B := TGocciaCallExpression(B).Callee
-    else Break;
-  end;
   Base := FS.FreeReg;
   AllocRegs(2);
   ExprTo(E.Callee, Base);
@@ -10742,7 +10763,7 @@ end;
 
 procedure TCompiler.ExprTo(E: TGocciaExpression; Dest: Integer);
 var Save, R, J, J2, L: Integer; SE: TGocciaSequenceExpression;
-  I: Integer; F: TFuncState; Msg: UnicodeString; Here: Byte;
+  I: Integer; F: TFuncState; Here: Byte;
 begin
   if E = nil then begin Emit(Ins(opLoadUndef, Dest, 0, 0)); Exit; end;
   if PtrUInt(@Here) < StackFloor then RaiseStackExhausted(E);
@@ -10825,13 +10846,8 @@ begin
     CompilePrivateGet(TGocciaPrivateMemberExpression(E), Dest)
   else if E is TGocciaRegexLiteralExpression then
   begin
-    { 13.2.7.2: the pattern and flags are early errors; a limit that the pattern meets is none while Checking }
-    if Assigned(RegExpValidateHook) then
-    begin
-      Msg := CallRegExpValidateHook(TGocciaRegexLiteralExpression(E).Pattern, TGocciaRegexLiteralExpression(E).Flags,
-        not Checking);
-      if Msg <> '' then RaiseEarlyError(Msg, E);
-    end;
+    { a limit that the pattern meets is no error while Checking }
+    CheckRegExpLiteral(TGocciaRegexLiteralExpression(E), not Checking);
     Emit(Ins(opRegExp, Dest, EncodeRegExpFlags(TGocciaRegexLiteralExpression(E).Flags),
       AtomConst(TGocciaRegexLiteralExpression(E).Pattern)));
   end
@@ -11738,7 +11754,7 @@ begin
   if Slot < MODCACHE_LIMIT then
   begin
     C := ResolveUpval(FS, ModCacheName(Slot));
-    if (C >= 0) and (C < $10000) then
+    if (C >= 0) and (C <= MAX_B_INDEX) then
     begin
       U := ResolveUpval(FS, '%modcells');
       if (U >= 0) and (U < MODCACHE_LIMIT) then
@@ -12194,7 +12210,7 @@ begin
   end;
 end;
 
-function CompileLazyFunction(const Params: TGocciaParameterArray; Body: TGocciaASTNode; Stub: Pointer;
+function CompileLazyFunctionIn(const Params: TGocciaParameterArray; Body: TGocciaASTNode; Stub: Pointer;
   const SourceName: UnicodeString): PFuncTemplate;
 var C: TCompiler; Outer: TFuncState; OT: PFuncTemplate; St: PLazyStub; I: Integer;
 begin
@@ -12529,13 +12545,43 @@ begin
   end;
 end;
 
+{ A compile that fails gives back every template it registered (#3005): no function, closure or frame refers to
+  them, and without this they stayed until the engine ended, a lazy function's at each call. An engine fault ends
+  the engine, which frees them then. }
 function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
   Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations;
   const ProfileSourceName: UnicodeString; SourceMap: TGocciaSourceMap): PFuncTemplate;
+var Mark: Integer;
 begin
-  if Prog.HoldsUnrunCode then
-    CheckUnrunCode(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, SourceMap);
-  Result := CompileOnce(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, ProfileSourceName, SourceMap, False);
+  Mark := TemplateMark;
+  try
+    if Prog.HoldsUnrunCode then
+      CheckUnrunCode(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, SourceMap);
+    Result := CompileOnce(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, ProfileSourceName, SourceMap,
+      False);
+  except
+    on E: Exception do
+    begin
+      if not IsEngineFault(E) then FreeTemplatesFrom(Mark);
+      raise;
+    end;
+  end;
+end;
+
+function CompileLazyFunction(const Params: TGocciaParameterArray; Body: TGocciaASTNode; Stub: Pointer;
+  const SourceName: UnicodeString): PFuncTemplate;
+var Mark: Integer;
+begin
+  Mark := TemplateMark;
+  try
+    Result := CompileLazyFunctionIn(Params, Body, Stub, SourceName);
+  except
+    on E: Exception do
+    begin
+      if not IsEngineFault(E) then FreeTemplatesFrom(Mark);
+      raise;
+    end;
+  end;
 end;
 
 { the managed threadvars of this unit, released when the thread ends (Goccia.ThreadCleanupRegistry): FPC does not

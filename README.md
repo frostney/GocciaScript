@@ -18,7 +18,7 @@ and a run can be made deterministic, with a fixed clock and seeded randomness.
 The host is a FreePascal application
 ([Embedding the Engine](docs/embedding.md)), or a program in C or a language that
 calls C, through
-[the shared library](docs/installation.md#the-shared-library).
+[the shared library](docs/libgoccia.md).
 
 [![test262 tests passing on main, live from the compatibility dashboard](https://img.shields.io/endpoint?url=https%3A%2F%2Fwww.gocciascript.dev%2Fapi%2Ftest262%2Fbadge)](https://www.gocciascript.dev/compatibility)
 [![CI](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml)
@@ -104,6 +104,11 @@ refused, and the host resumes by replay instead; a run paused at a checkpoint
 still holds pending promises with no codec, so its snapshot is refused today
 ([Heap Snapshots](docs/heap-snapshots.md)). See
 [Embedding the Engine](docs/embedding.md).
+
+A program in C, Rust, C# or another language that calls C uses `libgoccia`, the
+engine as a shared library.
+[Your First Program with libgoccia](docs/libgoccia-tutorial.md) goes from the
+download to a script that calls a function of the program.
 
 An engine starts with the recommended language profile and without dynamic code
 generation. A host changes that with a few knobs, one by one; there are no
@@ -461,9 +466,12 @@ Use one fixed JavaScript-visible clock, UTC time zone, `en-US` default locale, a
 
 ```bash
 ./build/GocciaRunner example.js --deterministic
+./build/GocciaRunner example.js --deterministic=42   # other random numbers, the same on every run
 ```
 
-Timeouts and profiling still use the real monotonic clock. The equivalent config key is `"deterministic": true`; embedders can inject their own clock and RNG providers through the engine host environment.
+The number is a [seed](docs/host-environment.md#seeds): run a program under a thousand of them, and repeat a failing run from its seed alone.
+
+Timeouts and profiling still use the real monotonic clock. The equivalent config key is `"deterministic": true`, or the seed; embedders can inject their own clock and RNG providers through the engine host environment.
 
 For repeatable profile counts across a file or directory, use `--profile-deterministic --profile-output=counts.json`; timing fields are zero. See [Profiling](docs/profiling.md#directories-and-deterministic-captures). `--profile=compile` reports lex, parse and compile time and the compiler's work per source function, before execution ([Profiling — Compile Profile](docs/profiling.md#compile-profile---profilecompile)).
 
@@ -649,6 +657,9 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Garbage Collector](docs/garbage-collector.md) | Generational GC: moving nursery, mark-and-sweep old space, contributor rules, stress tooling |
 | [Adding Built-in Types](docs/adding-built-in-types.md) | Step-by-step guide for adding new built-in types |
 | [Embedding the Engine](docs/embedding.md) | Embedding GocciaScript in FreePascal applications |
+| [Your First Program with libgoccia](docs/libgoccia-tutorial.md) | From the download of the shared library to a script that calls a function of your C program, and the same in Rust, C# and Nim |
+| [Embedding with libgoccia](docs/libgoccia.md) | Hosts in C and languages that call C: ownership, errors, threads, async programs, limits, permissions, modules, unloading and versions |
+| [libgoccia Reference](docs/libgoccia-reference.md) | Every type, constant and function of the shared library, generated with its header |
 | [Raw Engine Values](docs/raw-values.md) | Pascal code on the engine's own values: rooting, natives, shared bytes, closures |
 | [Heap Snapshots](docs/heap-snapshots.md) | Writing and restoring heaps, the pause checkpoint, codecs, and `--heap-snapshots` test diagnostics |
 | [Module Resolution](docs/module-resolution.md) | Resolution order, opt-in `node_modules` lookup, and the deviations from Node |
@@ -667,6 +678,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Testing](docs/testing.md) | Test organization, running tests, coverage, CI |
 | [Test Framework API](docs/testing-api.md) | Assertions, mocks, lifecycle hooks, async patterns |
 | [Custom Matchers](docs/testing-custom-matchers.md) | `expect.extend`, its asymmetric form, and the `equals` a matcher is given |
+| [Test Context](docs/testing-context.md) | The object a test and its hooks are given: fixtures, its callbacks, and skipping a running test |
 | [Benchmarks](docs/benchmarks.md) | Benchmark runner, output formats, writing benchmarks |
 | [Code Placement](docs/code-placement.md) | Code layouts and hardware counters: telling a benchmark delta's work from where its code and stack sit |
 | [Build System](docs/build-system.md) | Build commands, compiler configuration, CI/CD |

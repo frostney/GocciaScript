@@ -34,6 +34,8 @@ type
     function Value(const ASource: UnicodeString): TGocciaHandle;
     procedure Rejection(const AReason: TGocciaHandle);
     procedure Audit(const AEvent: TGocciaCapabilityAuditEvent);
+    { the line says what it does }
+    procedure Console(const AMethod, ALine: UnicodeString);
   end;
 
 const
@@ -363,17 +365,122 @@ begin
   Expect(AHost.Ask('order.join() + " " + (took > 0 && took < 1000)'), 'TimeoutError,wait true', 'the order of what ended');
 end;
 
+procedure THost.Console(const AMethod, ALine: UnicodeString);
+begin
+  if ALine = 'throw' then V.ThrowError('TypeError', 'no such stream');
+  if ALine = 'charge' then Engine.ChargeHostMemory(High(Int64));
+  if ALine = 'endless' then V.Call(V.GetProperty(V.GlobalObject, 'endless'), V.Undefined, []);
+  if ALine = 'property' then V.GetProperty(V.Undefined, 'x');
+  if ALine = 'mistake' then V.Throw(Default(TGocciaHandle));
+end;
+
+{ an error of the script's that leaves OnConsole is thrown on, as one that leaves a host's function }
+procedure CheckConsole(AHost: THost);
+var Ended: TGocciaValueStatus; R: TGocciaRunResult;
+begin
+  AHost.Engine.OnConsole := AHost.Console;
+  Expect(AHost.Ask('globalThis.said = (line) => { try { console.log(line); return "went" } catch (e) { return e.name + ": " + e.message } }; said("fine")'),
+    'went', 'a line that is taken');
+  Expect(AHost.Ask('said("throw")'), 'TypeError: no such stream', 'an error of the console''s');
+  Expect(AHost.Ask('said("charge").split(":")[0]'), 'RangeError', 'a charge past the limit');
+  Expect(AHost.Ask('said("property").split(":")[0]'), 'TypeError', 'an error that the script''s own value threw');
+  Ended := gvsThrown;
+  try
+    AHost.Run('said("mistake")');
+  except on E: EGocciaValueError do Ended := E.Status end;
+  Check(Ended < gvsThrown, 'a mistake with a handle did not end the script');
+  { a limit spent in the console's own call ends the script as one spent in the script }
+  AHost.Engine.TimeoutMs := 100;
+  R := AHost.Run('globalThis.endless = () => { ' + ENDLESS + ' }; said("endless")');
+  AHost.Engine.TimeoutMs := 0;
+  Check(R.Aborted = gaTimeout, 'a time limit spent in the console: ' + string(R.ErrorMessage));
+  AHost.Engine.OnConsole := nil;
+end;
+
+{ what a run that fails left rejected is told, unless the host holds it }
+procedure CheckRejectionsOfFailedRuns(AHost: THost);
+
+  procedure ExpectTold(const AWanted, AWhat: string);
+  begin
+    Expect(AHost.Rejected, AWanted, AWhat);
+    AHost.Rejected := '';
+  end;
+
+var R: TGocciaRunResult; Kept: TGocciaHandle; I: Integer;
+const
+  FAILED: array[0..1] of UnicodeString = ('', 'export {}; ');
+begin
+  AHost.Rejected := '';
+  { the host never gets the result of a run that a timer fails }
+  for I := 0 to High(FAILED) do
+  begin
+    R := AHost.Run(FAILED[I] + 'setTimeout(() => { throw new Error("timer") }, 0); Promise.reject("lost")');
+    Check(not R.Ok and (Pos('timer', string(R.ErrorMessage)) > 0), 'a timer that throws: ' + string(R.ErrorMessage));
+    ExpectTold('lost;', 'the result of a run that a timer failed');
+    AHost.V.Release(R.Thrown);
+  end;
+  { one that the host holds already stays its own }
+  Kept := AHost.Value('globalThis.kept = Promise.reject("kept"); kept');
+  R := AHost.Run('setTimeout(() => { throw new Error("timer") }, 0); kept');
+  Check(not R.Ok, 'a timer that throws beside a promise that the host holds');
+  AHost.V.Release(R.Thrown);
+  ExpectTold('', 'a promise that the host holds');
+  { let go of, it is told after a run that throws, and after one that does not compile }
+  AHost.V.Release(Kept);
+  R := AHost.Run('throw 1');
+  AHost.V.Release(R.Thrown);
+  R := AHost.Run('let = ;');
+  Check(not R.Compiled, 'a run that does not compile');
+  AHost.Engine.RunPending(0);
+  ExpectTold('kept;', 'a promise let go of before runs that failed');
+  { what a run throws is the host's to ask about }
+  R := AHost.Run('throw Promise.reject("thrown")');
+  AHost.Engine.RunPending(0);
+  ExpectTold('', 'a promise that a run threw');
+  AHost.V.Release(R.Thrown);
+  AHost.Engine.RunPending(0);
+  ExpectTold('thrown;', 'a promise that a run threw, let go of');
+  { the same as its result }
+  R := AHost.Run('const same = Promise.reject("same"); setTimeout(() => { throw same }, 0); same');
+  Check(not R.Ok, 'a run whose timer throws its result');
+  ExpectTold('', 'a promise that a run both threw and had as its result');
+  AHost.V.Release(R.Thrown);
+  AHost.Engine.RunPending(0);
+  ExpectTold('same;', 'that promise, let go of');
+  { ResultIgnored is for one entry }
+  AHost.Engine.ResultIgnored := True;
+  for I := 0 to 1 do
+  begin
+    R := AHost.Run('Promise.reject("ignored")', True);
+    if I = 0 then ExpectTold('ignored;', 'a result that the host does not take')
+    else ExpectTold('', 'the result after one that the host does not take');
+    AHost.V.Release(R.Value);
+  end;
+  AHost.Engine.RunPending(0);
+  ExpectTold('ignored;', 'the second result, let go of');
+  AHost.Rejected := 'a;';
+end;
+
 procedure CheckWhatEndsAScript(AHost: THost);
-var R: TGocciaRunResult; Ended: string;
+var R: TGocciaRunResult; Reason: TGocciaHandle; State: TGocciaPromiseState; Ended: string;
 begin
   AHost.Engine.OnUnhandledRejection := AHost.Rejection;
   R := AHost.Run('Promise.reject("a"); const p = Promise.reject("b"); Promise.resolve().then(() => p.catch(() => {}));');
   Check(R.Ok, 'a rejection that the host is told of: ' + string(R.ErrorMessage));
   Expect(AHost.Rejected, 'a;', 'the rejections');
+  { a promise that the host holds as the result is the host's to ask about }
+  R := AHost.Run('Promise.reject("asked")');
+  Reason := AHost.V.PromiseResult(R.Value, State);
+  Check(State = gpsRejected, 'a rejected promise as the result');
+  AHost.V.Release(Reason);
+  AHost.V.Release(R.Value);
+  AHost.Run('0');
+  Expect(AHost.Rejected, 'a;', 'the rejections once the host asked about one');
+  CheckRejectionsOfFailedRuns(AHost);
   AHost.Stops := True;
   Ended := '';
   try
-    AHost.Run('Promise.reject("c")');
+    AHost.Run('Promise.reject("c"); 0');
   except on E: EGocciaHostStop do Ended := string(E.Message) end;
   Expect(Ended, 'told', 'a host that ends the script over a rejection');
   Ended := '';
@@ -392,6 +499,163 @@ begin
   Check(R.Aborted = gaTimeout, 'an audit that fails after the time limit took its place: ' + string(R.ErrorMessage));
 end;
 
+{ ResultIgnored is for the next entry, also when that ends before its script }
+procedure CheckResultIgnoredByAFailedEntry;
+var Host: THost; R: TGocciaRunResult; Reason: TGocciaHandle; State: TGocciaPromiseState;
+begin
+  Host := THost.Create;
+  try
+    Host.Engine.OnUnhandledRejection := Host.Rejection;
+    Host.Engine.HostEnvironment := 'no-such-environment.js';
+    Host.Engine.ResultIgnored := True;
+    R := Host.Run('0');
+    Check(not R.Ok, 'a host environment that is not there');
+    Host.V.Release(R.Thrown);
+    Host.Engine.HostEnvironment := '';
+    R := Host.Run('Promise.reject("kept")');
+    Check(R.Ok, 'a run after one whose host environment failed: ' + string(R.ErrorMessage));
+    Expect(Host.Rejected, '', 'the result after an entry that failed before its script');
+    Reason := Host.V.PromiseResult(R.Value, State);
+    Check(State = gpsRejected, 'that result');
+    Host.V.Release(Reason);
+    Host.V.Release(R.Value);
+  finally
+    Host.Free;
+  end;
+end;
+
+type
+  { holds promises, and asks about one or lets go of one when it is told of another }
+  THolder = class
+  public
+    Host: THost;
+    Held: array of TGocciaHandle;
+    procedure Told(const AReason: TGocciaHandle);
+  end;
+
+procedure THolder.Told(const AReason: TGocciaHandle);
+var I: Integer; State: TGocciaPromiseState;
+begin
+  I := Round(Host.V.ToNumber(AReason));
+  Host.Rejection(AReason);
+  case I of
+    1, 4:
+      begin
+        { one that the walk has passed: the first of the list, and the one after it }
+        Host.V.Release(Host.V.PromiseResult(Held[I - 1], State));
+        Host.V.Release(Held[I - 1]);
+      end;
+    7: Host.V.Release(Held[6]);
+    { one still to come }
+    10: Host.V.Release(Host.V.PromiseResult(Held[11], State));
+  end;
+end;
+
+{ more rejections than two segments of the engine's list hold, every third held, while the host's callback takes some out
+  of the list }
+procedure CheckRejectionsTakenWhileTold;
+const PROMISES = 1500;
+var Host: THost; Holder: THolder; Settlers: array of TGocciaHandle; I: Integer; H: TGocciaHandle; Wanted: string;
+begin
+  Host := THost.Create;
+  Holder := THolder.Create;
+  try
+    Holder.Host := Host;
+    Host.Engine.OnUnhandledRejection := Holder.Told;
+    SetLength(Holder.Held, PROMISES);
+    SetLength(Settlers, PROMISES);
+    for I := 0 to PROMISES - 1 do Holder.Held[I] := Host.V.NewPromise(Settlers[I]);
+    for I := 0 to PROMISES - 1 do
+    begin
+      H := Host.V.NewNumber(I);
+      Host.V.SettlePromise(Settlers[I], H, True);
+      Host.V.Release(H);
+      Host.V.Release(Settlers[I]);
+    end;
+    Host.Engine.RunPending(0);
+    Expect(Host.Rejected, '', 'all are held');
+    Wanted := '';
+    for I := 0 to PROMISES - 1 do
+      if I mod 3 <> 0 then
+      begin
+        if I <> 11 then
+        begin
+          Host.V.Release(Holder.Held[I]);
+          Wanted := Wanted + IntToStr(I) + ';';
+        end;
+      end;
+    Host.Engine.RunPending(0);
+    { 6 was let go of behind the walk, so another one finds it }
+    Expect(Host.Rejected, Wanted + '6;', 'what the host let go of');
+    Host.Rejected := '';
+    Wanted := '';
+    Host.V.Release(Holder.Held[11]);
+    I := 9;
+    while I < PROMISES do
+    begin
+      Host.V.Release(Holder.Held[I]);
+      Wanted := Wanted + IntToStr(I) + ';';
+      Inc(I, 3);
+    end;
+    Host.Engine.RunPending(0);
+    Expect(Host.Rejected, Wanted, 'the others');
+    Host.Rejected := '';
+    Host.Engine.RunPending(0);
+    Expect(Host.Rejected, '', 'nothing is left');
+  finally
+    Host.Free;
+    Holder.Free;
+  end;
+end;
+
+type
+  { calls a script function when it is told of "x" }
+  TCaller = class
+  public
+    Host: THost;
+    Fn: TGocciaHandle;
+    procedure Told(const AReason: TGocciaHandle);
+  end;
+
+procedure TCaller.Told(const AReason: TGocciaHandle);
+var First: Boolean;
+begin
+  First := string(Host.V.ToText(AReason)) = 'x';
+  Host.Rejection(AReason);
+  if First then Host.V.Release(Host.V.Call(Fn, Host.V.Undefined, []));
+end;
+
+{ the host's callback for "x" calls a script function that runs a whole event loop, runTests()'s, which goes through the
+  tracked rejections itself, and then does AEnd. AHeld: there are two more, one
+  that the inner loop tells of, and one, rejected with "b", that the host holds meanwhile }
+procedure CheckEventLoopWhileTold(const AEnd: UnicodeString; AHeld: Boolean; const AWanted, AWhat: string);
+var Host: THost; Caller: TCaller; B: TGocciaHandle;
+begin
+  Host := THost.Create;
+  Caller := TCaller.Create;
+  try
+    Caller.Host := Host;
+    Host.Engine.OnUnhandledRejection := Caller.Told;
+    Host.V.Release(Host.Value('import { test, runTests } from "goccia:test"; ' +
+      'test("one", async () => { await null; }); ' +
+      'globalThis.inner = () => { if (runTests({ showTestResults: false }).passed !== 1) throw 0; ' + AEnd + ' }; 0'));
+    Caller.Fn := Host.Value('inner');
+    if AHeld then B := Host.Value('Promise.reject("x"); Promise.reject("y"); Promise.reject("b")')
+    else B := Host.Value('Promise.reject("x"); 0');
+    Host.Engine.RunPending(0);
+    Expect(Host.Rejected, AWanted, AWhat);
+    Host.Rejected := '';
+    Host.V.Release(B);
+    Host.Engine.RunPending(0);
+    if AHeld then Expect(Host.Rejected, 'b;', AWhat + ', and what the host held')
+    else Expect(Host.Rejected, '', AWhat + ', and nothing twice');
+    Host.V.Release(Caller.Fn);
+  finally
+    Host.Free;
+    Caller.Free;
+  end;
+end;
+
 var Host: THost;
 begin
   try
@@ -402,10 +666,16 @@ begin
       CheckPointers(Host);
       CheckModules(Host);
       CheckWhatEndsAScript(Host);
+      CheckConsole(Host);
     finally
       Host.Free;
     end;
     CheckPromisesAtTheLimit;
+    CheckResultIgnoredByAFailedEntry;
+    CheckRejectionsTakenWhileTold;
+    CheckEventLoopWhileTold('Promise.reject("late");', False, 'x;late;', 'a rejection after an event loop in the callback');
+    CheckEventLoopWhileTold('', True, 'x;y;', 'an event loop in the callback');
+    CheckEventLoopWhileTold('Promise.reject("late");', True, 'x;y;late;', 'both');
     { the handler is set before the first run }
     Host := THost.Create;
     try

@@ -28,8 +28,9 @@ const
   MAX_SAFE = 9007199254740991.0;   { 2^53 - 1 }
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   { a host whose call stack the program cannot see (HostPlatform.inc) has only the host's: with V8's default
-    984 KB for WebAssembly, flat(Infinity) of arrays nested 8,000 deep overflowed it, 5,000 did not }
-  FLATTEN_NESTING_MAX = 2500;
+    984 KB for WebAssembly, flat(Infinity) of arrays nested 8,000 deep overflowed it, 5,000 did not. What a level
+    counts in Goccia.Core's NativeDepth, which lets it nest 2,400 deep }
+  FLATTEN_LEVEL_DEPTH = 2;
   {$ENDIF}
 
 type
@@ -42,9 +43,6 @@ threadvar
   ArrayCtorV, ArraySpeciesFn: TValue;   { %Array% and its @@species getter, for ArraySpeciesCreate's fast case }
   JoinStack: TValue;            { arrays being joined: a cycle joins as the empty string }
   JoinIndex: TValue;            { where they stand in it, once they are many (JoinIndexPush), or undefined }
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  FlattenNesting: Integer;      { FlattenInto's recursion, bounded by FLATTEN_NESTING_MAX }
-  {$ENDIF}
 
 function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
 begin
@@ -182,7 +180,7 @@ begin
   begin
     if not ProxyDelete(O, Key, Ok) then Exit(False);
   end
-  else Ok := DeleteIfConfigurable(ObjOf(O), Key);
+  else if not DeleteOrdinary(O, Key, Ok) then Exit(False);
   if not Ok then Exit(ThrowTypeError('Cannot delete property ''' + StrToUnicode(Key) + ''''));
   Result := True;
 end;
@@ -1375,9 +1373,8 @@ type
   end;
 
 function FlattenInto(var F: TFlatten; SourceRoot: Integer; SourceLen: Int64): Boolean;
-var SI, ELen: Int64; Has, IsArr: Boolean; V: TValue;
+var SI, ELen: Int64; Has, IsArr, Ok: Boolean; V: TValue;
   LevelRoot: Integer;
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}SavedNesting: Integer; Ok: Boolean;{$ENDIF}
 begin
   SI := 0;
   while SI < SourceLen do
@@ -1400,27 +1397,13 @@ begin
           the noinline NativeStackLow call while catching deep or cyclic arrays well before the stack ends }
         if ((SourceRoot - F.FirstSource) and 15 = 15) and (NativeStackLow or (TempTop >= TEMP_ROOTS_MAX - 64)) then
           Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
-        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-        SavedNesting := FlattenNesting;
-        if SavedNesting >= FLATTEN_NESTING_MAX then
-          Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         LevelRoot := TempTop;
         PushRoot(V);
-        FlattenNesting := SavedNesting + 1;
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, FLATTEN_LEVEL_DEPTH);{$ENDIF}
         Ok := LengthOfArrayLike(V, ELen) and FlattenInto(F, LevelRoot, ELen);
-        FlattenNesting := SavedNesting;
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, FLATTEN_LEVEL_DEPTH);{$ENDIF}
         PopRoots(1);
         if not Ok then Exit(False);
-        {$ELSE}
-        LevelRoot := TempTop;
-        PushRoot(V);
-        if not LengthOfArrayLike(V, ELen) or not FlattenInto(F, LevelRoot, ELen) then
-        begin
-          PopRoots(1);
-          Exit(False);
-        end;
-        PopRoots(1);
-        {$ENDIF}
       end
       else
       begin
@@ -1742,7 +1725,7 @@ begin
     if Has then
     begin
       if not GetIdx(RootAt(TempTop - 1), K, V) then begin PopRoots(1); Exit(False); end;
-      ArrayPush(ObjOf(RootAt(Base)), V);
+      if not ArrayPushChecked(ObjOf(RootAt(Base)), V) then begin PopRoots(1); Exit(False); end;
     end;
     Inc(K);
   end;
@@ -2110,10 +2093,6 @@ var Ctor, U: TValue; Key: PStr; I: Integer;
     DefineOwn(RootAt(TempTop - 1), AtomOf(Name), VTrue, pfDefault);
   end;
 begin
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  { the engine's first realm only: a realm made later shares the engine's nesting }
-  if not RealmInit then FlattenNesting := 0;
-  {$ENDIF}
   AddRoot(@ObjProtoToStringFn); AddRoot(@JoinStack); AddRoot(@JoinIndex); AddRoot(@SortFn);
   RealmVals([@ObjProtoToStringFn, @JoinStack, @JoinIndex, @SortFn, @ArrayCtorV, @ArraySpeciesFn]);
   RealmPtrs([@CleanShapeA, @CleanShapeO]);

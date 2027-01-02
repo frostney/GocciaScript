@@ -81,7 +81,11 @@ begin
     if not IsString(KV) then Continue;
     if not GetOwnPropertyV(RootAt(TempTop - 3), Atomize(StrOf(KV)), D, Found) then begin PopRoots(3); Exit(False); end;
     if Found and D.Enumerable then
-      ArrayPush(ObjOf(RootAt(TempTop - 1)), ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I]);
+      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I]) then
+      begin
+        PopRoots(3);
+        Exit(False);
+      end;
   end;
   Res := RootAt(TempTop - 1);
   PopRoots(3);
@@ -101,8 +105,7 @@ function DeleteProp(O: TValue; Key: PStr): Boolean;
 var Ok: Boolean;
 begin
   if ObjOf(O)^.OKind = okProxy then Exit(ProxyDelete(O, Key, Ok));
-  DeleteIfConfigurable(ObjOf(O), Key);
-  Result := True;
+  Result := DeleteOrdinary(O, Key, Ok);
 end;
 
 { ---------------- parse ---------------- }
@@ -539,15 +542,21 @@ begin
   Result := True;
 end;
 
-function NewRec(var J: TJParser; Start: Integer; var V: TValue): TJRec;
+{ the parse record of the value V read from Start to J.P; False, with its RangeError, when the memory limit refuses
+  the record array's growth }
+function NewRec(var J: TJParser; Start: Integer; var V: TValue; out Rec: TJRec): Boolean;
+var Idx: Integer;
 begin
-  Result := TJRec.Create;
-  Result.SrcStart := Start;
-  Result.SrcLen := J.P - Start;
-  Result.ValIdx := ArrayLen(ObjOf(TempRoots[J.RecVals]));
-  { ArrayPush can grow RecVals and collect, moving a young V; read the moved value back }
-  ArrayPush(ObjOf(TempRoots[J.RecVals]), V);
-  V := ObjOf(TempRoots[J.RecVals])^.Elements^.Data[Result.ValIdx];
+  Rec := nil;
+  Idx := ArrayLen(ObjOf(TempRoots[J.RecVals]));
+  { the push can grow RecVals and collect, moving a young V; read the moved value back }
+  if not ArrayPushChecked(ObjOf(TempRoots[J.RecVals]), V) then Exit(False);
+  V := ObjOf(TempRoots[J.RecVals])^.Elements^.Data[Idx];
+  Rec := TJRec.Create;
+  Rec.SrcStart := Start;
+  Rec.SrcLen := J.P - Start;
+  Rec.ValIdx := Idx;
+  Result := True;
 end;
 
 { a JSON value at J.P (white space before it skipped); Rec its parse record when J.Recs }
@@ -573,6 +582,7 @@ begin
       begin
         if (J.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         Inc(J.Depth);
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
         Inc(J.P);
         PushRoot(MkPtr(NewPlainObject(ObjectProto, 4)));
         NE := 0;
@@ -591,7 +601,8 @@ begin
             if not JValue(J, V, Sub) then begin FreeSubs; PopRoots(1); Exit(False); end;
             if not AtomOfChecked(T, K) then begin Sub.Free; FreeSubs; PopRoots(1); Exit(False); end;
             { 25.5.1.1: CreateDataProperty, the later of two equal names winning (__proto__ is an own property) }
-            DefineOwn(RootAt(TempTop - 1), K, V, pfDefault);
+            if not DefineOwnChecked(RootAt(TempTop - 1), K, V, pfDefault) then
+            begin Sub.Free; FreeSubs; PopRoots(1); Exit(False); end;
             if J.Recs then
             begin
               SetLength(Ents, NE + 1); SetLength(Keys, NE + 1);
@@ -608,9 +619,10 @@ begin
         Res := RootAt(TempTop - 1);
         PopRoots(1);
         Dec(J.Depth);
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
         if J.Recs then
         begin
-          Rec := NewRec(J, Start, Res);
+          if not NewRec(J, Start, Res, Rec) then begin FreeSubs; Exit(False); end;
           Rec.IsObj := True;
           Rec.Entries := Ents;
           Rec.Keys := Keys;
@@ -621,6 +633,7 @@ begin
       begin
         if (J.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         Inc(J.Depth);
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
         Inc(J.P);
         PushRoot(MkPtr(NewArray(0, 4)));
         NE := 0;
@@ -631,7 +644,13 @@ begin
           while True do
           begin
             if not JValue(J, V, Sub) then begin FreeSubs; PopRoots(1); Exit(False); end;
-            ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+            if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then
+            begin
+              Sub.Free;
+              FreeSubs;
+              PopRoots(1);
+              Exit(False);
+            end;
             if J.Recs then
             begin
               SetLength(Elems, NE + 1);
@@ -648,9 +667,10 @@ begin
         Res := RootAt(TempTop - 1);
         PopRoots(1);
         Dec(J.Depth);
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
         if J.Recs then
         begin
-          Rec := NewRec(J, Start, Res);
+          if not NewRec(J, Start, Res, Rec) then begin FreeSubs; Exit(False); end;
           Rec.Elements := Elems;
         end;
         Exit(True);
@@ -667,7 +687,7 @@ begin
   else
     Exit(JErr(J, 'Unexpected token'));
   end;
-  if J.Recs then Rec := NewRec(J, Start, Res);
+  if J.Recs and not NewRec(J, Start, Res, Rec) then Exit(False);
   Result := True;
 end;
 
@@ -704,6 +724,7 @@ begin
   if IsObject(Val) then
   begin
     if (Depth >= MAX_DEPTH) or NativeStackLow then begin PopRoots(4); Exit(ThrowError('RangeError', 'Maximum call stack size exceeded')); end;
+    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
     if not IsArrayV(Val, IsArr) then begin PopRoots(4); Exit(False); end;
     if IsArr then
     begin
@@ -747,6 +768,7 @@ begin
       end;
       PopRoots(1);
     end;
+    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
   end;
   CA[0] := MkPtr(Name);
   CA[1] := RootAt(TempTop - 2);
@@ -758,6 +780,7 @@ end;
 { 25.5.1 JSON.parse(text, reviver) }
 function JSON_Parse(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var SV, V: TValue; J: TJParser; Rec: TJRec; Saved: UnicodeString;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Nesting: Integer;{$ENDIF}
 begin
   if not ToStringV(Arg(Args, Argc, 1), SV) then Exit(False);
   PushRoot(Arg(Args, Argc, 2));
@@ -773,6 +796,7 @@ begin
   PushRoot(MkPtr(NewArray(0, 4)));
   J.RecVals := TempTop - 1;
   Rec := nil;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Nesting := NativeDepth;{$ENDIF}
   try
     if not JValue(J, V, Rec) then begin PopRoots(2); Exit(False); end;
     PushRoot(V);
@@ -793,6 +817,8 @@ begin
     end;
     PopRoots(4);
   finally
+    { a parse that fails leaves its levels counted }
+    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}NativeDepth := Nesting;{$ENDIF}
     Rec.Free;
   end;
 end;
@@ -1028,6 +1054,7 @@ begin
   if InStack(O, V) then Exit(ThrowTypeError('Converting circular structure to JSON'));
   if (O.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   Inc(O.Depth);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
   PushRoot(V);
   ArrayPush(ObjOf(TempRoots[O.Stack]), V);
   Stepback := O.Indent;
@@ -1065,6 +1092,7 @@ begin
   with ObjOf(TempRoots[O.Stack])^ do Dec(Elements^.Len);
   PopRoots(2);
   Dec(O.Depth);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
   Result := True;
 end;
 
@@ -1088,6 +1116,7 @@ begin
   if InStack(O, V) then Exit(ThrowTypeError('Converting circular structure to JSON'));
   if (O.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   Inc(O.Depth);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Inc(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
   PushRoot(V);
   ArrayPush(ObjOf(TempRoots[O.Stack]), V);
   Stepback := O.Indent;
@@ -1126,6 +1155,7 @@ begin
   with ObjOf(TempRoots[O.Stack])^ do Dec(Elements^.Len);
   PopRoots(1);
   Dec(O.Depth);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Dec(NativeDepth, NATIVE_DEPTH_LEVEL);{$ENDIF}
   Result := True;
 end;
 
@@ -1333,7 +1363,7 @@ begin
 end;
 
 function JSON_Stringify(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var O: TJOut;
+var O: TJOut; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Nesting: Integer;{$ENDIF}
 begin
   O.Len := 0;
   O.Replacer := -1;
@@ -1344,10 +1374,13 @@ begin
   O.Charge := Default(THeapExternalCharge);
   O.Charged := 0;
   SetLength(O.Buf, 64);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Nesting := NativeDepth;{$ENDIF}
   { an exception of the host's can leave through a getter or a toJSON }
   try
     Result := StringifyTo(O, Args, Argc, Res);
   finally
+    { and a value that cannot be written leaves its levels counted }
+    {$IFDEF GOCCIA_HIDDEN_CALL_STACK}NativeDepth := Nesting;{$ENDIF}
     O.Charge.Clear;
   end;
 end;

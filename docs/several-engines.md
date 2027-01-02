@@ -34,19 +34,19 @@ The inner call gives the thread back as it ends, however it ends. A call from ou
 ## Values and Errors
 
 - **Values stay apart.** A handle belongs to its engine, and another engine's `Values` refuses it (`gvsOtherEngine`). Pass text, numbers, bytes or JSON between them.
-- **A script's error** in the inner engine is a failed `TGocciaRunResult`, or an exception of the host's from `Values`. When a host function lets that exception pass, the outer engine's script gets an ordinary `Error` with its message.
+- **A script's error** in the inner engine is a failed `TGocciaRunResult`, or an exception of the host's from `Values`. When a host function or `OnConsole` lets that exception pass, the outer engine's script gets an ordinary `Error` with its message.
 - **An exception of the host's own** ends the scripts of both engines.
 
 ## Limits and Stops
 
 Each engine has its own [limits](embedding.md#execution-limits), and a stop request, an instruction count and a full heap never reach another engine. Only the engines of [nested sandbox runs](sandbox-host.md#nested-runs) share their caller's. One thing counts for all: the blocks of `SharedArrayBuffer`s are the process's, so those that one engine holds count against the memory limit of every other, on this thread or another ([Garbage Collector](garbage-collector.md#threading-model)). A deadline is the clock's: the outer engine's passes while an inner one runs, and ends the outer one once that goes on, never the inner one. A host that wants both to end by the same time sets the inner engine's `TimeoutMs` to what is left, `LimitRemainingMs` (`Goccia.VM`), before the inner call. `Inner.FollowStop(RunAbortSignal)` (`Goccia.VM`), called inside the outer engine's call, makes a stop request for the outer entry stop the inner engine's entries, set-up steps and uses of its `Values` too, but not `RunTests` or `RunBenchmarks`. `Inner.FollowStop(nil)` ends that.
 
-The native stack is the thread's, so engines that call each other without end get a `RangeError`, as a function that calls itself does.
+Engines that call each other share the native stack that they run on, so without an end they get a `RangeError`, as a function that calls itself does. A call from a coroutine or a fiber has [that stack](embedding.md#threading).
 
 ## What Is Refused
 
 - **Freeing an engine that is inside a call**, and beginning an entry of it (`Run`, `Start`, `RunPending` and the others) from further inside. Calling one of its functions through its `Values` works.
-- **`MakeCurrent` inside another engine's call.** The outer engine's code would go on with the wrong engine.
+- **`MakeCurrent` inside another engine's call.** The outer engine's code would go on with the wrong engine. Inside a call of the same engine that runs on another stack it is refused too, and so is every use on a [stack without a known end](embedding.md#threading), but for `Free`.
 - **`SetSandbox` on a thread that has an engine.** `Engine.Sandbox` gives an engine its [files in memory](sandbox-host.md) before its host is prepared.
 
 ## Code That Uses the Engine's Units

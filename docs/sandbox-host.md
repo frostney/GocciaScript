@@ -63,7 +63,7 @@ An `ESandboxFsError` is how the filesystem refuses a call of the host's: a path 
 
 ## Settings and Callbacks
 
-`TimeoutMilliseconds`, `MaxInstructions`, `Deterministic`, `ImportMapPath` and `Aliases` hold for each run, and `RootCapabilities` (none by default) for the one that the host starts. What the sandbox host has no property for is set on the run's engine, in `OnConfigureEngine`, which is called before each program starts:
+`TimeoutMilliseconds`, `MaxInstructions`, `Deterministic`, `ImportMapPath` and `Aliases` hold for each run, and `RootCapabilities` (none by default) for the one that the host starts. `DeterministicSeed` is [the seed](host-environment.md#seeds) of that one too; the random streams of the runs it starts follow from it. What the sandbox host has no property for is set on the run's engine, in `OnConfigureEngine`, which is called before each program starts:
 
 | Callback | When it is called |
 | --- | --- |
@@ -72,7 +72,7 @@ An `ESandboxFsError` is how the filesystem refuses a call of the host's: a path 
 | `OnFormatFailure(run, result)` | For a script's error, to give the text that the result has |
 | `OnRunEnded(run)` | Once for each run that was configured, however it ended, after its engine was freed. What the host made for the run and kept in `run.Data` can go here |
 
-Each is called on the thread that called `Host.Run`, so a callback can use what belongs to that thread. An exception that a callback of a nested run raises ends that run and the ones that started it, past every `catch` of theirs, and `Host.Run` returns `sfkHostError` with its message. Under an [attached engine](#an-engine-of-the-hosts-own) the exception itself leaves the engine's `Run` or step. Only one from before the nested program starts, in `OnEngineTemplate` or `OnConfigureEngine`, is that run's result alone: the script that started it gets `failureKind: "host-error"`.
+Each is called on the thread that called `Host.Run`, so a callback can use what belongs to that thread. An exception that a callback of a nested run raises ends that run and the ones that started it, past every `catch` of theirs, and `Host.Run` returns `sfkHostError` with its message. Under an [attached engine](#an-engine-of-the-hosts-own) the exception itself leaves the engine's `Run` or step. What `run.LogLine` [throws to the script](embedding.md#error-handling) is different: the script that printed the line can catch it. Only one from before the nested program starts, in `OnEngineTemplate` or `OnConfigureEngine`, is that run's result alone: the script that started it gets `failureKind: "host-error"`.
 
 ## Nested Runs
 
@@ -114,7 +114,7 @@ Its imports, `"fs"` and `"goccia"` then use the host's files, and what its scrip
 <!-- search: why a sandbox run ended, failure kind -->
 `Run` returns a `TGocciaSandboxRunResult` whose `FailureKind` tells a script error, a resource ceiling, a timeout and a host error apart (`SandboxFailureKindName`). A host error (`sfkHostError`) is a run the host could not carry out, such as one whose `OnConfigureEngine` raised an exception, or a run the host stopped. `Run` raises an exception for an audit the sink could not take, and for a call that is a mistake: a path that is none (`ESandboxFsError`), or `Run` on a host that has an [attached engine](#an-engine-of-the-hosts-own).
 
-- **The last value.** `Host.PrintRootResult` puts the program's completion value into `ResultText`, as `String` gives it, and `Host.CopyRootResult` a copy into `ResultEncoded`, in the form that `Goccia.ValueCopy` describes and reads. With both, only the text is there; without either, the value is not read. A value that cannot be read, as a getter threw or its copy is larger than the engine's memory limit, fails the run.
+- **The last value.** `Host.PrintRootResult` puts the program's completion value into `ResultText`, as `String` gives it, and `Host.CopyRootResult` a copy into `ResultEncoded`, in the form that `Goccia.ValueCopy` describes and reads. With both, only the text is there; without either, the value is not read. A value that cannot be read fails the run: a getter threw, or its copy is larger than the engine's memory limit or too deep for the native stack that is left.
 - **The host's stop.** An abort handle that `OnConfigureEngine` captures ([Aborting a Run from Another Thread](embedding.md#aborting-a-run-from-another-thread)) stops that run, which `Run` returns as `sfkHostError` with the abort's message, so the host that requested it decides what it was.
 - **The host's ceiling.** A native the host installs can end the run at a ceiling of its own, such as its native memory budget, with `SandboxCeiling(Msg)` (`Goccia.Sandbox`), as the sandbox's own natives end it at the nesting depth: past every handler, reported as `sfkResourceLimit` with `Msg`.
 - **A failed audit.** An audit sink that cannot take an event makes `Run` raise `EGocciaCapabilityAuditDeliveryError` instead of returning a result, whether the sink is the run's own or a `runScript` or shell child's. The sandbox tells the two apart: `TGocciaEngine.AuditDeliveryFailed` covers only that engine's own sink, and `TakeSandboxAuditFailure` a child's.

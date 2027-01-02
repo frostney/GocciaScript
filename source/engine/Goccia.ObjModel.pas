@@ -471,39 +471,58 @@ begin
   if M.HasGet then Result := Result or pfAccessor else Result := Result or Ord(M.Writable) * pfWritable;
 end;
 
-{ stores the complete descriptor M as an own property of P under Key }
-procedure StoreProperty(O: TValue; Key: PStr; const M: TPropDesc);
-var P: PObj; Idx: Int64; S: Integer; V, MV, MG, MS: TValue; Fl: Byte;
+{ stores the complete descriptor M as an own property of P under Key. False, with its RangeError and nothing changed,
+  when the memory limit refuses the elements an array grows to hold an index past its room, or what a new property
+  makes a wide object's shape and slots grow by }
+function StoreProperty(O: TValue; Key: PStr; const M: TPropDesc): Boolean;
+var P: PObj; Idx: Int64; S: Integer; V, MV, MG, MS: TValue; Fl: Byte; IsIdx, Extends: Boolean;
 begin
   P := ObjOf(O);
   Fl := FlagsOf(M);
   MV := M.Value; MG := M.Get; MS := M.Set_;
-  if (P^.Elements <> nil) and IndexFromString(Key, Idx) and (ShapeLookup(P^.Shape, Key) < 0) and
-     (Fl = pfDefault) and ((P^.OKind <> okArray) or (Idx < P^.Elements^.Len) or
-      (((P^.OFlags and ofBigLen) = 0) and ArrayDenseOK(P^.Elements, Idx))) then
+  IsIdx := (P^.Elements <> nil) and IndexFromString(Key, Idx);
+  { an index past an array's elements that they can hold }
+  Extends := IsIdx and (P^.OKind = okArray) and (Idx >= P^.Elements^.Len) and ((P^.OFlags and ofBigLen) = 0) and
+    ArrayDenseOK(P^.Elements, Idx);
+  if Extends and (Idx >= P^.Elements^.Cap) then
+  begin
+    { the growth reserved before anything changes (#3715); it may move the array and the values }
+    PushRoot(O); PushRoot(MV); PushRoot(MG); PushRoot(MS);
+    Result := EnsureElementsCapChecked(P, Idx + 1);
+    O := RootAt(TempTop - 4);
+    MV := RootAt(TempTop - 3); MG := RootAt(TempTop - 2); MS := RootAt(TempTop - 1);
+    PopRoots(4);
+    if not Result then Exit;
+    P := ObjOf(O);
+  end;
+  Result := True;
+  if IsIdx and (ShapeLookup(P^.Shape, Key) < 0) and (Fl = pfDefault) and
+     ((P^.OKind <> okArray) or (Idx < P^.Elements^.Len) or Extends) then
   begin
     { a default data property on an index: an element }
-    if DefineElemRaw(O, Idx, M.Value) then Exit;
+    if DefineElemRaw(O, Idx, MV) then Exit;
   end;
-  if (P^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < P^.Elements^.Len) then
+  if PropertyGrows(P) then
+  begin
+    PushRoot(O); PushRoot(MV); PushRoot(MG); PushRoot(MS);
+    Result := ReserveProperty(P, Key);
+    O := RootAt(TempTop - 4);
+    MV := RootAt(TempTop - 3); MG := RootAt(TempTop - 2); MS := RootAt(TempTop - 1);
+    PopRoots(4);
+    if not Result then Exit;
+    P := ObjOf(O);
+  end;
+  if IsIdx and (Idx < P^.Elements^.Len) then
   begin
     { the index moves from the elements to the shape }
     P^.Elements^.Data[Idx] := VHole;
     P^.OFlags := P^.OFlags or ofElemGuard;
-  end;
-  if (P^.OKind = okArray) and IndexFromString(Key, Idx) and (P^.Elements <> nil) and (Idx >= P^.Elements^.Len) and
-     (Idx >= ArrayLength(P)) then
+  end
+  else if IsIdx and (P^.OKind = okArray) and (Idx >= ArrayLength(P)) then
   begin
-    { an index at or past the length extends it (ES2026 §10.4.2.1 step 2.k) }
-    PushRoot(O); PushRoot(MV); PushRoot(MG); PushRoot(MS);
-    if ((P^.OFlags and ofBigLen) = 0) and ArrayDenseOK(P^.Elements, Idx) then ArraySetLength(P, Idx + 1)
-    else ArraySetLengthSparse(P, Idx + 1);
-    O := RootAt(TempTop - 4);   { the elements' allocation may have moved the array and the values }
-    MV := RootAt(TempTop - 3); MG := RootAt(TempTop - 2); MS := RootAt(TempTop - 1);
-    P := ObjOf(O);
-    if Idx < P^.Elements^.Len then P^.Elements^.Data[Idx] := VHole;
+    { an index at or past the length extends it (ES2026 §10.4.2.1 step 2.k); neither way allocates }
+    if Extends then ArraySetLength(P, Idx + 1) else ArraySetLengthSparse(P, Idx + 1);
     P^.OFlags := P^.OFlags or ofElemGuard;
-    PopRoots(4);
   end;
   if M.HasGet then
   begin
@@ -697,7 +716,7 @@ begin
   if P^.OKind = okArguments then
   begin
     PushRoot(D.Value); PushRoot(D.Get); PushRoot(D.Set_);
-    O := DemoteArguments(O);
+    if not DemoteArgumentsChecked(O) then begin PopRoots(3); Exit(False); end;
     D.Value := RootAt(TempTop - 3); D.Get := RootAt(TempTop - 2); D.Set_ := RootAt(TempTop - 1);
     PopRoots(3);
     P := ObjOf(O);
@@ -775,7 +794,9 @@ begin
   end;
   MergeDesc(D, Found, Cur, M);
   PushRoot(M.Value); PushRoot(M.Get); PushRoot(M.Set_);
-  StoreProperty(RootAt(TempTop - 4), Key, M);
+  { (only an array's growth and a new property's fail; no array is mapped, and a mapped index is no new property: the
+    parameter's store above stands) }
+  if not StoreProperty(RootAt(TempTop - 4), Key, M) then begin PopRoots(4); Exit(False); end;
   if Mapped then
   begin
     P := ObjOf(RootAt(TempTop - 4));
@@ -873,7 +894,7 @@ begin
   begin
     if not PollInterrupt then begin PopRoots(2); Exit(False); end;
     KV := ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I];
-    if IsString(KV) then ArrayPush(ObjOf(RootAt(TempTop - 1)), KV);
+    if IsString(KV) and not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), KV) then begin PopRoots(2); Exit(False); end;
   end;
   Res := RootAt(TempTop - 1);
   PopRoots(2);
@@ -949,7 +970,7 @@ begin
           SetLength(Keys, Length(Keys) + 1);
           Keys[High(Keys)] := K;
           TK := KeyToValue(K);
-          ArrayPush(ObjOf(RootAt(TempTop - 1)), TK);
+          if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), TK) then begin PopRoots(3); Exit(False); end;
           Inc(I);
         end;
         { the target's keys, split by configurability }
@@ -1010,7 +1031,7 @@ begin
     if IsSym then
     begin
       KV := KeyToValue(A^.Shape^.Keys[I]);
-      ArrayPush(ObjOf(RootAt(TempTop - 1)), KV);
+      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), KV) then Exit(False);
       A := ObjOf(RootAt(TempTop - 2));
     end;
   end;
@@ -1057,7 +1078,7 @@ begin
     K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
     if not GetV(RootAt(TempTop - 2), K, V) then begin PopRoots(3); Exit(False); end;
     K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
-    DefineOwn(RootAt(TempTop - 3), K, V, pfDefault);
+    if not DefineOwnChecked(RootAt(TempTop - 3), K, V, pfDefault) then begin PopRoots(3); Exit(False); end;
   end;
   PopRoots(3);
   Result := True;
@@ -1105,7 +1126,7 @@ begin
     K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
     if not GetV(RootAt(TempTop - 2), K, V) then begin PopRoots(4); Exit(False); end;
     K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
-    DefineOwn(RootAt(TempTop - 3), K, V, pfDefault);
+    if not DefineOwnChecked(RootAt(TempTop - 3), K, V, pfDefault) then begin PopRoots(4); Exit(False); end;
   end;
   PopRoots(4);
   Result := True;
@@ -1523,7 +1544,7 @@ begin
     if not GetOwnPropertyV(RootAt(TempTop - 3), K, D, Found) then begin PopRoots(3); Exit(False); end;
     if not Found then Continue;
     DO_ := FromPropertyDescriptor(D, True);
-    DefineOwn(RootAt(TempTop - 1), K, DO_, pfDefault);
+    if not DefineOwnChecked(RootAt(TempTop - 1), K, DO_, pfDefault) then begin PopRoots(3); Exit(False); end;
   end;
   Res := RootAt(TempTop - 1);
   PopRoots(3);
@@ -1772,8 +1793,7 @@ end;
 function DeletePropertyV(O: TValue; Key: PStr; var Ok: Boolean): Boolean;
 begin
   if ObjOf(O)^.OKind = okProxy then Exit(ProxyDelete(O, Key, Ok));
-  Ok := DeleteIfConfigurable(ObjOf(O), Key);
-  Result := True;
+  Result := DeleteOrdinary(O, Key, Ok);
 end;
 
 { 28.1.4 Reflect.deleteProperty }
@@ -1809,17 +1829,10 @@ begin
 end;
 
 { 10.2.4.1 %ThrowTypeError% }
-{ a function the legacy function reflection serves: non-strict and ordinary (no arrow, method, class, generator
-  or async function) }
-function IsSloppyOrdinary(F: TValue): Boolean;
-var T: PFuncTemplate;
+{ a function the legacy function reflection serves (Goccia.Instructions' IsSloppyOrdinary) }
+function IsSloppyFunction(F: TValue): Boolean;
 begin
-  Result := False;
-  if not IsObject(F) or (ObjOf(F)^.OKind <> okFunction) then Exit;
-  T := PFuncTemplate(ObjOf(F)^.Native);
-  { a Script's, a module's or eval code's own closure is no function of the program's }
-  Result := not (T^.IsStrict or T^.IsArrow or T^.IsMethod or T^.IsClassCtor or T^.IsGenerator or T^.IsAsync or
-    T^.TopLevel);
+  Result := IsObject(F) and (ObjOf(F)^.OKind = okFunction) and IsSloppyOrdinary(PFuncTemplate(ObjOf(F)^.Native));
 end;
 
 { %ThrowTypeError%, the getter and setter of Function.prototype.caller and .arguments. Read on a non-strict
@@ -1832,7 +1845,7 @@ var I, J, N, K, Base, Argc: Integer; T: PFuncTemplate; C: TValue;
   Acts: array of record Closure: TValue; Tpl: PFuncTemplate; Base, Argc: Integer; end;
 begin
   Result := False;
-  if not IsSloppyOrdinary(F) then Exit;
+  if not IsSloppyFunction(F) then Exit;
   Result := True;
   Res := VNull;
   { the active calls, oldest first: each frame, then the frames the optimizing tier inlined into its code that an
@@ -1866,7 +1879,7 @@ begin
       end;
       J := I - 1;
       while (J >= 0) and (Acts[J].Tpl^.SourceName = '<eval>') do Dec(J);
-      if (J >= 0) and IsSloppyOrdinary(Acts[J].Closure) then Res := Acts[J].Closure;
+      if (J >= 0) and IsSloppyFunction(Acts[J].Closure) then Res := Acts[J].Closure;
       Exit;
     end;
 end;
@@ -1910,8 +1923,8 @@ begin
     K := KeyOf(KV);
     if not GetOwnPropertyV(RootAt(TempTop - 3), K, D, Found) then begin PopRoots(3); Exit(False); end;
     if not Found or not D.Enumerable then Continue;
-    if Kind = 0 then begin ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(K)); Continue; end;
-    if not GetV(RootAt(TempTop - 3), K, V) then begin PopRoots(3); Exit(False); end;
+    if Kind = 0 then V := MkPtr(K)
+    else if not GetV(RootAt(TempTop - 3), K, V) then begin PopRoots(3); Exit(False); end;
     if Kind = 2 then
     begin
       PushRoot(V);
@@ -1921,7 +1934,7 @@ begin
       PopRoots(1);
       V := E;
     end;
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin PopRoots(3); Exit(False); end;
   end;
   Res := RootAt(TempTop - 1);
   PopRoots(3);
@@ -2012,7 +2025,11 @@ begin
   begin
     if not PollInterrupt then begin PopRoots(2); Exit(False); end;
     KV := ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I];
-    if IsString(KV) <> Sym then ArrayPush(ObjOf(RootAt(TempTop - 1)), KV);
+    if (IsString(KV) <> Sym) and not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), KV) then
+    begin
+      PopRoots(2);
+      Exit(False);
+    end;
   end;
   Res := RootAt(TempTop - 1);
   PopRoots(2);

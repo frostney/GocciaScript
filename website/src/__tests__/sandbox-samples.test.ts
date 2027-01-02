@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { CONTROLS, choiceCommand, HOSTS } from "@/lib/home";
-import { LIMITS, type RunSample, sandboxRequest, TASK } from "@/lib/sandbox";
+import type { RunSample } from "@/lib/run-sample";
+import {
+  type CommandOption,
+  LIMITS,
+  sandboxRequest,
+  TASK,
+} from "@/lib/sandbox";
 import { runWasmRequest } from "@/lib/wasm-runner";
 import { stubXhr } from "./fetch-device-xhr";
 import { WASM_MODULES_AVAILABLE, WASM_RUNNER_PATH } from "./wasm-test-env";
@@ -34,7 +40,7 @@ const RUN_LINE = /^(?:Running script \(| {2}Lex: )/;
  *  number. */
 const shapeOf = (text: string) => text.replace(/\d+/g, "0");
 
-const SAMPLES: readonly RunSample[] = [TASK, ...LIMITS];
+const SAMPLES: readonly RunSample<CommandOption>[] = [TASK, ...LIMITS];
 
 describe.skipIf(!WASM_MODULES_AVAILABLE)(
   "the samples of Home and the Sandbox page",

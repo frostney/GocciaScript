@@ -89,7 +89,10 @@ unscoped and no layer has an `ffi` deny scope.
 
 A grant for a library covers the libraries it needs, on every platform: the `ffi` scopes judge only what a script
 opens. On Linux `FFI.open` loads those that the library finds in its own directory (`$ORIGIN`) before it
-([ADR 0432](adr/0432-ffi-loads-a-library-s-neighbours-first.md)).
+([ADR 0432](adr/0432-ffi-loads-a-library-s-neighbours-first.md)). On Windows it has the loader look in the library's
+own directory in place of the program's, and loads the library the plain way when something is still missing; one in a
+[provider package](provider-imports.md#verify-on-load) only loads the plain way
+([ADR 0440](adr/0440-windows-searches-a-library-s-own-directory-first.md)).
 
 A path the loader would receive as another name fails to load after the capability decision, and the `TypeError`
 says why (`Failed to load library: <path> (<reason>)`): one written with an embedded NUL or an unpaired surrogate,
@@ -755,7 +758,7 @@ The guest reaches files only through the virtual filesystem, so `net` is the
 one capability sandbox mode grants. `--allow-net` and `--deny-net` apply as in
 host mode. `--allow-read`, `--allow-import`, and `--allow-ffi` are usage errors
 (exit 2); `--deny-read`, `--deny-import`, and `--deny-ffi` are accepted and
-change nothing. Sandbox mode does not apply the root config's import map, and
+change nothing. Sandbox mode does not apply the root config's `imports`, and
 warns once when it has [provider entries](provider-imports.md#authorization).
 A config that requests `read`, `import`, or `ffi` gets a warning instead:
 
@@ -802,8 +805,8 @@ never reachable from the guest.
   (exit 2). The rule is not only sandbox mode's: it holds for every program
   built on `Goccia.CLI.Application`, for `GocciaScriptLoaderBare` and for the
   `goccia` binary ([Build System](build-system.md#executive-summary)), while
-  the development tools that read `ParamStr` themselves, the test262 runner
-  among them, read their arguments as ADR 0340 describes.
+  the development tools, the test262 runner among them, read their arguments
+  as ADR 0340 describes.
 - A config path is read as written there.
 - The default target is `/<basename>`, for files and directories alike, so
   `--copy src` lands at `/src`. `dir=/x` copies the directory's contents into
@@ -1035,8 +1038,8 @@ Error: /repo/goccia.json: "allowed-hosts" was removed in GocciaScript 0.14.0; us
 ```
 
 Boolean flags no longer take a value: `--compat-asi=false` is an error (exit
-2) rather than a silent enable. In a config file a flag must be exactly `true`
-or `false`; any other value is an invalid value (exit 1).
+2) rather than a silent enable. In a config file a flag must be `true` or
+`false` (`deterministic` also takes a seed); any other value is invalid (exit 1).
 
 GocciaScript 0.15.0 removed `--mode` and the `"mode"` config key, again
 without an alias, because bytecode became the only execution mode. Drop the

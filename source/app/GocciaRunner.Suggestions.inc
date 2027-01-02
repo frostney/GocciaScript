@@ -67,6 +67,7 @@ const
     (SErrorFFICallbackAggregateReturn, SSuggestFFIUsage),
     (SErrorFFICallbackForeignThread, SSuggestFFIUsage),
     (SErrorFFICallbackVariadicUnsupported, SSuggestFFIUsage),
+    (SErrorFFICallbackStdcallBoolean, SSuggestFFIUsage),
     (SErrorFFIVariadicArgumentLimit, SSuggestFFIUsage),
     (SErrorFFINullableArgumentOnly, SSuggestFFIUsage),
     (SErrorFFINullableUTF8StringArgument, SSuggestFFIUsage),
