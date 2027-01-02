@@ -641,8 +641,9 @@ STEP
 step "A first use or a new realm that the system refuses memory for, at any allocation, ends the run and works in the next" <<'STEP'
 scripts/engine/unit-fpc.sh runner \
   -obuild/setup-no-memory-test scripts/engine/setup-no-memory-test.pas
-# with the JIT, where a refused run may also finish, and without it, where none may. Checking the heap changes which
-# allocations there are, so another run goes without it. It also takes most of the time, so those runs go in two parts
+# with the JIT, where a refused run may also finish, and without it, where only one refused inside a collection may.
+# Checking the heap changes which allocations there are, so another run goes without it. It also takes most of the
+# time, so those runs go in two parts
 runs=()
 start() {
   local log="build/setup-no-memory-${#runs[@]}.log"

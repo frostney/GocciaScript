@@ -19,8 +19,9 @@ program SetupNoMemoryTest;
   refused. The host is told once of every rejection that is its own, also when memory is refused while it is told (ADR
   0444). CI runs it with GOCCIA_GC_VERIFY=1, where a collection checks the heap, and without, where other allocations
   are refused. With the JIT on, a refused run may also finish, with the value it has without a refusal: the JIT leaves
-  a function that it has no memory for to the interpreter. With GOCCIA_JIT=0 none may, so CI runs both. An argument
-  names the one case to run, or a part of them: 2/3 is the second of three. Prints "set-up without memory: ok". }
+  a function that it has no memory for to the interpreter. With GOCCIA_JIT=0 only a run may that was refused memory
+  inside a garbage collection, which then keeps what it cannot tell is dead; CI runs both. An argument names the one
+  case to run, or a part of them: 2/3 is the second of three. Prints "set-up without memory: ok". }
 
 {$mode delphiunicode}{$H+}
 {$modeswitch nestedprocvars}
@@ -168,9 +169,12 @@ var
   Remaining, RefuseAt: Integer;
   OldManager, NewManager: TMemoryManager;
   Failures: Integer = 0;
-  { a refused run may finish (JitFinished), and how many of a case's did }
+  { a refused run may finish (MayFinish), and how many of a case's did }
   JitOn: Boolean;
   Finished: Integer;
+  { the VM's part of a garbage collection, whether it runs now, and whether the first refusal came in it }
+  ScanVMRoots: procedure;
+  Scanning, RefusedScanning: Boolean;
   { whether the run that a case's step was to refuse an allocation in was refused it }
   WasRefused: Boolean;
   { the files of CheckModules }
@@ -180,6 +184,7 @@ var
 procedure ForgetRefusals;
 begin
   Refused := False;
+  RefusedScanning := False;
   SecondRefused := False;
   Followed := 0;
   Broke := False;
@@ -329,10 +334,11 @@ begin
   if Stays then Result := Result + ' and all from there on';
 end;
 
-{ whether a refused run finished as one without a refusal does, which only the JIT may do }
-function JitFinished(const AGot, AExpected: UnicodeString): Boolean;
+{ whether a refused run finished as one without a refusal does, which it may with the JIT, or when a collection was
+  refused the table of a frame's live registers: it then keeps what every register of the frame holds }
+function MayFinish(const AGot, AExpected: UnicodeString): Boolean;
 begin
-  Result := JitOn and (AGot = AExpected);
+  Result := (JitOn or RefusedScanning) and (AGot = AExpected);
   if Result then Inc(Finished);
 end;
 
@@ -372,6 +378,7 @@ begin
     Dec(Remaining);
     if Remaining > 0 then Exit;
     Refused := True;
+    RefusedScanning := Scanning;
     Followed := 0;
   end;
   Armed := False;
@@ -457,6 +464,17 @@ begin
   Result := True;
 end;
 
+{ the VM's root scanner, which every collection calls }
+procedure ScanRootsWatched;
+begin
+  Scanning := True;
+  try
+    ScanVMRoots;
+  finally
+    Scanning := False;
+  end;
+end;
+
 function NewEngine(ATestMode: Boolean = False): TGocciaEngine;
 var
   Err: UnicodeString;
@@ -470,6 +488,8 @@ begin
   Result.TestMode := ATestMode;
   if not Result.PrepareHost(Err) then raise Exception.Create('prepare: ' + string(Err));
   if ATestMode and not InstallTestingAPI(Err) then raise Exception.Create('the testing API: ' + string(Err));
+  ScanVMRoots := GCRootScanner;
+  GCRootScanner := ScanRootsWatched;
   DefineNative(GlobalObj, 'arm', @ArmNative, 0);
   DefineNative(GlobalObj, 'disarm', @DisarmNative, 0);
   DefineNative(GlobalObj, 'newRealm', @NewRealmNative, 0);
@@ -535,7 +555,7 @@ var
     WasRefused := Refused;
     if not WasRefused then Exit;
     Inc(Refusals);
-    if JitFinished(Got, Expected) then
+    if MayFinish(Got, Expected) then
     begin
       { the realm that the case makes is there }
       if ACase.Name = 'a new realm' then Inc(Realms);
@@ -691,7 +711,7 @@ begin
       Got := RunOf(Engine, Source);
       if not Refused then Break;
       Inc(Refusals);
-      if (Got <> '<out of memory>') and not JitFinished(Got, '10') then Fail('globals, allocation ' + N + ' refused: ' + Got);
+      if (Got <> '<out of memory>') and not MayFinish(Got, '10') then Fail('globals, allocation ' + N + ' refused: ' + Got);
       CollectMinor;
       CollectMajor;
       Got := RunOf(Engine, SUM);
@@ -947,7 +967,7 @@ var
       FromTheStart := False;
       WasRefused := Refused;
       RefuseAt := High(Integer);
-      if WasRefused and (Got <> '<out of memory>') and not JitFinished(Got, ACase.Expected) then
+      if WasRefused and (Got <> '<out of memory>') and not MayFinish(Got, ACase.Expected) then
         Fail(ACase.Name + ', allocation ' + IntToStr(Third) + ' of the next run refused: ' + Got);
     end;
     Got := Load;
@@ -975,7 +995,7 @@ var
       end
       { refused before the host's function could catch its exception, the run ends with that }
       else if (Got <> Stopped) and not (ACase.Breaks and (Got = THE_HOSTS_OWN)) and (Got <> '<out of memory>') and
-        not JitFinished(Got, ACase.Expected) then Fail(ACase.Name + Places + ': ' + Got);
+        not MayFinish(Got, ACase.Expected) then Fail(ACase.Name + Places + ': ' + Got);
       LimitFirst := False;
       Engine.MaxInstructions := 0;
       CollectMinor;
@@ -1164,7 +1184,7 @@ var
       WasRefused := Refused;
       if not WasRefused then Exit;
       Inc(Refusals);
-      if (Got <> '<out of memory>') and not JitFinished(Got, Expected) then
+      if (Got <> '<out of memory>') and not MayFinish(Got, Expected) then
         Fail('error parts, allocation ' + IntToStr(RefuseAt) + ' refused: ' + Got);
       CollectMinor;
       CollectMajor;
