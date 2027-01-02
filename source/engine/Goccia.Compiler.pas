@@ -5538,6 +5538,8 @@ begin
   EmitUsingDispose(Cap, Async, -1);
   J := EmitJ(opJmp, 0, 0);
   PatchHere(Outer);
+  { as a finally block's entry: closures keep the variables of the scopes that the throw left }
+  Emit(Ins(opClose, FS.FreeReg, 0, 0));
   EmitUsingDispose(Cap, Async, ExcReg);
   Emit(Ins(opThrow, ExcReg, 0, 0));
   PatchHere(J);
@@ -6697,6 +6699,8 @@ begin
   EmitUsingDispose(Cap, Async, -1);
   J := EmitJ(opJmp, 0, 0);
   PatchHere(OuterTry);
+  { as a finally block's entry: closures keep the variables of the scopes that the throw left }
+  Emit(Ins(opClose, FS.FreeReg, 0, 0));
   EmitUsingDispose(Cap, Async, ExcReg);
   Emit(Ins(opThrow, ExcReg, 0, 0));
   PatchHere(J);
