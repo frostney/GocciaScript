@@ -3798,11 +3798,13 @@ console.log("Module specifiers and config paths with an unpaired surrogate are r
 
 // -- a volume without a drive letter -------------------------------------------------
 
-/** Runs a PowerShell script, kept in the directory `dir`, and answers what it printed. */
-function powershell(dir: string, script: string): string {
+/** Runs a PowerShell script, kept in the directory `dir`, with `args` as its `$args`, and answers what it printed. */
+function powershell(dir: string, script: string, ...args: string[]): string {
   const file = join(dir, "script.ps1");
   writeFileSync(file, `$ErrorActionPreference = 'Stop'\n${script}`);
-  const result = spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
+  const result = spawnSync(
+    ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file, ...args],
+  );
   const output = result.stdout.toString().trim();
   if (result.exitCode !== 0) throw new Error(`PowerShell exited ${result.exitCode}:\n${output}\n${result.stderr.toString()}`);
   return output;
@@ -3825,142 +3827,151 @@ function attachVolumeWithoutALetter(dir: string, disk: string): string | undefin
   const root = powershell(dir, `
     $user = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not $user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { 'not an administrator'; exit 0 }
-    $output = diskpart /s '${commands}'
+    $output = diskpart /s $args[0]
     if ($LASTEXITCODE -ne 0) { $output; exit 1 }
-    $partition = Get-DiskImage '${disk}' | Get-Disk | Get-Partition | Select-Object -Last 1
+    $partition = Get-DiskImage $args[1] | Get-Disk | Get-Partition | Select-Object -Last 1
     $volume = ($partition | Get-Volume).UniqueId
     foreach ($path in $partition.AccessPaths) {
       if ($path -ne $volume) { $partition | Remove-PartitionAccessPath -AccessPath $path }
     }
-    $volume`);
+    $volume`, commands, disk);
   if (root === "not an administrator") return undefined;
   if (!/^\\\\\?\\Volume\{[0-9a-f-]+\}\\$/i.test(root)) throw new Error(`not a volume's root directory: ${JSON.stringify(root)}`);
   return root;
 }
 
+/** Detaches the disk in the file `disk`, if it got as far as being attached. */
 function detachVolume(dir: string, disk: string): void {
-  const commands = join(dir, "detach.txt");
-  writeFileSync(commands, `select vdisk file="${disk}"\r\ndetach vdisk`);
-  powershell(dir, `diskpart /s '${commands}'; exit $LASTEXITCODE`);
+  if (existsSync(disk)) powershell(dir, "if ((Get-DiskImage $args[0]).Attached) { Dismount-DiskImage $args[0] | Out-Null }", disk);
 }
 
 if (isWindows) {
   console.log("A path on a volume without a drive letter is judged where it is (#2878)...");
   const tmp = makeTmp();
   const disk = join(tmp, "volume.vhd");
-  const volume = attachVolumeWithoutALetter(tmp, disk);
-  if (volume === undefined) {
-    if (process.env.GITHUB_ACTIONS === "true") throw new Error("the runner is no administrator, so the check cannot run");
-    console.log("  skipped: only an administrator can attach a volume");
-  } else {
+  const links: string[] = [];
+  const link = (kind: "/J" | "/D", path: string, target: string): void => {
+    const made = spawnSync(["cmd", "/c", "mklink", kind, path, target]);
+    if (made.exitCode !== 0) throw new Error(`mklink ${kind} ${path} ${target}: ${made.stderr.toString()}`);
+    links.push(path);
+  };
+  let failure: unknown;
+  /** Runs `step`; the first step that fails is what the whole check fails with. */
+  const attempt = (step: () => void): void => {
+    try {
+      step();
+    } catch (error) {
+      if (failure === undefined) failure = error;
+      else console.error(error);
+    }
+  };
+  attempt(() => {
+    const volume = attachVolumeWithoutALetter(tmp, disk);
+    if (volume === undefined) {
+      if (process.env.GITHUB_ACTIONS === "true") throw new Error("the runner is no administrator, so the check cannot run");
+      console.log("  skipped: only an administrator can attach a volume");
+      return;
+    }
     const proj = join(tmp, "proj");
     const data = join(proj, "data");
-    const links: string[] = [];
-    const link = (kind: "/J" | "/D", path: string, target: string): void => {
-      const made = spawnSync(["cmd", "/c", "mklink", kind, path, target]);
-      if (made.exitCode !== 0) throw new Error(`mklink ${kind} ${path} ${target}: ${made.stderr.toString()}`);
-      links.push(path);
-    };
-    try {
-      mkdirSync(data, { recursive: true });
-      writeFileSync(join(data, "plain.txt"), "in the project\n");
-      // The volume is filled through a link to its root directory, which no run below goes through.
-      link("/J", join(tmp, "root"), volume);
-      const files = join(tmp, "root", "files");
-      const app = join(tmp, "root", "app");
-      mkdirSync(join(files, "sub"), { recursive: true });
-      mkdirSync(app);
-      writeFileSync(join(files, "key.txt"), "on the volume\n");
-      writeFileSync(join(files, "sub", "key.txt"), "below it\n");
-      writeFileSync(join(files, "value.js"), 'export const value = "module on the volume";\n');
-      cpSync(resolve("fixtures", "ffi", "libfixture.dll"), join(files, "lib.dll"));
-      writeFileSync(join(app, "value.js"), 'export const value = "the project runs";\n');
-      writeFileSync(
-        join(app, "main.mjs"),
-        'import { value } from "./value.js";\nconsole.log(value);\n' +
-          'console.log(new URL("./value.js", import.meta.url).href === import.meta.resolve("./value.js"), import.meta.url);\n' +
-          'try { FFI.open(new URL("../files/lib.dll", import.meta.url)).close(); console.log("opened"); } catch (e) { console.log(e.name); }\n' +
-          'for (const p of ["./value.js", "../files/value.js"])\n' +
-          '  await import(p).then(() => console.log(p + " loaded"), (e) => console.log(p + " " + e.name));\n',
-      );
-      link("/J", join(data, "junction"), `${volume}files`);
-      link("/D", join(data, "link"), `${volume}files`);
+    mkdirSync(data, { recursive: true });
+    writeFileSync(join(data, "plain.txt"), "in the project\n");
+    // The volume is filled through a link to its root directory, which no run below goes through.
+    link("/J", join(tmp, "root"), volume);
+    const files = join(tmp, "root", "files");
+    const app = join(tmp, "root", "app");
+    mkdirSync(join(files, "sub"), { recursive: true });
+    mkdirSync(app);
+    writeFileSync(join(files, "key.txt"), "on the volume\n");
+    writeFileSync(join(files, "sub", "key.txt"), "below it\n");
+    writeFileSync(join(files, "value.js"), 'export const value = "module on the volume";\n');
+    cpSync(resolve("fixtures", "ffi", "libfixture.dll"), join(files, "lib.dll"));
+    writeFileSync(join(app, "value.js"), 'export const value = "the project runs";\n');
+    writeFileSync(
+      join(app, "main.mjs"),
+      'import { value } from "./value.js";\nconsole.log(value);\n' +
+        'console.log(new URL("./value.js", import.meta.url).href === import.meta.resolve("./value.js"), import.meta.url);\n' +
+        'try { FFI.open(new URL("../files/lib.dll", import.meta.url)).close(); console.log("opened"); } catch (e) { console.log(e.name); }\n' +
+        'for (const p of ["./value.js", "../files/value.js"])\n' +
+        '  await import(p).then(() => console.log(p + " loaded"), (e) => console.log(p + " " + e.name));\n',
+    );
+    link("/J", join(data, "junction"), `${volume}files`);
+    link("/D", join(data, "link"), `${volume}files`);
 
-      const reads = [
-        "data/plain.txt", "data/junction/key.txt", "data/link/key.txt", "data/junction/sub/key.txt", "data/junction/value.js",
+    const reads = [
+      "data/plain.txt", "data/junction/key.txt", "data/link/key.txt", "data/junction/sub/key.txt", "data/junction/value.js",
+    ];
+    writeFileSync(
+      join(proj, "main.mjs"),
+      `for (const p of ${JSON.stringify([...reads, "data/junction/sub/absent.txt"])})\n` +
+        '  await import("./" + p, { with: { type: "text" } }).then((m) => console.log(p + " read"), (e) => console.log(p + " " + e.name));\n',
+    );
+    const onVolume = reads.slice(1);
+    const absent = "data/junction/sub/absent.txt";
+    /** Runs main.mjs and compares which of the files it read; `absentDenied`: the missing one is refused, not missing. */
+    const check = (label: string, flags: string[], read: string[], absentDenied: boolean): void => {
+      const result = run(RUNNER, ["main.mjs", ...flags], { cwd: proj });
+      expectExit(result, 0, label);
+      const expected = [
+        ...reads.map((path) => `${path} ${read.includes(path) ? "read" : "PermissionDenied"}`),
+        `${absent} ${absentDenied ? "PermissionDenied" : "Error"}`,
       ];
-      writeFileSync(
-        join(proj, "main.mjs"),
-        `for (const p of ${JSON.stringify([...reads, "data/junction/sub/absent.txt"])})\n` +
-          '  await import("./" + p, { with: { type: "text" } }).then((m) => console.log(p + " read"), (e) => console.log(p + " " + e.name));\n',
-      );
-      const onVolume = reads.slice(1);
-      const absent = "data/junction/sub/absent.txt";
-      /** Runs main.mjs and compares which of the files it read; `absentDenied`: the missing one is refused, not missing. */
-      const check = (label: string, flags: string[], read: string[], absentDenied: boolean): void => {
-        const result = run(RUNNER, ["main.mjs", ...flags], { cwd: proj });
-        expectExit(result, 0, label);
-        const expected = [
-          ...reads.map((path) => `${path} ${read.includes(path) ? "read" : "PermissionDenied"}`),
-          `${absent} ${absentDenied ? "PermissionDenied" : "Error"}`,
-        ];
-        expectLines(result, expected, label);
-      };
+      expectLines(result, expected, label);
+    };
 
-      check("a grant of the directory that holds the links", ["--allow-read=./data", "--audit-log=audit.jsonl"],
-        ["data/plain.txt"], true);
-      const denied = readFileSync(join(proj, "audit.jsonl"), "utf8").split("\n").filter((line) => line.includes("key.txt"));
-      const subject = JSON.stringify(`${volume}files\\key.txt`);
-      if (denied.length !== 3 || !denied[0].includes(`"decision":"deny","subject":${subject}`))
-        throw new Error(`expected three refusals, the first of ${subject}, got:\n${denied.join("\n")}`);
-      for (const scope of ["./data/junction", "./data/link", `${volume}files`, `${volume}files\\`, volume, volume.slice(0, -1)]) {
-        check(`--allow-read=${scope}`, [`--allow-read=${scope}`], onVolume, false);
-        check(`--deny-read=${scope}`, ["--allow-read", `--deny-read=${scope}`], ["data/plain.txt"], true);
-      }
-      const notBelow = reads.filter((path) => path !== "data/junction/sub/key.txt");
-      for (const scope of ["./data/link/sub", `${volume}files\\sub`, `${volume.toUpperCase()}FILES\\SUB`])
-        check(`--deny-read=${scope}`, ["--allow-read", `--deny-read=${scope}`], notBelow, true);
-      check("a denied name that is not there yet", ["--allow-read", `--deny-read=${volume}files\\sub\\absent.txt`], reads, true);
-
-      // A project on the volume, named by the volume and through a link.
-      for (const entry of [`${volume}app\\main.mjs`, join(tmp, "root", "app", "main.mjs")]) {
-        const plain = run(RUNNER, [entry], { cwd: proj });
-        expectExit(plain, 0, entry);
-        const url = `true file:////%3F/${encodeURIComponent(volume.slice(4, -1))}/app/main.mjs`;
-        expectLines(plain, ["the project runs", url, "./value.js PermissionDenied", "../files/value.js PermissionDenied"], entry);
-        const granted = run(RUNNER, [entry, `--allow-read=${volume}app`, `--allow-ffi=${volume}files`], { cwd: proj });
-        expectExit(granted, 0, `${entry} with its directory granted`);
-        expectLines(granted, ["the project runs", url, "opened", "./value.js loaded", "../files/value.js PermissionDenied"],
-          `${entry} with its directory granted`);
-      }
-
-      writeFileSync(join(proj, "ffi.mjs"),
-        'try { FFI.open("./data/junction/lib.dll").close(); console.log("opened"); } catch (e) { console.log(e.name); }\n');
-      for (const [flags, answer] of [
-        [["--allow-ffi=./data"], "PermissionDenied"],
-        [["--allow-ffi=./data/link"], "opened"],
-        [[`--allow-ffi=${volume}files`], "opened"],
-        [["--allow-ffi"], "opened"],
-        [["--allow-ffi", `--deny-ffi=${volume}files`], "PermissionDenied"],
-      ] as const) {
-        const opened = run(RUNNER, ["ffi.mjs", ...flags], { cwd: proj });
-        expectExit(opened, 0, `FFI.open with ${flags.join(" ")}`);
-        expectLines(opened, [answer], `FFI.open with ${flags.join(" ")}`);
-      }
-
-      // The sandbox takes a directory of the volume in and writes it back.
-      writeFileSync(join(proj, "sandbox.mjs"),
-        'import { readFileSync, writeFileSync } from "fs";\n' +
-          'writeFileSync("/in/key.txt", readFileSync("/in/key.txt", "utf8") + "and changed\\n");\n');
-      const sandboxed = run(RUNNER, ["sandbox.mjs", `--copy-rw=${volume}files=/in`], { cwd: proj });
-      expectExit(sandboxed, 0, "--copy-rw of a directory on the volume");
-      const written = readFileSync(join(files, "key.txt"), "utf8");
-      if (written !== "on the volume\nand changed\n") throw new Error(`--copy-rw of a directory on the volume wrote ${JSON.stringify(written)}`);
-    } finally {
-      for (const path of links.reverse()) removeLink(path);
-      detachVolume(tmp, disk);
+    check("a grant of the directory that holds the links", ["--allow-read=./data", "--audit-log=audit.jsonl"],
+      ["data/plain.txt"], true);
+    const denied = readFileSync(join(proj, "audit.jsonl"), "utf8").split("\n").filter((line) => line.includes("key.txt"));
+    const subject = JSON.stringify(`${volume}files\\key.txt`);
+    if (denied.length !== 3 || !denied[0].includes(`"decision":"deny","subject":${subject}`))
+      throw new Error(`expected three refusals, the first of ${subject}, got:\n${denied.join("\n")}`);
+    for (const scope of ["./data/junction", "./data/link", `${volume}files`, `${volume}files\\`, volume, volume.slice(0, -1)]) {
+      check(`--allow-read=${scope}`, [`--allow-read=${scope}`], onVolume, false);
+      check(`--deny-read=${scope}`, ["--allow-read", `--deny-read=${scope}`], ["data/plain.txt"], true);
     }
-  }
+    const notBelow = reads.filter((path) => path !== "data/junction/sub/key.txt");
+    for (const scope of ["./data/link/sub", `${volume}files\\sub`, `${volume.toUpperCase()}FILES\\SUB`])
+      check(`--deny-read=${scope}`, ["--allow-read", `--deny-read=${scope}`], notBelow, true);
+    check("a denied name that is not there yet", ["--allow-read", `--deny-read=${volume}files\\sub\\absent.txt`], reads, true);
+
+    // A project on the volume, named by the volume and through a link.
+    for (const entry of [`${volume}app\\main.mjs`, join(tmp, "root", "app", "main.mjs")]) {
+      const plain = run(RUNNER, [entry], { cwd: proj });
+      expectExit(plain, 0, entry);
+      const url = `true file:////%3F/${encodeURIComponent(volume.slice(4, -1))}/app/main.mjs`;
+      expectLines(plain, ["the project runs", url, "./value.js PermissionDenied", "../files/value.js PermissionDenied"], entry);
+      const granted = run(RUNNER, [entry, `--allow-read=${volume}app`, `--allow-ffi=${volume}files`], { cwd: proj });
+      expectExit(granted, 0, `${entry} with its directory granted`);
+      expectLines(granted, ["the project runs", url, "opened", "./value.js loaded", "../files/value.js PermissionDenied"],
+        `${entry} with its directory granted`);
+    }
+
+    writeFileSync(join(proj, "ffi.mjs"),
+      'try { FFI.open("./data/junction/lib.dll").close(); console.log("opened"); } catch (e) { console.log(e.name); }\n');
+    for (const [flags, answer] of [
+      [["--allow-ffi=./data"], "PermissionDenied"],
+      [["--allow-ffi=./data/link"], "opened"],
+      [[`--allow-ffi=${volume}files`], "opened"],
+      [["--allow-ffi"], "opened"],
+      [["--allow-ffi", `--deny-ffi=${volume}files`], "PermissionDenied"],
+    ] as const) {
+      const opened = run(RUNNER, ["ffi.mjs", ...flags], { cwd: proj });
+      expectExit(opened, 0, `FFI.open with ${flags.join(" ")}`);
+      expectLines(opened, [answer], `FFI.open with ${flags.join(" ")}`);
+    }
+
+    // The sandbox takes a directory of the volume in and writes it back.
+    writeFileSync(join(proj, "sandbox.mjs"),
+      'import { readFileSync, writeFileSync } from "fs";\n' +
+        'writeFileSync("/in/key.txt", readFileSync("/in/key.txt", "utf8") + "and changed\\n");\n');
+    const sandboxed = run(RUNNER, ["sandbox.mjs", `--copy-rw=${volume}files=/in`], { cwd: proj });
+    expectExit(sandboxed, 0, "--copy-rw of a directory on the volume");
+    const written = readFileSync(join(files, "key.txt"), "utf8");
+    if (written !== "on the volume\nand changed\n") throw new Error(`--copy-rw of a directory on the volume wrote ${JSON.stringify(written)}`);
+  });
+  for (const path of links.reverse()) attempt(() => removeLink(path));
+  attempt(() => detachVolume(tmp, disk));
+  if (failure !== undefined) throw failure;
   clean(tmp);
 }
 
