@@ -1718,6 +1718,7 @@ type
     procedure InitScanLexicalState(out AState: TScanLexicalState;
       const AOuter: PScanLexicalState = nil);
     procedure EndScanLexicalState(const AState: TScanLexicalState);
+    procedure DropScanBrackets(const ATop: Integer);
     procedure PushScanBracket(const AState: TScanLexicalState;
       const AKind: TScanBracketKind; const AOpenIndex: Integer);
     procedure AdvanceForHeadOnOperand(const AState: TScanLexicalState);
@@ -13560,13 +13561,16 @@ begin
   FScanBracketStack[Level].ForHeadPhase := Span.ForHeadPhase;
   // The brackets still open above it have no token of their own here, so none
   // is recorded in the token list (PopScanBracket) or kept
-  // (RememberSearchedGroup).
+  // (RememberSearchedGroup), and none is asked what it is in: SplitBracket, a
+  // place on that search's stack, is this search's own for each.
   for Entry in Span.Entries do
   begin
     PushScanBracket(AState, Entry.Kind, -1);
     FScanBracketStack[FScanBracketTop - 1] := Entry;
     FScanBracketStack[FScanBracketTop - 1].OpenIndex := -1;
     FScanBracketStack[FScanBracketTop - 1].StartIndex := -1;
+    FScanBracketStack[FScanBracketTop - 1].SavedSplitBracket :=
+      AState.SplitBracket;
     Inc(FScanBracketStack[FScanBracketTop - 1].SavedFunctionDepth,
       FunctionDelta);
   end;
@@ -13595,6 +13599,7 @@ begin
   AState.EnclosingBase := Outer.EnclosingBase;
   AState.BeganInBracket := Outer.BeganInBracket;
   AState.RecordsGroups := Outer.RecordsGroups;
+  AState.SplitBracket := Outer.SplitBracket;
   AState.AssertedEnd := -1;
   if AState.BodyArrowIndex >= 0 then
     AState.BodyArrowIndex := FCurrent - 1;
@@ -19430,7 +19435,7 @@ var
   Pending: array of TPending;
   PendingCount: Integer;
   // FSettledWords when the waiting scans were last looked at (SettlePending).
-  WordsSettled: Integer;
+  WordsSettled, StartTop: Integer;
   ScanState: TScanLexicalState;
   Token: TGocciaToken;
   CurrentType: TGocciaTokenType;
@@ -20237,26 +20242,31 @@ var
         Advance; // `...${
         repeat
           InitScanLexicalState(RowState, @ScanState);
-          SkipAssignmentExpressionForProbe(False, nil, @RowState);
-          // A ':' the scan stops at is a conditional's whose '?' it could not
-          // pair, `${c ? (p): T => x : y}`: the scan after it reads on. Any
-          // other token the scan stops at is stepped over, as the template's
-          // own skip steps over it, and the scan reads on to the '}': no token
-          // of the substitution is read twice.
-          while not CheckWithLexicalGoal(gttRightBrace, glgInputElementDiv) do
-          begin
-            if CheckWithLexicalGoal(gttEOF, glgInputElementDiv) then
-            begin
-              ReachedEnd := True;
-              Exit;
-            end;
-            if Peek.TokenType in
-                 [gttRightParen, gttRightBracket, gttSemicolon] then
-              BreakRead;
-            AdvanceScanLexicalState(RowState,
-              PeekWithLexicalGoal(glgInputElementDiv).TokenType);
-            Advance;
+          try
             SkipAssignmentExpressionForProbe(False, nil, @RowState);
+            // A ':' the scan stops at is a conditional's whose '?' it could not
+            // pair, `${c ? (p): T => x : y}`: the scan after it reads on. Any
+            // other token the scan stops at is stepped over, as the template's
+            // own skip steps over it, and the scan reads on to the '}': no token
+            // of the substitution is read twice. A '{' among them stays open
+            // for the scans that follow (#4208).
+            while not CheckWithLexicalGoal(gttRightBrace, glgInputElementDiv) do
+            begin
+              if CheckWithLexicalGoal(gttEOF, glgInputElementDiv) then
+              begin
+                ReachedEnd := True;
+                Exit;
+              end;
+              if Peek.TokenType in
+                   [gttRightParen, gttRightBracket, gttSemicolon] then
+                BreakRead;
+              AdvanceScanLexicalState(RowState,
+                PeekWithLexicalGoal(glgInputElementDiv).TokenType);
+              Advance;
+              SkipAssignmentExpressionForProbe(False, nil, @RowState);
+            end;
+          finally
+            EndScanLexicalState(RowState);
           end;
           Advance; // the '}' that closes the substitution
         until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
@@ -20638,6 +20648,7 @@ begin
   ReachedEnd := False;
   HeadResumed := False;
   WordsSettled := FSettledWords;
+  StartTop := FScanBracketTop;
   if Assigned(ARow) then
     ScanState := ARow^
   else
@@ -20898,7 +20909,9 @@ begin
     end;
   finally
     Dec(FTypeRangesDropped);
-    EndScanLexicalState(ScanState);
+    // Brackets that a row had open before this scan are around the next one too:
+    // its state says which is the innermost of some kind (SplitBracket).
+    DropScanBrackets(StartTop);
     if Assigned(ARow) then
       ARow^ := ScanState;
     Starts.Free;
@@ -32346,7 +32359,13 @@ end;
 
 procedure TGocciaParser.EndScanLexicalState(const AState: TScanLexicalState);
 begin
-  FScanBracketTop := AState.StackBase;
+  DropScanBrackets(AState.StackBase);
+end;
+
+// Leaves ATop brackets on the scan's stack.
+procedure TGocciaParser.DropScanBrackets(const ATop: Integer);
+begin
+  FScanBracketTop := ATop;
   if FScanRecordableFrom > FScanBracketTop then
     FScanRecordableFrom := FScanBracketTop;
 end;

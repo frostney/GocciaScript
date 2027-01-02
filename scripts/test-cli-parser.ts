@@ -19460,6 +19460,22 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
       assertSyntaxError("", desc, [path], { message, line: 2, column });
     }
+    // In an arrow function's default, a scan of a template's substitution steps
+    // over a '{' that cannot follow there and reads on. It took the '(' after it
+    // to be in itself, and never ended (#4208). The error is at the '{'.
+    for (const [desc, source, line, column] of [
+      ["in a template in a default", "const h = (p = `${c ? (b) : 1\n{ k: (a<b>/c) }}`) => 1;", 2, 1],
+      ["in a call's async arrow function", "f(async (p = `${c ? (b) : 1\n{ k: (a<b>/c) }}`) => 1);", 2, 1],
+      ["in the second substitution of a template in another", "const h = ({ k = `${`${a}${c ? (b) : 1\n{ k: (a<b>/c) }}`}` }) => 1;", 2, 1],
+      // One step away: these ended before.
+      ["with no line break", "const h = (p = `${c ? (b) : 1 { k: (a<b>/c) }}`) => 1;", 1, 31],
+      ["with no conditional", "const h = (p = `${1\n{ k: (a<b>/c) }}`) => 1;", 2, 1],
+      ["with no arrow function", "const h = `${c ? (b) : 1\n{ k: (a<b>/c) }}`;", 2, 1],
+      ["with no parentheses", "const h = (p = `${c ? (b) : 1\n{ k: a<b>/c }}`) => 1;", 2, 1],
+    ] as const) {
+      writeFileSync(path, `${source}\n`);
+      assertSyntaxError("", `an object literal after an operand, ${desc}`, [path], { message: 'Expected "}" after template expression', line, column, timeout: 60_000 });
+    }
     // An index signature is read in a list wherever TypeScript's parser reads
     // one, also where its checker refuses it (TS1096, TS1018, TS1019, TS1017).
     // As a computed key each of these but the first would be refused.
