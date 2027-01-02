@@ -284,8 +284,8 @@ begin
 end;
 
 { AStep with the allocation at RefuseAt refused, and then also one of those after it until the run ends: each of them
-  in turn, or the first AEach, the last AEach and some between. The raise of the first refusal asks for its record and
-  its stack frames before those }
+  in turn, or the first AEach, the last AEach and some between. Two more at either end, as the raise of a refusal by
+  this test asks for up to two before those }
 procedure RefuseASecond(AEach: Integer; AStep: TStep);
 var
   Count: Integer;
@@ -357,7 +357,8 @@ begin
 end;
 
 { an allocation of any kind: refused when its turn has come. One that the run-time library makes to raise an exception
-  counts too (#4103): refused it, EOutOfMemory arrives instead, as it does for an exception of the engine's }
+  counts too (#4103), but for the record of an exception of the host's (HostRaises): refused it, EOutOfMemory arrives
+  instead }
 procedure MeetAllocation;
 var
   E: EOutOfMemory;
