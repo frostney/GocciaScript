@@ -205,7 +205,7 @@ implementation
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
   Goccia.NativeLimits, Goccia.ThreadState, Goccia.ProcessEncoding, Goccia.Error.Messages, Goccia.NativeStackBounds,
-  Goccia.DiagnosticPaths, Goccia.EngineFault, Goccia.StringHash;
+  Goccia.DiagnosticPaths, Goccia.EngineFault, Goccia.StringHash, Goccia.HashMap;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -220,10 +220,18 @@ type
     procedure LeavePart; override;
   end;
 
-  { an expression that makes a closure (a function, arrow, method, accessor or class) }
+  { for a loop statement, whether it makes a closure (TClosureScan) }
+  TLoopClosureMap = THashMap<TGocciaASTNode, Boolean>;
+
+  { an expression that makes a closure (a function, arrow, method, accessor or class). Loops: the answer for each loop
+    statement a scan came to, nil until the first. A scan keeps its answer for every loop it passes and steps over a
+    loop that has one, so the scans of nested loops read each statement a fixed number of times, not once for every
+    loop around it. An answer holds as long as the tree: the map is the function's (TFuncState.LoopClosures), whose
+    tree is there while it compiles }
   TClosureScan = class(TGocciaASTChildVisitor)
   public
     Found: Boolean;
+    Loops: TLoopClosureMap;
     procedure VisitChild(const ANode: TGocciaASTNode); override;
     procedure EnterPart(const AKind: TGocciaASTPartKind; const AStartOffset, AEndOffset: Integer;
       const AFlags: TGocciaASTPartFlags); override;
@@ -237,6 +245,7 @@ type
   public
     Name: string;
     Found: Boolean;
+    NodesLeft: Integer;   { how many more nodes the scan reads before it gives up and answers Found }
     procedure VisitChild(const ANode: TGocciaASTNode); override;
     procedure EnterPart(const AKind: TGocciaASTPartKind; const AStartOffset, AEndOffset: Integer;
       const AFlags: TGocciaASTPartFlags); override;
@@ -352,6 +361,12 @@ procedure TWriteScan.VisitChild(const ANode: TGocciaASTNode);
 begin
   if (ANode = nil) or Found then Exit;
   CountStep;
+  if NodesLeft = 0 then
+  begin
+    Found := True;
+    Exit;
+  end;
+  Dec(NodesLeft);
   if (ANode is TGocciaFunctionExpression) or (ANode is TGocciaArrowFunctionExpression) or
      (ANode is TGocciaObjectMethodDefinition) or (ANode is TGocciaClassExpression) or
      (ANode is TGocciaGetterExpression) or (ANode is TGocciaSetterExpression) then Exit;
@@ -376,13 +391,14 @@ procedure TWriteScan.LeavePart;
 begin
 end;
 
-{ whether E itself writes the identifier N (TWriteScan) }
-function WritesName(E: TGocciaASTNode; const N: string): Boolean;
+{ whether E itself writes the identifier N (TWriteScan), or has more than MaxNodes nodes before the first write }
+function WritesName(E: TGocciaASTNode; const N: string; MaxNodes: Integer = MaxInt): Boolean;
 var Sc: TWriteScan;
 begin
   Sc := TWriteScan.Create;
   try
     Sc.Name := N;
+    Sc.NodesLeft := MaxNodes;
     Sc.VisitChild(E);
     Result := Sc.Found;
   finally
@@ -391,9 +407,13 @@ begin
 end;
 
 procedure TClosureScan.VisitChild(const ANode: TGocciaASTNode);
+var IsLoop: Boolean;
 begin
   if (ANode = nil) or Found then Exit;
   CountStep;
+  IsLoop := (ANode is TGocciaStatement) and ((ANode is TGocciaForOfStatement) or (ANode is TGocciaForInStatement) or
+    (ANode is TGocciaForStatement) or (ANode is TGocciaWhileStatement) or (ANode is TGocciaDoWhileStatement));
+  if IsLoop and (Loops <> nil) and Loops.TryGetValue(ANode, Found) then Exit;
   if (ANode is TGocciaFunctionExpression) or (ANode is TGocciaArrowFunctionExpression) or
      (ANode is TGocciaObjectMethodDefinition) or (ANode is TGocciaClassExpression) or
      (ANode is TGocciaGetterExpression) or (ANode is TGocciaSetterExpression) or
@@ -405,6 +425,11 @@ begin
     Exit;
   end;
   ANode.ForEachChild(Self);
+  if IsLoop then
+  begin
+    if Loops = nil then Loops := TLoopClosureMap.Create;
+    Loops.Add(ANode, Found);
+  end;
 end;
 
 procedure TClosureScan.EnterPart(const AKind: TGocciaASTPartKind; const AStartOffset, AEndOffset: Integer;
@@ -450,14 +475,17 @@ procedure TPrivScan.LeavePart;
 begin
 end;
 
-function MakesClosure(N: TGocciaASTNode): Boolean;
+{ whether N makes a closure. Loops: TClosureScan.Loops of the function that N is in }
+function MakesClosure(N: TGocciaASTNode; var Loops: TLoopClosureMap): Boolean;
 var Sc: TClosureScan;
 begin
   Sc := TClosureScan.Create;
   try
+    Sc.Loops := Loops;
     Sc.VisitChild(N);
     Result := Sc.Found;
   finally
+    Loops := Sc.Loops;
     Sc.Free;
   end;
 end;
@@ -715,6 +743,7 @@ type
     ConstIndex: array of Integer;
     Loops: array of TLoopInfo;
     LoopCount: Integer;
+    LoopClosures: TLoopClosureMap;   { TClosureScan.Loops, for this function }
     Tries: array of TFinallyInfo;
     TryCount: Integer;
     IsArrow: Boolean;
@@ -762,6 +791,7 @@ type
     ParamAwait: Boolean;    { compiling an arrow's parameters in a class static block: ArrowParameters[+Await] }
     ParamTDZ: TStringList;  { while parameter initializers compile: the parameters not yet initialized }
     IsLazyOuter: Boolean;   { the stand-in for a lazily compiled function's enclosing code (CompileLazyFunction) }
+    destructor Destroy; override;
     function FindUpvalName(const N: UnicodeString): Integer;
     procedure AddUpvalName(const N: UnicodeString);
   end;
@@ -1168,6 +1198,12 @@ type
 function NameHash(const N: UnicodeString): Cardinal; inline;
 begin
   Result := HashUnicodeString(N);
+end;
+
+destructor TFuncState.Destroy;
+begin
+  LoopClosures.Free;
+  inherited Destroy;
 end;
 
 function TFuncState.FindUpvalName(const N: UnicodeString): Integer;
@@ -2662,7 +2698,7 @@ begin
   for I := LoopDepth to FS.LoopCount - 1 do
   begin
     if (FS.Loops[I].Node <> nil) and (FS.Loops[I].Closures = lcUnknown) then
-      if MakesClosure(FS.Loops[I].Node) then FS.Loops[I].Closures := lcSome else FS.Loops[I].Closures := lcNone;
+      if MakesClosure(FS.Loops[I].Node, FS.LoopClosures) then FS.Loops[I].Closures := lcSome else FS.Loops[I].Closures := lcNone;
     if FS.Loops[I].Closures = lcSome then
     begin
       if ScopeDepth < FS.ScopeCount then Emit(Ins(opClose, FS.Scopes[ScopeDepth].BaseReg, 0, 0));
@@ -3756,8 +3792,8 @@ begin
           if Assigned(Params[I].DefaultValue) or Params[I].IsPattern then
             Prof.Count(ccParameterInitializerSourceChecks);
         end;
-        if (Assigned(Params[I].DefaultValue) and MakesClosure(Params[I].DefaultValue)) or
-           (Params[I].IsPattern and MakesClosure(Params[I].Pattern)) then ParamsClose := True;
+        if (Assigned(Params[I].DefaultValue) and MakesClosure(Params[I].DefaultValue, FS.LoopClosures)) or
+           (Params[I].IsPattern and MakesClosure(Params[I].Pattern, FS.LoopClosures)) then ParamsClose := True;
       end;
       if ParamsClose then
       begin
@@ -6726,7 +6762,7 @@ end;
 { the loop just begun runs its body in the innermost scope, one per iteration }
 procedure TCompiler.MarkIterationScope(Body: TGocciaASTNode);
 begin
-  if MakesClosure(Body) then FS.Loops[FS.LoopCount - 1].IterBase := FS.Scopes[FS.ScopeCount - 1].BaseReg;
+  if MakesClosure(Body, FS.LoopClosures) then FS.Loops[FS.LoopCount - 1].IterBase := FS.Scopes[FS.ScopeCount - 1].BaseReg;
 end;
 
 procedure TCompiler.EndLoop(ContTarget, BreakTarget: Integer);
@@ -7356,7 +7392,7 @@ begin
   ContTarget := Here;
   { per-iteration bindings: close the head scope's captures before the update (CreatePerIterationEnvironment);
     a closure the update itself makes belongs to the next iteration's copy }
-  if Assigned(S.Update) and MakesClosure(S.Update) then UpdClose := Emit(Ins(opNop, 0, 0, 0)) else UpdClose := -1;
+  if Assigned(S.Update) and MakesClosure(S.Update, FS.LoopClosures) then UpdClose := Emit(Ins(opNop, 0, 0, 0)) else UpdClose := -1;
   if FS.Scopes[HeadDepth - 1].Captured and (UpdClose < 0) then
     Emit(Ins(opClose, FS.Scopes[HeadDepth - 1].BaseReg, 0, 0));
   if Assigned(S.Update) then
@@ -8184,14 +8220,17 @@ end;
 
 { base E of an assignment to its property (key K, nil for a named one; value V) read from its own register: a
   local that nothing evaluated after it can reassign (StableBase, or LocalsPrivate and neither K nor V writes
-  it) }
+  it). V can hold another such assignment, whose value can hold the next: each scan is bounded, or a nest would be
+  read again from every level. Past the bound the base takes a register of its own, one instruction beside the many
+  of a value that large }
 function TCompiler.OwnBase(E: TGocciaExpression; K, V: TGocciaExpression): Boolean;
+const MAX_NODES = 256;
 var N: UnicodeString;
 begin
   if StableBase(E) then Exit(True);
   if not PureRead(E) or not (E is TGocciaIdentifierExpression) or not LocalsPrivate then Exit(False);
   N := TGocciaIdentifierExpression(E).Name;
-  Result := ((K = nil) or not WritesName(K, N)) and not WritesName(V, N);
+  Result := ((K = nil) or not WritesName(K, N, MAX_NODES)) and not WritesName(V, N, MAX_NODES);
 end;
 
 { an assignment or update whose value, when unused, need not be copied (TopDiscard) }
