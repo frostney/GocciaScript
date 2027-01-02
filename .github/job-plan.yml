@@ -187,6 +187,7 @@ workflows:
         # the website's browser runner and the tests the first shard runs on the modules
         - website/package.json
         - website/bun.lock
+        - website/patches/**
         - website/tsconfig.json
         - website/source.config.ts
         - website/scripts/ensure-generated-manifest.ts

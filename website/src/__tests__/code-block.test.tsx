@@ -3,22 +3,23 @@ import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
 
-/** What the page holds for each line of `code`: the text a reader copies. */
+/** What the page holds for each line of `code`. */
 function shownLines(code: string, highlightMode: "ranges" | "spans") {
   const { document } = parseHTML(
     renderToStaticMarkup(
       <CodeBlock code={code} language="ts" highlightMode={highlightMode} />,
     ),
   );
-  return [...document.querySelectorAll("[data-line]")].map(
-    (line) => line.textContent,
+  return [...document.querySelectorAll("[data-line]")].map((line) =>
+    line.querySelector("br") ? "<br>" : line.textContent,
   );
 }
 
 /** The package's own text for a blank line is a zero-width space, which a
  *  reader copies with the code and a compiler refuses (#4200). The patch in
- *  `patches/` makes it a line break. Without it, this fails: Bun drops the
- *  patch without a word when the package's version changes. */
+ *  `patches/` makes it a `<br>`. An install for another version of the package
+ *  succeeds without the patch, and then this fails. With "\n" in place of the
+ *  `<br>`, Firefox copies one line too many when a selection ends there. */
 describe.each([
   "ranges",
   "spans",
@@ -27,8 +28,8 @@ describe.each([
     const code = "const a = 1;\n\n\n  f(a);";
     expect(shownLines(code, highlightMode)).toEqual([
       "const a = 1;",
-      "\n",
-      "\n",
+      "<br>",
+      "<br>",
       "  f(a);",
     ]);
   });
