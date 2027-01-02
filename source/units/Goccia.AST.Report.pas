@@ -1250,7 +1250,7 @@ end;
 function CommentTokenType(const AKind: TGocciaCommentKind): TASTTokenType;
 begin
   case AKind of
-    gckLine:
+    gckLine, gckHTMLOpen, gckHTMLClose:
       Result := atLineComment;
     gckBlock:
       Result := atBlockComment;
@@ -1640,10 +1640,10 @@ begin
       First := False;
       StartOffset := CommentSpans[I].StartOffset;
       EndOffset := CommentSpans[I].EndOffset;
-      if CommentSpans[I].Kind = gckLine then
-        Buffer.Append('{"kind":"Line"')
+      if CommentSpans[I].Kind = gckBlock then
+        Buffer.Append('{"kind":"Block"')
       else
-        Buffer.Append('{"kind":"Block"');
+        Buffer.Append('{"kind":"Line"');
       Buffer.Append(',"start":' + IntToStr(StartOffset));
       Buffer.Append(',"end":' + IntToStr(EndOffset));
       Buffer.Append(',"loc":' + LocJSON(Coordinates, StartOffset,

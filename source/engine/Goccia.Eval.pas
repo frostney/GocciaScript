@@ -84,7 +84,7 @@ threadvar
 implementation
 
 uses
-  Classes, Goccia.TimingUtils, Goccia.TextSemantics, Goccia.OrderedStringMap, Goccia.Modules.Phases, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
+  Classes, Goccia.TimingUtils, Goccia.TextSemantics, Goccia.OrderedStringMap, Goccia.Modules.Phases, Goccia.Coverage.Hints, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
   Goccia.PreParse, Goccia.Lazy, Goccia.Snapshot, Goccia.Artifact, Goccia.Profiler.Compile, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
   Goccia.ThreadState, Goccia.Error.Messages, Goccia.NativeStackBounds;
 
@@ -330,6 +330,7 @@ begin
     Result.WarningUnsupportedFeatures := Pr.WarningUnsupported;
   end;
   Result.SourceType := SourceType;
+  Result.CollectCoverageHints := CompileCoverage;
 end;
 
 function ActivePipelineOptions(Module: Boolean): TGocciaSourcePipelineOptions;
@@ -449,7 +450,11 @@ begin
         Prog.Body.Delete(I);
         Continue;
       end;
-      if D <> nil then Prog.Body[I] := D;
+      if D <> nil then
+      begin
+        MoveIgnoreNext(Prog.CoverageHints, N.Span.StartOffset, D.Span.StartOffset);
+        Prog.Body[I] := D;
+      end;
     end;
   finally
     Prog.Body.OwnsObjects := True;
@@ -1139,9 +1144,11 @@ begin
       begin
         L := TGocciaLexer.Create(Source, FileName);
         L.StandardIdentifiers := True;
+        L.CollectComments := CompileCoverage;
         P := TGocciaParser.CreateFromLexer(L, FileName, nil);
         ModuleOptions(P);
         Prog := P.Parse;
+        if CompileCoverage then Prog.CoverageHints := L.TakeCoverageHints;
         L.Tokens.Clear;
       end;
       CompileParsedModule(Prog, FileName, Id, ModuleReturnLast, Locations, ProfileName, T, Info, Map);
@@ -1186,12 +1193,14 @@ begin
         L := TGocciaLexer.Create(Source, FileName);
         L.HTMLComments := ProfileHTMLComments;   { B.1.1: Script, eval and Function code, under compat-annex-b }
         L.StandardIdentifiers := True;
+        L.CollectComments := CompileCoverage;
         P := TGocciaParser.CreateFromLexer(L, FileName, nil);   { source lines: built only if an error needs them }
         ScriptOptions(P);
         CompileFailKind := 1;
         { goal 4 (a direct eval in function code): the private names of its caller's classes are visible; the
           compiler checks each against the caller's bindings (AllPrivateIdentifiersValid) }
         if Goal = 4 then Prog := P.ParseUnchecked else Prog := P.Parse;
+        if CompileCoverage then Prog.CoverageHints := L.TakeCoverageHints;
         L.Tokens.Clear;
       end;
       if Assigned(Check) and not Check(Prog, Err) then

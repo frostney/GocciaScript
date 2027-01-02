@@ -46,6 +46,9 @@ type
       reads the parse result may. Off by default so an ordinary run does not
       pay for the array. }
     CollectComments: Boolean;
+    { Opt-in reading of Istanbul's comment hints, for a run with coverage
+      (TGocciaProgram.CoverageHints). Off by default, as the comments are. }
+    CollectCoverageHints: Boolean;
     { Opt-in copy of the committed token stream, lexed with the goals the
       parser chose. The provider package crawl reads literal import
       specifiers from it, and `goccia:ast` reports it. With the JSX
@@ -237,6 +240,7 @@ uses
 
   Goccia.AST.BindingPatterns,
   Goccia.AST.Statements,
+  Goccia.Coverage.Hints,
   Goccia.EngineFault,
   Goccia.Error,
   Goccia.Error.Messages,
@@ -328,7 +332,8 @@ begin
   begin
     JSXResult := TGocciaJSXTransformer.Transform(Result, AFileName,
       DEFAULT_JSX_FACTORY_NAME, DEFAULT_JSX_FRAGMENT_NAME,
-      AOptions.CollectTokens, AOptions.CollectComments,
+      AOptions.CollectTokens,
+      AOptions.CollectComments or AOptions.CollectCoverageHints,
       cfASI in AOptions.Compatibility);
     Result := JSXResult.Source;
     ASourceMap := JSXResult.SourceMap;
@@ -336,6 +341,22 @@ begin
     AJSXTokens := JSXResult.Tokens;
     AJSXComments := JSXResult.Comments;
   end;
+end;
+
+{ The hints among a source's comments. A comment between JSX tags is not in
+  the text the lexer read, and is before no code, so only a hint for the whole
+  file counts there. }
+function CoverageHintsOf(const ALexer: TGocciaLexer; const ASource: string;
+  const AJSXComments: TGocciaCommentSpanArray): TGocciaCoverageHints;
+var
+  I: Integer;
+  Kind: TGocciaCoverageHintKind;
+begin
+  Result := ALexer.TakeCoverageHints;
+  for I := 0 to High(AJSXComments) do
+    if ReadCoverageHint(ASource, AJSXComments[I], Kind) and
+       (Kind = chkFile) then
+      Result.IgnoreFile := True;
 end;
 
 procedure BuildParserOptionsForSourcePipeline(
@@ -664,6 +685,7 @@ begin
   Result.SourceType := stScript;
   Result.InheritedStrictMode := False;
   Result.CollectComments := False;
+  Result.CollectCoverageHints := False;
   Result.CollectTokens := False;
   Result.RecordTypeRanges := False;
   Result.StandardIdentifiers := False;
@@ -761,7 +783,8 @@ begin
       Lexer := TGocciaLexer.Create(SourceText, AFileName,
         TGocciaSourceCoordinates.Create(SourceText, @CheckCompileLimitsNow));
       Lexer.MeasureScanTime := True;
-      Lexer.CollectComments := AOptions.CollectComments;
+      Lexer.CollectComments := AOptions.CollectComments or
+        AOptions.CollectCoverageHints;
       Lexer.StandardIdentifiers := AOptions.StandardIdentifiers;
       // ES2026 B.1.1: Script code only, and only under compat-annex-b. A
       // detected entry is read as a Script until its goal is known.
@@ -831,6 +854,9 @@ begin
           Result.FGeneratedSourceLines := CloneStringList(Lexer.SourceLines);
           if AOptions.CollectComments then
             Result.FComments := Lexer.TakeComments;
+          if AOptions.CollectCoverageHints then
+            Result.FProgramNode.CoverageHints := CoverageHintsOf(Lexer,
+              OriginalSourceText, PreprocessorJSXComments);
           if AOptions.CollectTokens then
           begin
             SetLength(Result.FTokens, Lexer.Tokens.Count);

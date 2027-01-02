@@ -33,7 +33,8 @@ procedure NextRefusal(AEachOfTheFirst, AStepDivisor: Integer);
 { An engine for scripts in the whole language, with arm(), which arms for RefuseAt }
 function NewTestEngine: TGocciaEngine;
 { What the script gives, '<out of memory>' when the run ended so, or '<…>' with its error. Disarms }
-function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
+function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString;
+  const AFileName: UnicodeString = '/case.js'): UnicodeString;
 
 procedure Fail(const AMessage: UnicodeString);
 { Whether the test's first argument asks for the case: it is the case's name, or left out for all. With 'cases' the
@@ -91,7 +92,8 @@ begin
   Disarm;
   Refused := True;
   if Assigned(OnRefused) then OnRefused();
-  raise EOutOfMemory.Create('refused by the test');
+  { as System and SysUtils do when memory runs out: the exception is an object they made at the start }
+  OutOfMemoryError;
 end;
 
 function RefusingGetMem(ASize: PtrUInt): Pointer;
@@ -158,19 +160,22 @@ begin
   DefineNative(GlobalObj, 'arm', @ArmNative, 0);
 end;
 
-function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
+function RunOf(const AEngine: TGocciaEngine; const ASource, AFileName: UnicodeString): UnicodeString;
 var
   R: TGocciaRunResult;
 begin
   try
-    R := AEngine.Run('/case.js', ASource);
+    try
+      R := AEngine.Run(AFileName, ASource);
+    finally
+      Disarm;
+    end;
     if R.Ok then Result := R.ResultText
     else Result := '<' + R.ErrorMessage + '>';
   except
     on E: EOutOfMemory do Result := '<out of memory>';
     on E: Exception do Result := '<' + UnicodeString(E.ClassName) + ' ' + UnicodeString(E.Message) + '>';
   end;
-  Disarm;
 end;
 
 procedure Fail(const AMessage: UnicodeString);

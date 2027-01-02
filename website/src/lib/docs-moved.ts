@@ -8,6 +8,14 @@ export const DOCS_MOVED: Record<string, Record<string, string>> = {
     "reading-a-closure": "raw-values",
     "sharing-native-bytes-with-a-script": "raw-values",
   },
+  testing: {
+    architecture: "coverage",
+    "jsx-source-map-integration": "coverage",
+    "output-formats": "coverage",
+    "report-path-keys": "coverage",
+    usage: "coverage",
+    "what-is-tracked": "coverage",
+  },
 };
 
 /** The page that holds the heading `anchor` now: by `moved`, the headings that

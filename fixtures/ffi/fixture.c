@@ -9,6 +9,7 @@
 #endif
 
 #include <string.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1266,6 +1267,10 @@ __attribute__((destructor)) static void ffi_library_unloading(void) {
   if (getenv("FFI_FIXTURE_ANNOUNCE_UNLOAD") != NULL)
     ffi_announce("fixture: unloaded\n");
 }
+
+// Prints a line the way most C code does: C keeps it in a buffer, and writes it
+// to a file or a pipe when the buffer is full or the process ends.
+bool ffi_print_line(const char* line) { return puts(line) >= 0; }
 
 // -- Callbacks that remove their own arguments ------------------------------
 
