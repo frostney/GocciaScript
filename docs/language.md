@@ -143,7 +143,7 @@ class Counter {
 - Optional chaining (`?.` for property access, computed access, and method calls).
 - Bitwise operators (`&`, `|`, `^`, `<<`, `>>`, `>>>`).
 - Ternary operator (`? :`).
-- An arrow function is the operand of no unary or binary operator, nor a conditional's test, until it is wrapped in parentheses (`(() => {}) ? a : b`), and no member access, call, optional chain or template continues a postfix `++` or `--`: `x++.y`, `x++[0]`, `x++()`, ``x++`t` `` and `x++?.y` are each a `SyntaxError`, as in ECMAScript ([ES2026 §13.14](https://tc39.es/ecma262/#sec-conditional-operator), [§13.4](https://tc39.es/ecma262/#sec-update-expressions)). At a line break the update ends ([ES2026 §12.10](https://tc39.es/ecma262/#sec-automatic-semicolon-insertion)): a `[`, a `(` or a template on the next line starts the next statement where a statement can end there, a `.` or `?.` there is `Expected expression`, and without `--compat-asi` a declaration that ends there lacks its `;`, as in `const z = x++` followed by `[0];` on the next line. An arrow function ends at a line break in the same way: a `(`, a `[` or a template on the line after a concise body that ends in an update starts the next statement where a statement can end there. With `--compat-asi`, it also starts the next class member, and it does both after a concise body that ends in an asserted type; so does a line that starts with `*`, `/`, `+`, `-`, `in` or `instanceof` after a block body, such as a generator method after a field.
+- An arrow function is the operand of no unary or binary operator, `as`, `satisfies` and `is` included, nor a conditional's test, until it is wrapped in parentheses (`(() => {}) ? a : b`, `(() => {}) as F`), and no member access, call, optional chain or template continues a postfix `++` or `--`: `x++.y`, `x++[0]`, `x++()`, ``x++`t` `` and `x++?.y` are each a `SyntaxError`, as in ECMAScript ([ES2026 §13.14](https://tc39.es/ecma262/#sec-conditional-operator), [§13.4](https://tc39.es/ecma262/#sec-update-expressions)). At a line break the update ends ([ES2026 §12.10](https://tc39.es/ecma262/#sec-automatic-semicolon-insertion)): a `[`, a `(` or a template on the next line starts the next statement where a statement can end there, a `.` or `?.` there is `Expected expression`, and without `--compat-asi` a declaration that ends there lacks its `;`, as in `const z = x++` followed by `[0];` on the next line. An arrow function ends at a line break in the same way: a `(`, a `[` or a template on the line after a concise body that ends in an update starts the next statement where a statement can end there. With `--compat-asi`, it also starts the next class member, and it does both after a concise body that ends in an asserted type; so does a line that starts with `*`, `/`, `+`, `-`, `in` or `instanceof` after a block body, such as a generator method after a field.
 - Comma operator (`,`) for left-to-right sequence expressions.
 - Numeric literals: decimal, hex (`0x`), binary (`0b`), octal (`0o`), scientific notation, and numeric separators (`1_000_000`, `0xFF_FF`, `0b1010_0001`, `0o77_77`, `1.5e1_0`).
 - Template literals with interpolation and tagged templates (``tag`...```,`String.raw`). Tagged templates support the TC39 Template Literal Revision (ES2018): malformed escape sequences (e.g.,`\u{`,`\xG1`) set the cooked segment to`undefined` while preserving the raw source text; untagged templates still throw `SyntaxError` for invalid escapes.
@@ -694,8 +694,8 @@ When enabled (CLI: `--compat-var`, engine API: the `VarDecl` switch of `Engine.P
 When disabled (default), `function` declarations and expressions are a `SyntaxError`. With `--warning-unsupported-features`, the parser emits the historical warning and recovers by treating declarations as no-ops and expressions as `undefined`:
 
 ```text
-Warning: 'function' declarations are not supported in GocciaScript
-  Suggestion: Use arrow functions: const name = (...) => { ... }; for this binding, use method shorthand: ({ name(...) {} }).name
+Warning: 'function' declarations are not supported by default in GocciaScript
+  Suggestion: Use arrow functions: const name = (...) => { ... }; for this binding, use method shorthand: ({ name(...) {} }).name, or enable --compat-function
   --> script.js:1:1
 ```
 
@@ -728,7 +728,7 @@ When enabled, `==` and `!=` follow [ES2026 §7.2.13 IsLooselyEqual](https://tc39
 When disabled (default), `==` and `!=` are `SyntaxError`s. With `--warning-unsupported-features`, the parser emits the historical warning and recovers by making the expression evaluate to `undefined`:
 
 ```text
-Warning: '==' (loose equality) is not supported in GocciaScript
+Warning: '==' (loose equality) is not supported by default in GocciaScript
   Suggestion: Use '===' (strict equality), or enable --compat-loose-equality
   --> script.js:1:10
 ```
@@ -963,8 +963,8 @@ By default, GocciaScript follows strict delete behavior: deleting an unqualified
 When disabled (default), labeled statements are `SyntaxError`s. With `--warning-unsupported-features`, the parser emits the historical warning, strips the label, and parses the labeled statement:
 
 ```text
-Warning: Labeled statements are not supported in GocciaScript
-  Suggestion: Enable --compat-label for JavaScript labeled break/continue compatibility
+Warning: Labeled statements are not supported by default in GocciaScript
+  Suggestion: Put the loops in a function and return from it, or enable --compat-label
   --> script.js:1:1
 ```
 

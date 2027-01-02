@@ -5327,14 +5327,14 @@ begin
   AluRR($31, jCX, jR13, True);
   OCmpRVar(jCX, JitVarNurseryStart);
   L3 := JccFwd(ccB);
-  OCmpRVar(jCX, JitVarNurseryLimit);
+  OCmpRVar(jCX, JitVarNurseryEnd);
   L4 := JccFwd(ccAE);
   { push rsi, rdi, r8 - r11 (rsp stays aligned), xmm2 - xmm15 below them }
   JB($56); JB($57); JB($41); JB($50); JB($41); JB($51); JB($41); JB($52); JB($41); JB($53);
   AluRI(5, jSP, 112, True);
   for K := 0 to 13 do OSseM($F2, $11, 2 + K, jSP, K * 8);
   MovRR(jDI, jDX);
-  CallAbs(@Remember);
+  CallRemember(jAX);
   for K := 0 to 13 do OSseM($F2, $10, 2 + K, jSP, K * 8);
   AluRI(0, jSP, 112, True);
   JB($41); JB($5B); JB($41); JB($5A); JB($41); JB($59); JB($41); JB($58); JB($5F); JB($5E);

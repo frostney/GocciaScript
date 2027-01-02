@@ -62,7 +62,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
+        uses: frostney/fpc-toolchain@e3f2faee108af4ec5803ae63e211478a6765b828 # tag 3.3.1-b25 (fpc-toolchain#282), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -198,7 +198,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
+        uses: frostney/fpc-toolchain@e3f2faee108af4ec5803ae63e211478a6765b828 # tag 3.3.1-b25 (fpc-toolchain#282), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -378,7 +378,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@f1f8592ce50949abc145f7916719db774374015e # tag 3.3.1-b24 (fpc-toolchain#260), ahead of v1
+        uses: frostney/fpc-toolchain@e3f2faee108af4ec5803ae63e211478a6765b828 # tag 3.3.1-b25 (fpc-toolchain#282), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt

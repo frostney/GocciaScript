@@ -51,6 +51,9 @@ jobs:
       - name: Check doc links
         run: npx tsx scripts/check-doc-links.ts
 
+      - name: Check that the code in the pages about libgoccia is the tested code
+        run: python3 scripts/library/guide-test.py --code
+
       - name: Self-test the conformance-claim heuristic
         run: npx tsx scripts/check-conformance-claims.ts --self-test
 

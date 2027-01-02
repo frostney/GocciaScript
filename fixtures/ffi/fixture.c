@@ -1,7 +1,12 @@
 // Tiny fixture shared library for FFI integration tests.
-// Build: cc -shared -o libfixture.dylib fixture.c  (macOS)
-//        cc -shared -fPIC -o libfixture.so fixture.c  (Linux)
-//        cl /LD fixture.c /Fe:fixture.dll  (Windows)
+// Build: bash fixtures/ffi/build.sh
+
+#if defined(__APPLE__)
+#define _XOPEN_SOURCE 600  // ucontext.h asks for it,
+#define _DARWIN_C_SOURCE   // and without this it hides the rest.
+#elif defined(__linux__)
+#define _GNU_SOURCE
+#endif
 
 #include <string.h>
 #include <stdlib.h>
@@ -12,14 +17,19 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <io.h>
+#define write _write
 #else
+#include <unistd.h>
 #include <pthread.h>
+#include <sys/mman.h>
+#include <ucontext.h>
 #endif
 
 // The release and nightly archives ship this library beside the tests that
 // open it (#2874), so it has to load wherever the archive's binaries start.
-// Since glibc 2.34 the default pthread_create and pthread_join are
-// GLIBC_2.34, above aarch64's limit of 2.17 in check-glibc-floor.sh, so bind
+// Since glibc 2.34 the default pthread_create and the other pthread_* functions
+// below are GLIBC_2.34, above aarch64's limit of 2.17 in check-glibc-floor.sh, so bind
 // them to the versions every glibc has (x86_64 too, whose binaries need 2.29).
 // Before 2.34 those versions live in libpthread.so.0, which the GocciaScript
 // binaries that load this library already list as needed. ci.yml's test job
@@ -28,9 +38,13 @@
 #  if defined(__x86_64__)
 __asm__(".symver pthread_create,pthread_create@GLIBC_2.2.5");
 __asm__(".symver pthread_join,pthread_join@GLIBC_2.2.5");
+__asm__(".symver pthread_key_create,pthread_key_create@GLIBC_2.2.5");
+__asm__(".symver pthread_setspecific,pthread_setspecific@GLIBC_2.2.5");
 #  elif defined(__aarch64__)
 __asm__(".symver pthread_create,pthread_create@GLIBC_2.17");
 __asm__(".symver pthread_join,pthread_join@GLIBC_2.17");
+__asm__(".symver pthread_key_create,pthread_key_create@GLIBC_2.17");
+__asm__(".symver pthread_setspecific,pthread_setspecific@GLIBC_2.17");
 #  endif
 #endif
 
@@ -1219,6 +1233,40 @@ int32_t ffi_run_operations(const ffi_operations* table, int32_t value) {
   return table->multiply(table->add(value, 1), 2);
 }
 
+// -- The end of a thread and of the library ---------------------------------
+
+// Lines written straight to standard output: what runs here runs after the
+// script, and with FFI_FIXTURE_ANNOUNCE_UNLOAD set, when the library goes.
+static void ffi_announce(const char* line) {
+  if (write(1, line, (unsigned)strlen(line)) < 0) abort();
+}
+
+#if defined(_WIN32)
+static void WINAPI ffi_clean_thread_value(void* value) {
+#else
+static void ffi_clean_thread_value(void* value) {
+#endif
+  if (value != NULL) ffi_announce("fixture: thread value cleaned up\n");
+}
+
+// Keeps a value for the calling thread, cleaned up when that thread ends.
+bool ffi_keep_thread_value(void) {
+  static int value;
+#if defined(_WIN32)
+  DWORD slot = FlsAlloc(ffi_clean_thread_value);
+  return slot != FLS_OUT_OF_INDEXES && FlsSetValue(slot, &value);
+#else
+  pthread_key_t key;
+  return pthread_key_create(&key, ffi_clean_thread_value) == 0 &&
+    pthread_setspecific(key, &value) == 0;
+#endif
+}
+
+__attribute__((destructor)) static void ffi_library_unloading(void) {
+  if (getenv("FFI_FIXTURE_ANNOUNCE_UNLOAD") != NULL)
+    ffi_announce("fixture: unloaded\n");
+}
+
 // -- Callbacks that remove their own arguments ------------------------------
 
 // The callbacks that the Windows API takes are stdcall too. Here C calls such
@@ -1397,3 +1445,97 @@ int32_t ffi_stdcall_enumerate_windows(WNDENUMPROC callback, int32_t value) {
   return completed && before == after;
 }
 #endif
+
+// -- A callback on a stack of the library's own, such as a coroutine's -------
+
+// `callback` is called once, or else `stdcall_callback`, `value` times.
+typedef struct ffi_stack_call {
+  ffi_v2_i32_callback callback;
+  ffi_stdcall_digits_callback stdcall_callback;
+  int32_t value;
+#if defined(_WIN32)
+  void* back;
+#else
+  ucontext_t here, back;
+#endif
+} ffi_stack_call;
+
+static void ffi_make_stack_call(ffi_stack_call* call) {
+  call->value = call->callback ? call->callback(call->value)
+                               : ffi_stdcall_repeat_digits(call->stdcall_callback, call->value);
+}
+
+#if defined(_WIN32)
+static void CALLBACK ffi_run_stack_call(void* data) {
+  ffi_stack_call* call = data;
+  ffi_make_stack_call(call);
+  SwitchToFiber(call->back);
+}
+
+static bool ffi_run_on_another_stack(ffi_stack_call* call, int32_t size, bool guarded) {
+  bool converted = !IsThreadAFiber();
+  void* fiber;
+  (void)guarded;
+  call->back = converted ? ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH) : GetCurrentFiber();
+  fiber = CreateFiberEx(0, (size_t)size, FIBER_FLAG_FLOAT_SWITCH, ffi_run_stack_call, call);
+  if (!fiber) return false;
+  SwitchToFiber(fiber);
+  DeleteFiber(fiber);
+  if (converted) ConvertFiberToThread();
+  return true;
+}
+#else
+#if defined(__APPLE__)
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+// makecontext passes ints only, so the call's address comes in two halves. A
+// thread-local variable would do too, but macOS never unloads a library that
+// has one, and scripts/test-cli-ffi-library-unload.ts checks that this one goes.
+static void ffi_run_stack_call(uint32_t high, uint32_t low) {
+  ffi_stack_call* call = (ffi_stack_call*)(uintptr_t)((uint64_t)high << 32 | low);
+  ffi_make_stack_call(call);
+  swapcontext(&call->here, &call->back);
+}
+
+// Without `guarded`, other memory of the program's lies directly below the
+// stack, so that nothing tells where the stack ends.
+static bool ffi_run_on_another_stack(ffi_stack_call* call, int32_t size, bool guarded) {
+  enum { BELOW = 65536 };
+  size_t mapped = BELOW + (size_t)size;
+  char* memory = mmap(NULL, BELOW + mapped, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (memory == MAP_FAILED) return false;
+  if (!guarded && mprotect(memory, BELOW, PROT_READ)) return false;
+  if (mprotect(memory + BELOW, mapped, PROT_READ | PROT_WRITE)) return false;
+  if (guarded && mprotect(memory + BELOW, BELOW, PROT_NONE)) return false;
+  getcontext(&call->here);
+  call->here.uc_stack.ss_sp = memory + 2 * BELOW;
+  call->here.uc_stack.ss_size = (size_t)size;
+  call->here.uc_link = NULL;
+  makecontext(&call->here, (void (*)(void))ffi_run_stack_call, 2,
+    (uint32_t)((uint64_t)(uintptr_t)call >> 32), (uint32_t)(uintptr_t)call);
+  swapcontext(&call->back, &call->here);
+  munmap(memory, BELOW + mapped);
+  return true;
+}
+#endif
+
+int32_t ffi_call_on_another_stack(
+  ffi_v2_i32_callback callback,
+  int32_t value,
+  int32_t size,
+  bool guarded
+) {
+  ffi_stack_call call = { .callback = callback, .value = value };
+  return ffi_run_on_another_stack(&call, size, guarded) ? call.value : -1;
+}
+
+// ffi_stdcall_repeat_digits on another stack.
+int32_t ffi_stdcall_repeat_digits_on_another_stack(
+  ffi_stdcall_digits_callback callback,
+  int32_t count,
+  int32_t size,
+  bool guarded
+) {
+  ffi_stack_call call = { .stdcall_callback = callback, .value = count };
+  return ffi_run_on_another_stack(&call, size, guarded) ? call.value : -2;
+}

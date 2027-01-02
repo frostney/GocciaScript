@@ -353,6 +353,16 @@ check long-concat-several --max-memory=640MiB "1 $LONG" \
   "$HALF let n = 0; try { const t = s.concat({ toString() { n++; return s; } }, { toString() { n++; return 'x'; } }); console.log('made ' + t.length); } catch (e) { console.log(n + ' ' + e.name + ': ' + e.message); }" 60
 check long-template --max-memory=640MiB "$LONG" \
   "$HALF try { const t = \`\${s}\${s}\`; console.log('made ' + t.length); } catch (e) { console.log(e.name + ': ' + e.message); }" 60
+MEM_RANGE='RangeError: Allocation failed: GC heap size exceeds the configured memory limit'
+# the report of a file whose one test, "t", was refused memory: in its function or in the runner's own code around it,
+# before or after its assertion was counted. Of the error's stack only the lines are free, and it has none for the
+# runner's code; what runs the hooks, of which there are none, says that a callback threw
+in_test() {
+  local head='0 __GOCCIATEST__ {"totalTests":1,"passed":0,"failed":1,"skipped":0,"totalRunTests":1,"assertions":'
+  local names=',"suiteErrors":0,"failedTests":[{"name":"Test \"t\": '
+  local text='([^"\[:cntrl:]]|\\(["\/bfnrt]|u[0-9A-Fa-f]{4}))*'
+  [[ $1 =~ ^"$head"[12]"$names"('Callback threw an exception: ')?"$MEM_RANGE"(\\n$text)?'","error":""}]}'$ ]]
+}
 # a limit below what the engine's own set-up needs ends before the script as a spent limit does: the fatal line and
 # exit 1, in script mode and with --test (the set-up a test file adds runs under the limit too)
 setup_fatal() { printf "Fatal error: The engine's set-up does not fit under the memory limit of %s bytes" "$1"; }
@@ -372,7 +382,7 @@ fi
 # from below the set-up's need to above it (about 0.62 MB for a script, 1.33 MB with --test): each limit ends with the
 # set-up's fatal line, or the set-up fits and the file runs, and once a limit runs the file no larger one is the
 # set-up's. A script whose own compile passes the limit is refused at its first line, and a test file whose run does
-# ends with the limit's suite error, as any limit a script reaches does. Never an unhandled exception (exit 217),
+# ends with the limit's error, as any limit a script reaches does. Never an unhandled exception (exit 217),
 # --test's setup error (exit 4), which main gave across these ranges, or a suite error with no message (#3557)
 echo 'console.log("ran");' > "$D/setup-sweep.js"
 echo 'test("t", () => { expect(1).toBe(1); });' > "$D/setup-sweep.test.js"
@@ -392,7 +402,9 @@ for ((lim = 600000; lim <= 1600000; lim += 5000)); do
     '0 __GOCCIATEST__ {"totalTests":1,"passed":1,"failed":0,'* | \
     '0 __GOCCIATEST__ {"suiteError":"RangeError: Allocation failed: GC heap size exceeds the configured memory limit"}') ran=$lim ;;
     "1 $(setup_fatal $lim)") [ -z "$ran" ] || { echo "FAIL mem-setup-sweep-test (--max-memory=$lim --test): the set-up's fatal line above $ran, which ran the file"; fails=$((fails + 1)); } ;;
-    *) echo "FAIL mem-setup-sweep-test (--max-memory=$lim --test): exit $rc, output: $got"; fails=$((fails + 1)) ;;
+    *)
+      if in_test "$rc $got"; then ran=$lim
+      else echo "FAIL mem-setup-sweep-test (--max-memory=$lim --test): exit $rc, output: $got"; fails=$((fails + 1)); fi ;;
   esac
 done
 # well above the set-up's need, both run
@@ -417,12 +429,12 @@ kept.length = 0;
 console.log(msg);
 console.log(new ShadowRealm().evaluate("1 + 1"));'
 # --test at every limit from the one the set-up does not fit under to the one the file fits under (#3557): a run the
-# limit refuses in the suites names the limit's RangeError, a run that reports has run the whole file, and a set-up
-# that does not fit says so. Where those limits lie depends on the build, so a coarse pass finds the lowest limit the
+# limit refuses in the suites names the limit's RangeError, one it refuses in the passing file's test
+# has that RangeError as the test's failure, any other run that reports has run the whole file, and a set-up that does
+# not fit says so. Where those limits lie depends on the build, so a coarse pass finds the lowest limit the
 # file reports under and a fine pass sweeps the 20 KB below it, where the suites are refused (about 8 KB on Linux
 # x86-64); a coarse pass whose first limit already reports starts above the refusals, and a sweep that meets no
 # refusal after the set-up has missed them, and both fail.
-MEM_RANGE='RangeError: Allocation failed: GC heap size exceeds the configured memory limit'
 printf '%s\n' 'test("t", () => { expect(1).toBe(1); });' > "$D/reason-pass.test.js"
 printf '%s\n' 'describe("broken", () => { throw new Error("in the describe"); });' > "$D/reason-broken.test.js"
 REPORT_pass='{"totalTests":1,"passed":1,"failed":0,"skipped":0,"totalRunTests":1,"assertions":1,"suiteErrors":0,"failedTests":[]}'
@@ -449,7 +461,7 @@ for kind in pass broken; do
       "0 __GOCCIATEST__ {\"suiteError\":\"$MEM_RANGE\"}") refused=$((refused + 1)) ;;
       # the whole report; a set-up that does not fit
       "0 __GOCCIATEST__ $report" | "1 $(setup_fatal $lim)") ;;
-      *) wrong=$((wrong + 1)); [ -n "$first" ] || first="--max-memory=$lim: exit $rc, output: $got" ;;
+      *) { [ $kind = pass ] && in_test "$rc $got"; } || { wrong=$((wrong + 1)); [ -n "$first" ] || first="--max-memory=$lim: exit $rc, output: $got"; } ;;
     esac
   done
   if [ $wrong -gt 0 ]; then

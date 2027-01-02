@@ -589,7 +589,7 @@ begin
       if not AtomOfChecked(GetText, Key) or not Get(Value) then
         Exit(False);
       { an own property whatever its name, __proto__ included. Atoms neither move nor go }
-      DefineOwn(RootAt(Base), Key, Value, pfDefault);
+      if not DefineOwnChecked(RootAt(Base), Key, Value, pfDefault) then Exit(False);
     end;
     AValue := RootAt(Base);
     Result := True;

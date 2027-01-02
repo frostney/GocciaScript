@@ -80,7 +80,7 @@ The CLI tools share a two-level application class hierarchy and a declarative op
 **CLI lifecycle** (`TGocciaCLIApplication.Execute`):
 
 1. `Configure` — register option groups and tool-specific flags
-2. `ParseCommandLine` — parse `ParamStr` via virtual `Apply` dispatch; the trust modes run here and end the command
+2. `ParseCommandLine` — parse the arguments via virtual `Apply` dispatch; the trust modes run here and end the command
 3. `ValidateCommandLine` — the tool's own checks, before the shared capability and limit checks
 4. `Validate` — post-parse semantic checks (e.g., conflicting flags)
 5. `InitializeSingletons` — coverage tracker, profiler
@@ -253,6 +253,7 @@ When in doubt: preserve pipeline separation; consolidate **policy and mechanical
 - [Bytecode VM](bytecode-vm.md) — Compiler, instructions, register VM
 - [Core patterns](core-patterns.md) — Recurring implementation patterns
 - [Engine](engine/README.md) and [Engine design](engine/design.md) — The engine's status, build, hosts and design
+- [Limits inside built-ins](engine/limits-in-built-ins.md) — How native code that runs for long keeps to a run's limits
 - [GocciaScript Context](../CONTEXT.md) — Canonical project terminology
 - [Build System](build-system.md)
 - [Architecture Decision Records](adr/)

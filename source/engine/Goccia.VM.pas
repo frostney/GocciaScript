@@ -13,7 +13,7 @@ interface
 
 uses
   {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.InstructionBudget, Goccia.BigIntV, Goccia.Typed,
-  Goccia.TextEncoding;
+  Goccia.NativeStackBounds, Goccia.TextEncoding;
 
 const
   { the frames a thread holds: 200,000 nested calls below the entry's frame (GocciaScript's deepest --max-stack)
@@ -232,6 +232,10 @@ threadvar
     every access from a threadvar would copy its reference in a try/finally }
   OpenUpvals: PValue;
   OpenCount, OpenCap: Integer;
+  { more open upvalues, sorted too, each below OpenUpvals's last one: those whose place in that list would have moved
+    many others (FindOrOpenUpvalAside), until MergeUpvalsAside puts them there }
+  AsideUpvals: PValue;
+  AsideCount: Integer;
   GlobalObj: TValue;
   Pending: TValue;
   CurNewTarget: TValue;       { set while a native function runs as a constructor }
@@ -243,8 +247,10 @@ threadvar
   GenYielded: Boolean;
   RegExpCreateHook: function(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
   { Goccia.RegExpV: the early-error check of a regular expression literal ('' when valid). LimitIsError: a size, a
-    nesting depth or a memory limit that the literal's compile meets is an error too }
-  RegExpValidateHook: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+    nesting depth or a memory limit that the literal's compile meets is an error too. Transient: the failure is not
+    the literal's, but want of memory or of native stack, and a later check may pass }
+  RegExpValidateHook: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+    out Transient: Boolean): UnicodeString;
   { compiles a lazy template (TFuncTemplate.Lazy, Goccia.Lazy) before its first frame; False with an exception pending }
   LazyCompileHook: function(T: PFuncTemplate): Boolean;
   InjectThrow: Boolean;
@@ -626,7 +632,7 @@ procedure LimitsDropTimer;
 procedure ClearTimeoutAbort;
 { F called as an entry is: the frame bound (SetMaxFrames) counted from the frame F gets, not from the stack's
   bottom (a test function the test runner calls from its own frames) }
-function CallRebased(F, This: TValue; var R: TValue): Boolean;
+function CallRebased(F, This: TValue; Args: PValue; Argc: Integer; var R: TValue): Boolean;
 { where the running script is: the innermost frame of user code (a file, <stdin>, or eval, Function or ShadowRealm
   code), its source and the line and column of the instruction running; False outside any }
 function CallSiteNow(out Source: UnicodeString; out Line, Column: Integer): Boolean;
@@ -636,6 +642,18 @@ procedure SetMaxFrames(N: Integer);
   them is (0: Goccia.Core's NATIVE_STACK_MARGIN alone); a call or a re-entry below it throws a RangeError. Lasts until
   it is set again or the thread starts another engine, which begins without one }
 procedure SetNativeStackReserve(Bytes: PtrUInt);
+type
+  { everything that ends a recursion before the native stack does, for one stack }
+  TStackLimits = record
+    Guard: TStackGuard;
+    ReentryFloor, ReentryBackstop, CompiledFloor: PtrUInt;
+    CompiledDepth: Integer;
+    HasReentryFloor: Boolean;
+  end;
+{ the engine's limits are Stack's from now on; RestoreStackLimits puts back those that StackLimitsNow gave }
+procedure FollowNativeStack(const Stack: TNativeStack);
+function StackLimitsNow: TStackLimits;
+procedure RestoreStackLimits(const Limits: TStackLimits);
 function FrameAt(I: Integer): PFrame; inline;
 {$IFDEF CPUWASM}
 procedure GrowFrameChunk;
@@ -815,6 +833,8 @@ function StackFramesNow: UnicodeString;
 { a host's suggestion for an error it throws (a PermissionDenied's grant to ask for), kept in an internal slot the
   script cannot see or change; E rooted by the caller }
 procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
+{ the language switch that would have let the code run (Goccia.Error.OffByDefault), kept like the suggestion }
+procedure SetErrorFeature(E: TValue; const Switch: UnicodeString);
 { the name and message an error made by a host prelude (newError) was made with, kept in internal slots the script
   cannot see or change, so a host describes it after the run without running a getter: a DOMException's name and
   message are accessors on its prototype (Web IDL), not data properties; E rooted by the caller. Both are as long as
@@ -864,6 +884,10 @@ function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
   and the new ones, live together while they are copied, stay within the memory limit (#3655). Collects: A stays
   rooted, and the caller roots what else it holds }
 function EnsureElementsCapChecked(A: PObj; Need: Integer): Boolean; inline;
+{ Goccia.Core's WidePropertyReserved where PropertyGrows, else ThrowMemoryLimit: the check before a property whose name
+  the script decides, so that an object with many stays within the memory limit (#3748). Collects: what the caller holds
+  is rooted }
+function ReserveProperty(O: PObj; Key: PStr): Boolean; inline;
 { HeapReserveString(Len), else ThrowMemoryLimit: the check before a heap string of Len code units whose length the
   script chose. Collects }
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -880,6 +904,7 @@ function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
   first conversion), throws RangeError unless SameValueZero(newLen, numberLen), and returns newLen. Collects }
 function ArrayLengthFromValue(V: TValue; var NewLen: Int64): Boolean;
 function ErrorHostSuggestion(E: TValue; out Text: UnicodeString): Boolean;
+function ErrorFeature(E: TValue; out Switch: UnicodeString): Boolean;
 function ErrorSourceLocation(E: TValue; out Source: UnicodeString; out Line, Column: Integer): Boolean;
 function ValidErrorStackProvenance(V: TValue): Boolean;
 { a private element's read and write (o.#x, o.#x = v; Key the private name) }
@@ -932,6 +957,11 @@ function OrdinaryHasInstance(C, V: TValue; var Res: Boolean): Boolean;
   trap's error pending }
 function OwnKeys(O: PObj; OnlyEnumerable: Boolean; var Keys: TValue): Boolean;
 function DefineOwn(O: TValue; Key: PStr; V: TValue; Flags: Byte): Boolean;
+{ DefineOwn of a property whose name the script decides: what it makes grow is reserved first (ReserveProperty), so
+  False, with O unchanged and the RangeError pending, when that does not fit. Collects }
+function DefineOwnChecked(O: TValue; Key: PStr; V: TValue; Flags: Byte): Boolean; inline;
+{ DefineOwnChecked's, where an array of the object grows with one more property }
+function DefineOwnGrowing(O: TValue; Key: PStr; V: TValue; Flags: Byte): Boolean;
 function GetIterator(V: TValue; var It: TValue; const NotIterable: UnicodeString = ''): Boolean;
 function IteratorStep(It: TValue; var Value: TValue; var Done: Boolean): Boolean;
 { an intrinsic iterator's own step (its next native): never through a replaced next }
@@ -982,6 +1012,10 @@ function ArgsMapStore(O: PObj; U: PUpval; Idx: Int64; V: TValue): Boolean;
 procedure ArgsUnmap(O: PObj; Idx: Int64);
 { [[Delete]] on an ordinary object (and the exotic ones the engine models in it): False for a non-configurable property }
 function DeleteIfConfigurable(O: PObj; Key: PStr): Boolean;
+{ the same with its answer in Ok, for a script's object that can be an arguments object: its length, deleted, makes it an
+  ordinary one, which can be refused for memory (DemoteArgumentsChecked). False with the RangeError pending then, and V
+  unchanged. Collects }
+function DeleteOrdinary(V: TValue; Key: PStr; var Ok: Boolean): Boolean; inline;
 function ProxyDelete(PV: TValue; Key: PStr; var Ok: Boolean): Boolean;
 function ArrayIterationIntact: Boolean;
 { 7.3.18 LengthOfArrayLike: ToLength(Get(O, "length")) }
@@ -1125,13 +1159,14 @@ procedure InlinedFrame(I, J: Integer; out Closure: TValue; out Tpl: PFuncTemplat
 
 { calls of this unit's procedural threadvars through a local copy (see the implementation's note) }
 function CallLazyCompileHook(T: PFuncTemplate): Boolean;
-function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+  out Transient: Boolean): UnicodeString;
 
 implementation
 
 uses
-  {$IFDEF LINUX}Syscall, {$ENDIF}Classes, Goccia.NumericText, Goccia.NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
+  {$IFDEF LINUX}Syscall, {$ENDIF}Classes, Goccia.NumericText, Goccia.Coverage, Goccia.Error.Messages,
+  Goccia.Error.OffByDefault, Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
   Goccia.LazySetup, Goccia.NumberExponentiation, Goccia.NumberRemainder,
   Goccia.NumberBits, Goccia.ThreadState, Goccia.TimingUtils;
 
@@ -1147,11 +1182,14 @@ begin
   Result := H(T);
 end;
 
-function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
-var H: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+  out Transient: Boolean): UnicodeString;
+var
+  H: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+    out Transient: Boolean): UnicodeString;
 begin
   H := RegExpValidateHook;
-  Result := H(Pattern, Flags, LimitIsError);
+  Result := H(Pattern, Flags, LimitIsError, Transient);
 end;
 
 function CallRegExpCreateHook(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
@@ -3350,15 +3388,15 @@ begin
   RestoreRunAbort;
 end;
 
-function CallRebased(F, This: TValue; var R: TValue): Boolean;
+function CallRebased(F, This: TValue; Args: PValue; Argc: Integer; var R: TValue): Boolean;
 var SavedBase: Integer;
 begin
-  if FrameLimitBase = FRAME_MAX then Exit(CallValue(F, This, nil, 0, R));
+  if FrameLimitBase = FRAME_MAX then Exit(CallValue(F, This, Args, Argc, R));
   SavedBase := FrameLimitBase;
   FrameLimitBase := Min(FrameTop + SavedBase, FRAME_MAX);
   RaiseFrameBound(fbwCallEntry);
   try
-    Result := CallValue(F, This, nil, 0, R);
+    Result := CallValue(F, This, Args, Argc, R);
   finally
     FrameLimitBase := SavedBase;
     RaiseFrameBound(fbwCallReturn);
@@ -3969,7 +4007,7 @@ end;
 {$I Goccia.GCLive.inc}
 
 procedure ScanRoots;
-var I: Integer;
+var I, J: Integer;
 begin
   ClearDeadPastStackTop;
   GCClearDead;
@@ -3978,9 +4016,21 @@ begin
     for I := 0 to StackTop - 1 do CheckRoot(VStack[I], 'stack', I);
     for I := 0 to FrameTop - 1 do begin CheckRoot(FrameAt(I)^.Closure, 'frame', I); CheckRoot(FrameAt(I)^.NewTarget, 'newtarget', I); end;
     for I := 0 to OpenCount - 1 do CheckRoot(OpenUpvals[I], 'upval', I);
+    for I := 0 to AsideCount - 1 do CheckRoot(AsideUpvals[I], 'upval aside', I);
     for I := 0 to ExtraRootCount - 1 do CheckRoot(ExtraRoots[I]^, 'extra', I);
     for I := 0 to TempTop - 1 do CheckRoot(TempRoots[I], 'temp', I);
     CheckRoot(GlobalObj, 'global', 0);
+    for I := 0 to GLexCount - 1 do CheckRoot(GLexCells[I], 'global lexical', I);
+    for I := 0 to High(RealmValSlots) do CheckRoot(RealmValSlots[I]^, 'realm slot', I);
+    for J := 0 to High(Realms) do
+      if J <> CurRealm then
+      begin
+        for I := 0 to High(Realms[J].Vals) do CheckRoot(Realms[J].Vals[I], 'realm value', I);
+        for I := 0 to Realms[J].GLexCount - 1 do CheckRoot(Realms[J].GLexCells[I], 'realm global lexical', I);
+      end;
+    CheckRoot(Pending, 'pending', 0);
+    CheckRoot(CurNewTarget, 'new.target', 0);
+    CheckRoot(ConstructNT, 'construct new.target', 0);
   end;
   for I := 0 to StackTop - 1 do GCVisit(VStack[I]);
   for I := 0 to FrameTop - 1 do
@@ -3989,6 +4039,7 @@ begin
     GCVisit(FrameAt(I)^.NewTarget);
   end;
   for I := 0 to OpenCount - 1 do GCVisit(OpenUpvals[I]);
+  for I := 0 to AsideCount - 1 do GCVisit(AsideUpvals[I]);
   for I := 0 to GLexCount - 1 do GCVisit(GLexCells[I]);
   ScanRealms;
   for I := 0 to ExtraRootCount - 1 do GCVisit(ExtraRoots[I]^);
@@ -4001,11 +4052,70 @@ end;
 
 { ---------------- upvalues ---------------- }
 
-{ room for one more open upvalue }
-procedure GrowOpenUpvals; noinline;
+const
+  UPVALS_MOVED = 64;     { an upvalue that opening in OpenUpvals would move more others than this goes aside }
+  UPVALS_ASIDE = 512;    { the room aside }
+
+{ room for Count more open upvalues }
+procedure GrowOpenUpvals(Count: Integer = 1); noinline;
 begin
-  OpenCap := OpenCap * 2 + 64;
+  while OpenCount + Count > OpenCap do OpenCap := OpenCap * 2 + 64;
   ReallocMem(OpenUpvals, OpenCap * SizeOf(TValue));
+end;
+
+{ how many of the first Count upvalues of List, which is sorted by stack index ascending, have one below Idx }
+function UpvalsBelow(List: PValue; Count, Idx: Integer): Integer;
+var Hi, Mid: Integer;
+begin
+  Result := 0; Hi := Count;
+  while Result < Hi do
+  begin
+    Mid := (Result + Hi) shr 1;
+    if PUpval(PtrOf(List[Mid]))^.StackIndex < Idx then Result := Mid + 1 else Hi := Mid;
+  end;
+end;
+
+{ the upvalues aside from stack index FromIdx on, into OpenUpvals }
+procedure MergeUpvalsAside(FromIdx: Integer); noinline;
+var First, I, J, P: Integer;
+begin
+  First := UpvalsBelow(AsideUpvals, AsideCount, FromIdx);
+  I := OpenCount;
+  if OpenCount + AsideCount - First > OpenCap then GrowOpenUpvals(AsideCount - First);
+  Inc(OpenCount, AsideCount - First);
+  { from the last one down: what lies above it in one move, then itself }
+  for J := AsideCount - 1 - First downto 0 do
+  begin
+    P := UpvalsBelow(OpenUpvals, I, PUpval(PtrOf(AsideUpvals[First + J]))^.StackIndex);
+    Move(OpenUpvals[P], OpenUpvals[P + J + 1], (I - P) * SizeOf(TValue));
+    OpenUpvals[P + J] := AsideUpvals[First + J];
+    I := P;
+  end;
+  AsideCount := First;
+end;
+
+{ The upvalue of stack index Idx, which is not in OpenUpvals and would be entry Place there: one that is aside, a new
+  one put aside, or undefined when it belongs in OpenUpvals. Put into OpenUpvals one at a time, n upvalues below many
+  others took time in n squared: a closure that names two groups of variables in turn, as a class of private methods
+  makes, or many closures made from the last variable to the first. So one that would move more than UPVALS_MOVED waits
+  in a second, short list. }
+function FindOrOpenUpvalAside(Idx, Place: Integer): TValue; noinline;
+var I: Integer; U: PUpval;
+begin
+  I := UpvalsBelow(AsideUpvals, AsideCount, Idx);
+  if (I < AsideCount) and (PUpval(PtrOf(AsideUpvals[I]))^.StackIndex = Idx) then Exit(AsideUpvals[I]);
+  if OpenCount - Place <= UPVALS_MOVED then Exit(VUndefined);
+  if AsideCount = UPVALS_ASIDE then
+  begin
+    MergeUpvalsAside(0);
+    I := 0;
+  end;
+  U := NewUpval;
+  U^.StackIndex := Idx;
+  Result := MkPtr(U);
+  Move(AsideUpvals[I], AsideUpvals[I + 1], (AsideCount - I) * SizeOf(TValue));
+  AsideUpvals[I] := Result;
+  Inc(AsideCount);
 end;
 
 function FindOrOpenUpval(Idx: Integer): TValue;
@@ -4037,6 +4147,11 @@ begin
     else Hi := Mid - 1;
   end;
   if (I >= 0) and (PUpval(PtrOf(OpenUpvals[I]))^.StackIndex = Idx) then Exit(OpenUpvals[I]);
+  if (AsideCount > 0) or (OpenCount - 1 - I > UPVALS_MOVED) then
+  begin
+    V := FindOrOpenUpvalAside(Idx, I + 1);
+    if V <> VUndefined then Exit(V);
+  end;
   U := NewUpval;
   U^.StackIndex := Idx;
   V := MkPtr(U);
@@ -4047,18 +4162,47 @@ begin
   Result := V;
 end;
 
+procedure CloseUpval(U: PUpval); inline;
+begin
+  U^.Value := VStack[U^.StackIndex];
+  WriteBarrier(@U^.Hdr, U^.Value);
+  U^.StackIndex := -1;
+end;
+
+{ CloseUpvals for the upvalues aside, once OpenUpvals has none left from FromIdx on. One that would lie above
+  OpenUpvals's last one then becomes that list's last. }
+procedure CloseUpvalsAside(FromIdx: Integer); noinline;
+var V: TValue;
+begin
+  while AsideCount > 0 do
+  begin
+    V := AsideUpvals[AsideCount - 1];
+    if PUpval(PtrOf(V))^.StackIndex >= FromIdx then CloseUpval(PUpval(PtrOf(V)))
+    else
+    begin
+      if (OpenCount > 0) and (PUpval(PtrOf(OpenUpvals[OpenCount - 1]))^.StackIndex > PUpval(PtrOf(V))^.StackIndex) then Exit;
+      if OpenCount >= OpenCap then GrowOpenUpvals;
+      OpenUpvals[OpenCount] := V;
+      Inc(OpenCount);
+    end;
+    Dec(AsideCount);
+  end;
+end;
+
+{ closes the open upvalues from stack index FromIdx on }
 procedure CloseUpvals(FromIdx: Integer); inline;
 var U: PUpval;
 begin
-  while OpenCount > 0 do
-  begin
-    U := PUpval(PtrOf(OpenUpvals[OpenCount - 1]));
-    if U^.StackIndex < FromIdx then Break;
-    U^.Value := VStack[U^.StackIndex];
-    WriteBarrier(@U^.Hdr, U^.Value);
-    U^.StackIndex := -1;
+  if OpenCount = 0 then Exit;
+  U := PUpval(PtrOf(OpenUpvals[OpenCount - 1]));
+  if U^.StackIndex < FromIdx then Exit;   { it lies above those aside too }
+  repeat
+    CloseUpval(U);
     Dec(OpenCount);
-  end;
+    if OpenCount = 0 then Break;
+    U := PUpval(PtrOf(OpenUpvals[OpenCount - 1]));
+  until U^.StackIndex < FromIdx;
+  if AsideCount > 0 then CloseUpvalsAside(FromIdx);
 end;
 
 { ---------------- global declarations ---------------- }
@@ -4344,26 +4488,32 @@ begin
 end;
 
 { 9.1.1.4.17 CreateGlobalVarBinding }
-procedure CreateGlobalVarBinding(Key: PStr; Deletable: Boolean);
+function CreateGlobalVarBinding(Key: PStr; Deletable: Boolean): Boolean;
 var F: Byte;
 begin
-  if not GlobalOwn(Key, F) and GlobalExtensible then
-    DefineOwn(GlobalObj, Key, VUndefined, pfWritable or pfEnumerable or Ord(Deletable) * pfConfigurable);
+  if not GlobalOwn(Key, F) and GlobalExtensible and
+     not DefineOwnChecked(GlobalObj, Key, VUndefined, pfWritable or pfEnumerable or Ord(Deletable) * pfConfigurable) then
+    Exit(False);
   GVarAdd(Key);
+  Result := True;
 end;
 
 { 9.1.1.4.18 CreateGlobalFunctionBinding }
-procedure CreateGlobalFunctionBinding(Key: PStr; V: TValue; Deletable: Boolean);
+function CreateGlobalFunctionBinding(Key: PStr; V: TValue; Deletable: Boolean): Boolean;
 var F: Byte; P: PObj;
 begin
   if not GlobalOwn(Key, F) or ((F and pfConfigurable) <> 0) then
-    DefineOwn(GlobalObj, Key, V, pfWritable or pfEnumerable or Ord(Deletable) * pfConfigurable)
+  begin
+    if not DefineOwnChecked(GlobalObj, Key, V, pfWritable or pfEnumerable or Ord(Deletable) * pfConfigurable) then
+      Exit(False);
+  end
   else
   begin
     P := ObjOf(GlobalObj);
     SetSlot(P, ShapeLookup(P^.Shape, Key), V);   { CanDeclareGlobalFunction held: a writable data property }
   end;
   GVarAdd(Key);
+  Result := True;
 end;
 
 function ThrowRedeclared(Key: PStr): Boolean;
@@ -4428,7 +4578,8 @@ begin
     GlobalVarTypeAdd(T^.GdiTypedVars[I], T^.GdiTypedVarCodes[I]);
   end;
   if Fork then ObjOf(GlobalObj)^.Shape := ShapeFork(ObjOf(GlobalObj)^.Shape);
-  for I := 0 to High(T^.GdiVars) do CreateGlobalVarBinding(T^.GdiVars[I], T^.GdiKind = 2);
+  for I := 0 to High(T^.GdiVars) do
+    if not CreateGlobalVarBinding(T^.GdiVars[I], T^.GdiKind = 2) then Exit(False);
   Result := True;
 end;
 
@@ -5272,25 +5423,37 @@ begin
 end;
 
 threadvar
-  SuggestionKey: PStr;
+  SuggestionKey, FeatureKey: PStr;
   SuggestionKeyGen: Integer;
 
-function SuggestionKeyNow: PStr;
+procedure SuggestionKeysNow;
 begin
-  if FirstInEngine(SuggestionKeyGen) then SuggestionKey := NewKeyAtom('%hostSuggestion', kfInternal);
-  Result := SuggestionKey;
+  if not FirstInEngine(SuggestionKeyGen) then Exit;
+  SuggestionKey := NewKeyAtom('%hostSuggestion', kfInternal);
+  FeatureKey := NewKeyAtom('%feature', kfInternal);
 end;
 
-procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
-var K: PStr;
+procedure SetHiddenText(E: TValue; K: PStr; const Text: UnicodeString);
 begin
-  if not IsObject(E) or (Text = '') then Exit;
-  K := SuggestionKeyNow;
   PushRoot(E);
   PushRoot(StrFromUnicode(Text));
   DefineOwn(RootAt(TempTop - 2), K, RootAt(TempTop - 1), pfHidden);
   PopRoots(1);
   PopRoots(1);
+end;
+
+procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
+begin
+  if not IsObject(E) or (Text = '') then Exit;
+  SuggestionKeysNow;
+  SetHiddenText(E, SuggestionKey, Text);
+end;
+
+procedure SetErrorFeature(E: TValue; const Switch: UnicodeString);
+begin
+  if not IsObject(E) then Exit;
+  SuggestionKeysNow;
+  SetHiddenText(E, FeatureKey, Switch);
 end;
 
 threadvar
@@ -5429,6 +5592,25 @@ begin
   Result := EnsureElementsCapReserved(A, Need) or ThrowMemoryLimit;
 end;
 
+function ReserveWideProperty(O: PObj; Key: PStr): Boolean; noinline;
+begin
+  { a function's prototype property is made while it has few others: making it puts it before them, in a shape made
+    anew, and a read of it that is the first has no room reserved }
+  if (O^.OKind = okFunction) and (Key <> AtomPrototype) then
+  begin
+    PushRoot(MkPtr(O));
+    FunctionPrototypeOf(RootAt(TempTop - 1));
+    O := ObjOf(RootAt(TempTop - 1));
+    PopRoots(1);
+  end;
+  Result := WidePropertyReserved(O, Key) or ThrowMemoryLimit;
+end;
+
+function ReserveProperty(O: PObj; Key: PStr): Boolean; inline;
+begin
+  Result := not PropertyGrows(O) or ReserveWideProperty(O, Key);
+end;
+
 function ReserveStringHeap(Len: Int64): Boolean; inline;
 begin
   Result := HeapReserveString(Len) or ThrowMemoryLimit;
@@ -5489,16 +5671,29 @@ begin
   Result := True;
 end;
 
-function ErrorHostSuggestion(E: TValue; out Text: UnicodeString): Boolean;
+function HiddenText(E: TValue; K: PStr; out Text: UnicodeString): Boolean;
 var I: Integer;
 begin
-  Result := False;
   Text := '';
-  if not IsObject(E) then Exit;
-  I := GetOwnSlot(ObjOf(E), SuggestionKeyNow);
-  if (I < 0) or not IsString(GetSlot(ObjOf(E), I)) then Exit;
-  Text := StrToUnicode(StrOf(GetSlot(ObjOf(E), I)));
-  Result := True;
+  I := GetOwnSlot(ObjOf(E), K);
+  Result := (I >= 0) and IsString(GetSlot(ObjOf(E), I));
+  if Result then Text := StrToUnicode(StrOf(GetSlot(ObjOf(E), I)));
+end;
+
+function ErrorHostSuggestion(E: TValue; out Text: UnicodeString): Boolean;
+begin
+  Text := '';
+  if not IsObject(E) then Exit(False);
+  SuggestionKeysNow;
+  Result := HiddenText(E, SuggestionKey, Text);
+end;
+
+function ErrorFeature(E: TValue; out Switch: UnicodeString): Boolean;
+begin
+  Switch := '';
+  if not IsObject(E) then Exit(False);
+  SuggestionKeysNow;
+  Result := HiddenText(E, FeatureKey, Switch);
 end;
 
 function CallSiteNow(out Source: UnicodeString; out Line, Column: Integer): Boolean;
@@ -5871,6 +6066,21 @@ begin
   else
     AddProperty(P, Key, V, Flags);
   Result := True;
+end;
+
+function DefineOwnGrowing(O: TValue; Key: PStr; V: TValue; Flags: Byte): Boolean;
+begin
+  PushRoot(O); PushRoot(V);
+  Result := ReserveProperty(ObjOf(O), Key);
+  O := RootAt(TempTop - 2); V := RootAt(TempTop - 1);
+  PopRoots(2);
+  if Result then Result := DefineOwn(O, Key, V, Flags);
+end;
+
+function DefineOwnChecked(O: TValue; Key: PStr; V: TValue; Flags: Byte): Boolean; inline;
+begin
+  if PropertyGrows(ObjOf(O)) then Result := DefineOwnGrowing(O, Key, V, Flags)
+  else Result := DefineOwn(O, Key, V, Flags);
 end;
 
 procedure DefineHidden(O: TValue; const Name: UnicodeString; V: TValue);
@@ -6439,11 +6649,12 @@ end;
 function DemoteArgumentsChecked(var Obj: TValue): Boolean;
 var N: Integer; Room: Int64;
 begin
-  N := ObjOf(Obj)^.Elements^.Len;
+  { the indexes, the length and what the script added }
+  N := ObjOf(Obj)^.Elements^.Len + 1 + ObjOf(Obj)^.Shape^.Count;
   if N > SMALL_ELEMENTS then
   begin
-    { a slot for each index, and its name and flags in the shape }
-    Room := ValueArrayBytes(N) + Int64(N) * (SizeOf(PStr) + SizeOf(Byte));
+    { a slot for each, its place in the shape, and an index's name, which stays for as long as the engine does }
+    Room := ValueArrayBytes(N) + WideShapeBytes(N) + IndexNameBytes(ObjOf(Obj)^.Elements^.Len);
     PushRoot(Obj);
     Result := ReserveHeap(Room);
     Obj := RootAt(TempTop - 1);
@@ -6451,6 +6662,13 @@ begin
     if not Result then Exit;
   end;
   Obj := DemoteArguments(Obj);
+  Result := True;
+end;
+
+function DeleteOrdinary(V: TValue; Key: PStr; var Ok: Boolean): Boolean; inline;
+begin
+  if (ObjOf(V)^.OKind = okArguments) and (Key = AtomLength) and not DemoteArgumentsChecked(V) then Exit(False);
+  Ok := DeleteIfConfigurable(ObjOf(V), Key);
   Result := True;
 end;
 
@@ -6851,10 +7069,19 @@ begin
     ValueArrayStore(O^.Elements, Idx, V);
     Exit(True);
   end;
+  if PropertyGrows(O) then
+  begin
+    PushRoot(Obj); PushRoot(V);
+    Result := ReserveProperty(O, Key);
+    O := ObjOf(RootAt(TempTop - 2));
+    V := RootAt(TempTop - 1);
+    PopRoots(2);
+    if not Result then Exit;
+  end;
   { ES2026 §10.4.2.1 step 2.k: an index at or past an array's length extends it; one too far for its elements stays a
     property of the shape. Set before AddProperty, whose overflow allocation can collect and move a young O (safe
-    because the prototype-chain, non-extensible and read-only length checks above already ran and AddProperty cannot
-    fail). }
+    because the prototype-chain, non-extensible and read-only length checks above already ran, the room is reserved
+    and AddProperty cannot fail). }
   if (O^.OKind = okArray) and IndexFromString(Key, Idx) then
   begin
     if (O^.Elements <> nil) and (Idx >= ArrayLength(O)) then
@@ -8345,7 +8572,7 @@ begin
   if IsNullish(Trap) then
   begin
     if IsObject(ObjOf(PV)^.Aux1) and (ObjOf(ObjOf(PV)^.Aux1)^.OKind = okProxy) then Result := ProxyDelete(ObjOf(PV)^.Aux1, Key, Ok)
-    else begin Ok := DeleteIfConfigurable(ObjOf(ObjOf(PV)^.Aux1), Key); Result := True; end;
+    else Result := DeleteOrdinary(ObjOf(PV)^.Aux1, Key, Ok);
   end
   else
   begin
@@ -10064,7 +10291,7 @@ begin
     if not PollInterrupt then begin PopRoots(3); Exit(False); end;
     K := Atomize(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
     if not GetV(RootAt(TempTop - 2), K, V) then begin PopRoots(3); Exit(False); end;
-    DefineOwn(RootAt(TempTop - 3), K, V, pfDefault);
+    if not DefineOwnChecked(RootAt(TempTop - 3), K, V, pfDefault) then begin PopRoots(3); Exit(False); end;
   end;
   PopRoots(3);
   Result := True;
@@ -10102,7 +10329,7 @@ var P: TValue; Steps: Integer; IsProxy: Boolean;
       if ForInOwnHas(ObjOf(RootAt(TempTop - 3)), Key) then Continue;
       if AList and not ArrayPushChecked(ObjOf(RootAt(TempTop - 4)),
         ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]) then begin PopRoots(1); Exit; end;
-      if AMark and not DefineOwn(RootAt(TempTop - 3), Key, VUndefined, pfDefault) then begin PopRoots(1); Exit; end;
+      if AMark and not DefineOwnChecked(RootAt(TempTop - 3), Key, VUndefined, pfDefault) then begin PopRoots(1); Exit; end;
     end;
     PopRoots(1);
     Result := True;
@@ -10233,6 +10460,7 @@ begin
   Fr := FrameAt(FrameTop - 1);
   T := Fr^.Tpl;
   { the open upvalues of the frame: none, unless a mapped arguments object (10.4.4) opened its parameters' }
+  if AsideCount > 0 then MergeUpvalsAside(Fr^.Base);
   NU := 0;
   while (OpenCount - 1 - NU >= 0) and (PUpval(PtrOf(OpenUpvals[OpenCount - 1 - NU]))^.StackIndex >= Fr^.Base) do Inc(NU);
   State := NewValueArray(T^.MaxRegs + 4 + NU * 2);
@@ -10950,8 +11178,7 @@ begin
   else if (O^.OFlags and 8) <> 0 then
     Exit(ThrowTypeError('Cannot define property ' + StrToUnicode(Key) + ', object is not extensible'));
   if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
-  DefineOwn(Obj, Key, V, pfDefault);
-  Result := True;
+  Result := DefineOwnChecked(Obj, Key, V, pfDefault);
 end;
 
 { opDefEnumMember: an enum member's 7.3.8 DefinePropertyOrThrow(O, P, the data descriptor of value V, not writable,
@@ -10970,8 +11197,7 @@ begin
     if (O^.OFlags and 8) <> 0 then
       Exit(ThrowTypeError('Cannot define property ' + StrToUnicode(Key) + ', object is not extensible'));
     if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
-    DefineOwn(Obj, Key, V, pfEnumerable);
-    Exit(True);
+    Exit(DefineOwnChecked(Obj, Key, V, pfEnumerable));
   end;
   Result := EnumMemberHook(Obj, Key, V);
 end;
@@ -11031,6 +11257,7 @@ begin
   end;
   { the frame's open upvalues (closures made in it): closed now, reopened on its registers when it resumes, so
     the closures and the frame keep sharing the variables }
+  if AsideCount > 0 then MergeUpvalsAside(Fr^.Base);
   NU := 0;
   while (OpenCount - 1 - NU >= 0) and (PUpval(PtrOf(OpenUpvals[OpenCount - 1 - NU]))^.StackIndex >= Fr^.Base) do Inc(NU);
   if ResumeCode >= Live then Live := ResumeCode + 1
@@ -11148,9 +11375,24 @@ begin
   Result := SetVS(Obj, Key, V, Mode = 3);
 end;
 
+{ whether the instruction running now is a read of `arguments` that --compat-arguments-object would have answered
+  (opGetGlobal's B, TCompiler.LoadIdentStatic) }
+function ReadsArgumentsObject: Boolean;
+var Fr: PFrame; I: QWord;
+begin
+  if FrameTop = 0 then Exit(False);
+  Fr := FrameAt(FrameTop - 1);
+  if (Fr^.Tpl = nil) or (Fr^.PC < 1) or (Fr^.PC > Length(Fr^.Tpl^.Code)) then Exit(False);
+  I := Fr^.Tpl^.Code[Fr^.PC - 1];
+  Result := (TOp(I and $FF) = opGetGlobal) and ((I shr 24) and $FFFF = 1);
+end;
+
 function XThrowNotDefined(Key: PStr): Boolean; noinline;
 begin
   Result := ThrowError('ReferenceError', StrToUnicode(Key) + ' is not defined');
+  if not ReadsArgumentsObject then Exit;
+  SetErrorHostSuggestion(Pending, UnicodeString(OffByDefaultSuggestion(obdArgumentsObject)));
+  SetErrorFeature(Pending, UnicodeString(OFF_BY_DEFAULT[obdArgumentsObject].Switch));
 end;
 
 { A read of a name that is neither a global lexical binding nor the global object's own property: ES2026
@@ -12101,13 +12343,17 @@ begin
   R[A] := MkPtr(NewObject(RootShapeFor(ObjectProto), Max(4, N), okPlain));
 end;
 
-{ FastLoop's opDefProp (as Execute's): an object literal's data property Key on Obj }
-procedure XFastDefProp(Obj: TValue; Key: PStr; V: TValue); noinline;
+{ FastLoop's opDefProp (as Execute's): an object literal's data property Key on Obj. An object spread into the literal
+  before it can have made it wide }
+function XFastDefProp(Obj: TValue; Key: PStr; V: TValue): Boolean; noinline;
 var O: PObj; CI: Integer;
 begin
+  Result := True;
   O := ObjOf(Obj);
   CI := ShapeLookup(O^.Shape, Key);
-  if CI < 0 then AddProperty(O, Key, V, pfDefault)
+  if CI < 0 then
+    if O^.Shape^.Count >= WIDE_SHAPE_KEYS then Result := DefineOwnChecked(Obj, Key, V, pfDefault)
+    else AddProperty(O, Key, V, pfDefault)
   else if O^.Shape^.PFlags[CI] = pfDefault then SetSlot(O, CI, V)
   else DefineOwn(Obj, Key, V, pfDefault);   { replaces an accessor of the same name }
 end;
@@ -12171,6 +12417,42 @@ procedure SetNativeStackReserve(Bytes: PtrUInt);
 begin
   StackGuardReserve(Bytes);
   FollowStackGuard;
+end;
+
+procedure FollowNativeStack(const Stack: TNativeStack);
+begin
+  UseNativeStack(Stack);
+  StackGuardFollow;
+  FollowStackGuard;
+end;
+
+function StackLimitsNow: TStackLimits;
+begin
+  Result := Default(TStackLimits);
+  Result.Guard := StackGuardNow;
+  Result.ReentryFloor := ReentryFloor;
+  Result.ReentryBackstop := ReentryBackstop;
+  Result.HasReentryFloor := ReentryFloorSet;
+  {$IFDEF GOCCIA_JIT}
+  Result.CompiledFloor := JitStackFloor;
+  Result.CompiledDepth := JitDepthMax;
+  {$ENDIF}
+end;
+
+procedure RestoreStackLimits(const Limits: TStackLimits);
+begin
+  if not StackGuardRestore(Limits.Guard) then
+  begin
+    FollowStackGuard;
+    Exit;
+  end;
+  ReentryFloor := Limits.ReentryFloor;
+  ReentryBackstop := Limits.ReentryBackstop;
+  ReentryFloorSet := Limits.HasReentryFloor;
+  {$IFDEF GOCCIA_JIT}
+  JitStackFloor := Limits.CompiledFloor;
+  JitDepthMax := Limits.CompiledDepth;
+  {$ENDIF}
 end;
 
 function JitInterpretThread(AOn: Boolean): Boolean;
@@ -12923,7 +13205,11 @@ LReload:
           Fr^.PC := PC;
           if not GlobalDeclInst(Tpl) then goto LThrow;
         end;
-      opDefGlobalFunc: CreateGlobalFunctionBinding(PStr(PtrOf(K[I shr 40])), R[A], ((I shr 24) and $FFFF) = 1);
+      opDefGlobalFunc:
+        begin
+          Fr^.PC := PC;
+          if not CreateGlobalFunctionBinding(PStr(PtrOf(K[I shr 40])), R[A], ((I shr 24) and $FFFF) = 1) then goto LThrow;
+        end;
       opMakeGLex: GLexCells[Tpl^.GdiLexBase + Integer(I shr 40)] := FindOrOpenUpval(Fr^.Base + A);
       opGetGLex:
         begin
@@ -12974,6 +13260,8 @@ LReload:
             ThrowTypeError('Cannot add a private element to a non-extensible object');
             goto LThrow;
           end;
+          { (a base class can return one object each time, which then gets the elements of class after class) }
+          if not ReserveProperty(ObjOf(R[A]), Key) then goto LThrow;
           B := (I shr 24) and $FFFF;
           if TOp(I and $FF) = opDefPrivField then AddProperty(ObjOf(R[A]), Key, R[B], pfWritable)
           else if not Bool then AddProperty(ObjOf(R[A]), Key, R[B], 0)
@@ -13239,7 +13527,11 @@ LReload:
             Fr^.PC := PC;
             if not ProxyDelete(VB, PStr(PtrOf(K[I shr 40])), Bool) then goto LThrow;
           end
-          else if IsObject(VB) then Bool := DeleteIfConfigurable(ObjOf(VB), PStr(PtrOf(K[I shr 40])))
+          else if IsObject(VB) then
+          begin
+            Fr^.PC := PC;
+            if not DeleteOrdinary(VB, PStr(PtrOf(K[I shr 40])), Bool) then goto LThrow;
+          end
           else
           begin
             Fr^.PC := PC;
@@ -13276,7 +13568,7 @@ LReload:
                 begin
                   if not ProxyDelete(R[(I shr 24) and $FFFF], Key, Bool) then goto LThrow;
                 end
-                else Bool := DeleteIfConfigurable(ObjOf(R[(I shr 24) and $FFFF]), Key);
+                else if not DeleteOrdinary(R[(I shr 24) and $FFFF], Key, Bool) then goto LThrow;
                 if not Bool and Tpl^.IsStrict then
                 begin
                   XThrowCannotDelete(Key);
@@ -14242,7 +14534,13 @@ LReload:
           O := ObjOf(R[A]);
           V := R[(I shr 24) and $FFFF];
           CI := ShapeLookup(O^.Shape, Key);
-          if CI < 0 then AddProperty(O, Key, V, pfDefault)
+          if CI < 0 then
+            if O^.Shape^.Count >= WIDE_SHAPE_KEYS then
+            begin
+              Fr^.PC := PC;
+              if not DefineOwnChecked(R[A], Key, V, pfDefault) then goto LThrow;
+            end
+            else AddProperty(O, Key, V, pfDefault)
           else if O^.Shape^.PFlags[CI] = pfDefault then SetSlot(O, CI, V)
           else DefineOwn(R[A], Key, V, pfDefault);   { replaces an accessor of the same name }
         end;
@@ -14258,7 +14556,7 @@ LReload:
           end;
           if not ToPropKey(VB, Key) then goto LThrow;
           if Tpl^.Loaded and not OpdDefineTarget(R[A], Key) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          DefineOwn(R[A], Key, R[I shr 40], pfDefault);
+          if not DefineOwnChecked(R[A], Key, R[I shr 40], pfDefault) then goto LThrow;
         end;
       opDefMethod:
         begin
@@ -14268,7 +14566,8 @@ LReload:
           if Tpl^.Loaded and not (OpdDefineTarget(R[A], Key) and (OpdClosure(V) or OpdArray(V))) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           ObjOf(V)^.Aux1 := R[A];
           WriteBarrier(@ObjOf(V)^.Hdr, R[A]);
-          DefineOwn(R[A], Key, V, pfHidden);
+          Fr^.PC := PC;
+          if not DefineOwnChecked(R[A], Key, V, pfHidden) then goto LThrow;
         end;
       opDefGetter, opDefSetter:
         begin
@@ -14292,8 +14591,8 @@ LReload:
           begin
             if TOp(I and $FF) = opDefGetter then VB := MkPtr(NewAccessor(R[B], VUndefined))
             else VB := MkPtr(NewAccessor(VUndefined, R[B]));
-            if Bool then DefineOwn(R[A], Key, VB, pfEnumerable or pfConfigurable or pfAccessor)
-            else DefineOwn(R[A], Key, VB, pfConfigurable or pfAccessor);
+            Fr^.PC := PC;
+            if not DefineOwnChecked(R[A], Key, VB, pfConfigurable or pfAccessor or Ord(Bool) * pfEnumerable) then goto LThrow;
           end;
         end;
 
@@ -15008,7 +15307,7 @@ LReload:
             ThrowTypeError('Cannot redefine a non-configurable property with a computed method name');
             goto LThrow;
           end;
-          DefineOwn(R[A], Key, R[(I shr 24) and $FFFF], pfHidden);
+          if not DefineOwnChecked(R[A], Key, R[(I shr 24) and $FFFF], pfHidden) then goto LThrow;
         end;
       opDefGetterC, opDefSetterC:
         begin
@@ -15039,7 +15338,7 @@ LReload:
           begin
             if TOp(I and $FF) = opDefGetterC then VB := MkPtr(NewAccessor(R[B], VUndefined))
             else VB := MkPtr(NewAccessor(VUndefined, R[B]));
-            DefineOwn(R[A], Key, VB, pfConfigurable or pfAccessor or Ord(Bool) * pfEnumerable);
+            if not DefineOwnChecked(R[A], Key, VB, pfConfigurable or pfAccessor or Ord(Bool) * pfEnumerable) then goto LThrow;
           end;
         end;
 
@@ -15235,6 +15534,8 @@ begin
   FrameTop := 0; Handlers := nil; HandlerTop := 0;
   if OpenUpvals <> nil then FreeMem(OpenUpvals);
   OpenUpvals := nil; OpenCount := 0; OpenCap := 0;
+  if AsideUpvals <> nil then FreeMem(AsideUpvals);
+  AsideUpvals := nil; AsideCount := 0;
   { a registered root's value goes with the heap: the thread's next engine roots the same thread variables before its
     set-up assigns them, and a collection in between (GCStress collects at nursery allocations) would scan what they
     still pointed to (#2549). Memory freed before this (Goccia.Weak's state) unregisters its roots first
@@ -15405,6 +15706,8 @@ begin
   OpenUpvals := GetMem(256 * SizeOf(TValue));
   OpenCap := 256;
   OpenCount := 0;
+  AsideUpvals := GetMem(UPVALS_ASIDE * SizeOf(TValue));
+  AsideCount := 0;
   Pending := VUndefined;
   CurNewTarget := VUndefined;
   ConstructNT := VUndefined;   { a threadvar starts as 0, which is the number 0, not undefined }

@@ -1,6 +1,6 @@
 // The words and the code of the home page, shared by the page and its Markdown
-// alternate. The texts have their code and their links in them (inline-text.ts). Every example printed what is shown here when it ran on 0.23.0; for
-// an error, the page has its first line, and the runner may add a suggestion
+// alternate. The texts have their code and their links in them (inline-text.ts). Every example printed what is shown here when it ran on 0.23.0,
+// but the error for `==` has the words it got in 0.25.0; for an error, the page has its first line, and the runner may add a suggestion
 // and the place in the code. The Pascal samples are parts of one program.
 
 import { GITHUB_REPO_URL } from "./github";
@@ -99,7 +99,7 @@ WriteLn(Values.ToText(Text));`,
  *  two lines, with the script's name and the times; the text names the times. */
 export const OTHER_WAYS_TITLE = "Other ways to run it";
 export const OTHER_WAYS_TEXT =
-  "You can also run the engine from the command line or as WebAssembly. Both print how long the run took as well, which isn't shown here.";
+  "You can also run the engine from the command line or [as WebAssembly](/webassembly). Both print how long the run took as well, which isn't shown here.";
 export const HOSTS: readonly CodeSample[] = [
   {
     id: "cli",
@@ -204,7 +204,7 @@ console.log(discount("20", "TEN"));`,
         label: "By default",
         options: "",
         output: {
-          text: "SyntaxError: '==' (loose equality) is not supported in GocciaScript",
+          text: "SyntaxError: '==' (loose equality) is not supported by default in GocciaScript",
           tone: "failed",
         },
       },

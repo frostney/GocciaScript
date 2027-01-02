@@ -24,6 +24,9 @@ type
   EEarlySyntaxError = class(ECompileError)
   public
     Line, Column: Integer;
+    { want of memory or of native stack while a regular expression literal was checked, not an error of the source: a
+      later compile may pass }
+    Transient: Boolean;
     constructor CreateAt(const Msg: UnicodeString; LineNo, ColumnNo: Integer);
   end;
   { a limit of the bytecode or the native stack, reported at the code that meets it as an early error is }
@@ -202,7 +205,7 @@ implementation
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
   Goccia.NativeLimits, Goccia.ThreadState, Goccia.ProcessEncoding, Goccia.Error.Messages, Goccia.NativeStackBounds,
-  Goccia.DiagnosticPaths, Goccia.StringHash;
+  Goccia.DiagnosticPaths, Goccia.EngineFault, Goccia.StringHash;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -2313,6 +2316,19 @@ begin
     raise EEarlySyntaxError.CreateAt(Msg, 0, 0);
 end;
 
+{ 13.2.7.2: a regular expression literal's pattern and flags are early errors. LimitIsError: a limit that the pattern
+  meets is one too }
+procedure CheckRegExpLiteral(E: TGocciaRegexLiteralExpression; LimitIsError: Boolean); noinline;
+var Msg: UnicodeString; Transient: Boolean; Error: EEarlySyntaxError;
+begin
+  if not Assigned(RegExpValidateHook) then Exit;
+  Msg := CallRegExpValidateHook(E.Pattern, E.Flags, LimitIsError, Transient);
+  if Msg = '' then Exit;
+  Error := EEarlySyntaxError.CreateAt(Msg, E.Line, E.Column);
+  Error.Transient := Transient;
+  raise Error;
+end;
+
 procedure RaiseLimitError(const Msg: UnicodeString; Node: TGocciaASTNode); noinline;
 begin
   raise ELimitSyntaxError.CreateAt(Msg, Node.Line, Node.Column);
@@ -2958,6 +2974,17 @@ end;
 { N's value into register Dest; a read that throws leaves a variable's own register (y = later) as it was }
 procedure TCompiler.LoadIdentStatic(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
 var Reg, U, T: Integer; F: TFuncState;
+
+  { whether N is the arguments object that --compat-arguments-object would make: the name inside a function that is no
+    arrow function. A name that no binding takes is then the global of a host or a ReferenceError, which says so }
+  function MissesArgumentsObject: Boolean;
+  begin
+    if (N <> 'arguments') or ProfileArgumentsObject then Exit(False);
+    F := FS;
+    while (F <> nil) and F.IsArrow do F := F.Parent;
+    Result := (F <> nil) and (F.Parent <> nil);
+  end;
+
 begin
   if ResolveLocal(FS, N, Reg) then
   begin
@@ -3021,7 +3048,7 @@ begin
   if N = 'Infinity' then begin LoadNumber(Infinity, Dest); Exit; end;
   U := GLexIndexOf(N);
   if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opGetGLex, Dest, 0, U)); Exit; end;
-  Emit(Ins(opGetGlobal, Dest, 0, NewIC(N)));
+  Emit(Ins(opGetGlobal, Dest, Ord(MissesArgumentsObject), NewIC(N)));
 end;
 
 procedure TCompiler.StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean; Node: TGocciaASTNode;
@@ -3349,6 +3376,7 @@ begin
   { a named function expression calls itself by its name, bound around it (CompileFuncExpr) }
   if (ffExpression in R^.Flags) and (R^.Name <> '') then ResolveUpval(FS, R^.Name);
   New(Stub);
+  Stub^.Failed := False;
   Stub^.Src := Src;
   Stub^.Id := Id;
   Stub^.CompileName := Name;
@@ -9667,18 +9695,8 @@ begin
 end;
 
 procedure TCompiler.CompileNew(E: TGocciaNewExpression; Dest: Integer);
-var Base, Argc: Integer; Spread: Boolean; B: TGocciaExpression;
+var Base, Argc: Integer; Spread: Boolean;
 begin
-  { 13.3.10: an ImportCall is not a MemberExpression: new import(...) and new import(...).x are SyntaxErrors
-    (a parenthesized one is a primary expression) }
-  B := E.Callee;
-  while not B.Parenthesized do
-  begin
-    if B is TGocciaImportCallExpression then RaiseEarlyError('Cannot use new with import', B);
-    if B is TGocciaMemberExpression then B := TGocciaMemberExpression(B).ObjectExpr
-    else if B is TGocciaCallExpression then B := TGocciaCallExpression(B).Callee
-    else Break;
-  end;
   Base := FS.FreeReg;
   AllocRegs(2);
   ExprTo(E.Callee, Base);
@@ -10745,7 +10763,7 @@ end;
 
 procedure TCompiler.ExprTo(E: TGocciaExpression; Dest: Integer);
 var Save, R, J, J2, L: Integer; SE: TGocciaSequenceExpression;
-  I: Integer; F: TFuncState; Msg: UnicodeString; Here: Byte;
+  I: Integer; F: TFuncState; Here: Byte;
 begin
   if E = nil then begin Emit(Ins(opLoadUndef, Dest, 0, 0)); Exit; end;
   if PtrUInt(@Here) < StackFloor then RaiseStackExhausted(E);
@@ -10828,13 +10846,8 @@ begin
     CompilePrivateGet(TGocciaPrivateMemberExpression(E), Dest)
   else if E is TGocciaRegexLiteralExpression then
   begin
-    { 13.2.7.2: the pattern and flags are early errors; a limit that the pattern meets is none while Checking }
-    if Assigned(RegExpValidateHook) then
-    begin
-      Msg := CallRegExpValidateHook(TGocciaRegexLiteralExpression(E).Pattern, TGocciaRegexLiteralExpression(E).Flags,
-        not Checking);
-      if Msg <> '' then RaiseEarlyError(Msg, E);
-    end;
+    { a limit that the pattern meets is no error while Checking }
+    CheckRegExpLiteral(TGocciaRegexLiteralExpression(E), not Checking);
     Emit(Ins(opRegExp, Dest, EncodeRegExpFlags(TGocciaRegexLiteralExpression(E).Flags),
       AtomConst(TGocciaRegexLiteralExpression(E).Pattern)));
   end
@@ -12197,7 +12210,7 @@ begin
   end;
 end;
 
-function CompileLazyFunction(const Params: TGocciaParameterArray; Body: TGocciaASTNode; Stub: Pointer;
+function CompileLazyFunctionIn(const Params: TGocciaParameterArray; Body: TGocciaASTNode; Stub: Pointer;
   const SourceName: UnicodeString): PFuncTemplate;
 var C: TCompiler; Outer: TFuncState; OT: PFuncTemplate; St: PLazyStub; I: Integer;
 begin
@@ -12532,13 +12545,43 @@ begin
   end;
 end;
 
+{ A compile that fails gives back every template it registered (#3005): no function, closure or frame refers to
+  them, and without this they stayed until the engine ended, a lazy function's at each call. An engine fault ends
+  the engine, which frees them then. }
 function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
   Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations;
   const ProfileSourceName: UnicodeString; SourceMap: TGocciaSourceMap): PFuncTemplate;
+var Mark: Integer;
 begin
-  if Prog.HoldsUnrunCode then
-    CheckUnrunCode(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, SourceMap);
-  Result := CompileOnce(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, ProfileSourceName, SourceMap, False);
+  Mark := TemplateMark;
+  try
+    if Prog.HoldsUnrunCode then
+      CheckUnrunCode(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, SourceMap);
+    Result := CompileOnce(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, ProfileSourceName, SourceMap,
+      False);
+  except
+    on E: Exception do
+    begin
+      if not IsEngineFault(E) then FreeTemplatesFrom(Mark);
+      raise;
+    end;
+  end;
+end;
+
+function CompileLazyFunction(const Params: TGocciaParameterArray; Body: TGocciaASTNode; Stub: Pointer;
+  const SourceName: UnicodeString): PFuncTemplate;
+var Mark: Integer;
+begin
+  Mark := TemplateMark;
+  try
+    Result := CompileLazyFunctionIn(Params, Body, Stub, SourceName);
+  except
+    on E: Exception do
+    begin
+      if not IsEngineFault(E) then FreeTemplatesFrom(Mark);
+      raise;
+    end;
+  end;
 end;
 
 { the managed threadvars of this unit, released when the thread ends (Goccia.ThreadCleanupRegistry): FPC does not

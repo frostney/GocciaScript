@@ -15,6 +15,8 @@
  *
  * test-cli-permissions.ts reads GOCCIA_HOSTS_FILE_FIXTURE and fetch-e2e.sh
  * reads GOCCIA_FETCH_IPV6_HOST from the environment, so the caller sets them.
+ * On Windows test-cli-ffi-libraries.ts builds libraries with CC, or the gcc on
+ * PATH, which has to build for the runner's processor.
  */
 
 import { existsSync } from "node:fs";
@@ -47,7 +49,7 @@ const CHECKS: Check[] = [
   bunScript("test-cli-apps.ts", [...SHIPPED, fuzzHarness]),
   bunScript("test-cli.ts", SHIPPED),
   bunScript("test-cli-permissions.ts", SHIPPED),
-  bunScript("test-cli-parser.ts", [runner, testRunner]),
+  bunScript("test-cli-parser.ts", [runner, testRunner, bundler]),
   bunScript("test-cli-heap-snapshots.ts", [testRunner, fuzzHarness]),
   bunScript("test-engine-faults.ts", [...SHIPPED, ...FAULT_BUILDS]),
   { name: "fetch-e2e.sh", command: ["bash", "scripts/fetch-e2e.sh"], posixOnly: true, programs: [runner] },
@@ -59,6 +61,7 @@ const CHECKS: Check[] = [
   bunScript("test-cli-embedded-resources.ts", [runner]),
   bunScript("test-cli-ffi-callback-slots.ts", [testRunner]),
   bunScript("test-cli-ffi-libraries.ts", [runner]),
+  bunScript("test-cli-ffi-library-unload.ts", [runner]),
   bunScript("test-cli-intl-taint.ts", [bare]),
   bunScript("test-cli-apps-selection.ts", []),
   bunScript("test-cli-assertions.ts", []),
