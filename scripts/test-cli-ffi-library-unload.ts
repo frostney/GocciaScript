@@ -12,8 +12,9 @@
  * thread of its own on every platform; the only script of a run has the main
  * thread on macOS, where no cleanup function runs.
  *
- * C writes what it printed to a pipe only when the process ends through the C
- * library, which also runs a library's end function (#4067).
+ * C keeps what it prints to a file or a pipe until the process ends through the
+ * C library, which also runs a library's end function (#4067). The output of
+ * these runs goes to a file (test-cli/spawn.ts), which C treats like a pipe.
  *
  * Needs the FFI fixture library (./fixtures/ffi/build.sh; the CI cli job
  * builds it). Run from the repository root:
