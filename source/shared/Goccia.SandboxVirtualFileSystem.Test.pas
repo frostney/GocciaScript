@@ -3,12 +3,15 @@ program SandboxVirtualFileSystemTest;
 {$I Goccia.inc}
 
 uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  Classes,
   SysUtils,
 
   TestingPascalLibrary,
 
   Goccia.SandboxVirtualFileSystem,
   Goccia.TestSetup,
+  Goccia.ThreadLaunch,
   Goccia.TimingUtils;
 
 type
@@ -112,6 +115,17 @@ type
     procedure TestNormalizeKeepsNamesAsWritten;
     procedure TestCompareSandboxNamesOrdersByCodePoint;
     procedure TestRenameAndCopyKeepADirectoryInOrder;
+    procedure TestForkAndCopyKeepEveryEntryInItsPlace;
+    procedure TestADeepTreeNeedsNoMoreOfTheStack;
+  end;
+
+  { goes over a tree as deep as a path allows, on a small stack }
+  TDeepTreeThread = class(TThread)
+  private
+    FFailure: string;
+    procedure Check(const ACondition: Boolean; const AMessage: string);
+  protected
+    procedure Execute; override;
   end;
 
 const
@@ -230,6 +244,10 @@ begin
     TestCompareSandboxNamesOrdersByCodePoint);
   Test('A rename or a copy to a name that sorts elsewhere keeps the ' +
     'directory in order', TestRenameAndCopyKeepADirectoryInOrder);
+  Test('A fork and a copy of a tree have every entry in its place',
+    TestForkAndCopyKeepEveryEntryInItsPlace);
+  Test('A tree thousands of directories deep needs no more of the stack',
+    TestADeepTreeNeedsNoMoreOfTheStack);
 end;
 
 procedure TTestSandboxVirtualFileSystem.BeforeEach;
@@ -1573,6 +1591,9 @@ begin
   FFs.WriteAllText('/file.txt', 'x');
   FFs.MakeDirectory('/dir');
   FFs.WriteAllText('/dir/' + StringOfChar('f', 50), 'x');
+  { shorter ways down before the longest and after it }
+  FFs.MakeDirectory('/dir/a/b/c', True);
+  FFs.MakeDirectory('/dir/g');
   Deep := Deep + '/' + StringOfChar('n', 200) + '/';
   Nodes := FFs.NodeCount;
 
@@ -1822,6 +1843,119 @@ begin
   Expect<Integer>(Length(Listing)).ToBe(Length(ORDERED));
   for Index := 0 to High(ORDERED) do
     Expect<string>(Listing[Index].Name).ToBe(ORDERED[Index]);
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestForkAndCopyKeepEveryEntryInItsPlace;
+const
+  { directories that end at different depths, and entries after them }
+  FILES: array[0..5] of string = ('/t/a/1.txt', '/t/a/b/c/2.txt', '/t/a/b/d/3.txt',
+    '/t/e.txt', '/t/f/g/4.txt', '/t/h.txt');
+var
+  Forked: TSandboxVirtualFileSystem;
+  Paths, ForkedPaths: TStringArray;
+  Before, After: TSandboxFsStat;
+  Index: Integer;
+begin
+  for Index := 0 to High(FILES) do
+  begin
+    FClock.Value := TimeAt(10 * (Index + 1));
+    FFs.StoreAllBytes(FILES[Index], BytesOf(AnsiString(IntToStr(Index))));
+  end;
+  FFs.MakeDirectory('/t/f/empty');
+  Paths := FFs.SnapshotPaths(False);
+  Expect<Integer>(Length(Paths)).ToBe(FFs.NodeCount + 1);
+  Expect<Integer>(Length(FFs.SnapshotPaths(True))).ToBe(Length(FILES));
+  FClock.Value := TimeAt(1000);
+  Forked := FFs.Fork;
+  try
+    ForkedPaths := Forked.SnapshotPaths(False);
+    Expect<Integer>(Length(ForkedPaths)).ToBe(Length(Paths));
+    for Index := 0 to High(Paths) do
+    begin
+      Expect<string>(ForkedPaths[Index]).ToBe(Paths[Index]);
+      Before := FFs.Stat(Paths[Index]);
+      After := Forked.Stat(Paths[Index]);
+      ExpectTime(After.AccessedAt, Before.AccessedAt);
+      ExpectTime(After.ModifiedAt, Before.ModifiedAt);
+      ExpectTime(After.ChangedAt, Before.ChangedAt);
+      ExpectTime(After.BirthTime, Before.BirthTime);
+    end;
+  finally
+    Forked.Free;
+  end;
+  FFs.CopyPath('/t', '/copy', True);
+  Expect<Integer>(FFs.NodeCount).ToBe(2 * (Length(Paths) - 1));
+  Expect<Int64>(FFs.UsedBytes).ToBe(2 * Length(FILES));
+  for Index := 0 to High(FILES) do
+    Expect<string>(FFs.ReadAllText('/copy' + Copy(FILES[Index], 3, MaxInt)))
+      .ToBe(IntToStr(Index));
+  ExpectTime(FFs.Stat('/copy/a/b').ModifiedAt, TimeAt(1000));
+  { A copy reads every entry of its source. }
+  ExpectTime(FFs.Stat('/t/a/b/c/2.txt').AccessedAt, TimeAt(1000));
+  ExpectTime(FFs.Stat('/t/f/empty').AccessedAt, TimeAt(1000));
+  FFs.DeletePath('/t', True);
+  Expect<Integer>(FFs.NodeCount).ToBe(Length(Paths) - 1);
+  Expect<Int64>(FFs.UsedBytes).ToBe(Length(FILES));
+end;
+
+procedure TDeepTreeThread.Check(const ACondition: Boolean;
+  const AMessage: string);
+begin
+  if not ACondition and (FFailure = '') then
+    FFailure := AMessage;
+end;
+
+procedure TDeepTreeThread.Execute;
+const
+  DEEP = 4000;
+  NODES = 4 * DEEP;
+var
+  Fs, Forked: TSandboxVirtualFileSystem;
+  Path: string;
+  Index: Integer;
+begin
+  Path := '';
+  for Index := 1 to DEEP do
+    Path := Path + '/a';
+  try
+    Fs := TSandboxVirtualFileSystem.Create(0, NODES);
+    try
+      Fs.MakeDirectory(Path, True);
+      Fs.WriteAllText(Path + '/f', 'x');
+      Check(Fs.Stat(Path + '/f').Path = Path + '/f', 'the path of a file');
+      Forked := Fs.Fork;
+      Check(Length(Forked.SnapshotPaths(False)) = DEEP + 2, 'a fork');
+      Forked.Free;
+      Fs.CopyPath('/a', '/b', True);
+      Check(Fs.NodeCount = 2 * (DEEP + 1), 'a copy');
+      Fs.RenamePath('/b', '/c');
+      Check(Fs.UsedBytes = 2, 'the size after a move');
+      Fs.DeletePath('/a', True);
+      Check(Fs.NodeCount = DEEP + 1, 'a deletion');
+    finally
+      Fs.Free;
+    end;
+  except
+    on E: Exception do
+      Check(False, E.ClassName + ': ' + E.Message);
+  end;
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestADeepTreeNeedsNoMoreOfTheStack;
+const
+  { the smallest stack that the engine supports }
+  SMALL_STACK = 128 * 1024;
+var
+  Thread: TDeepTreeThread;
+begin
+  Thread := TDeepTreeThread.Create(True, SMALL_STACK);
+  try
+    LaunchThread(Thread);
+    JoinThread(Thread);
+    Expect<string>(Thread.FFailure).ToBe('');
+  finally
+    Thread.Free;
+  end;
 end;
 
 begin

@@ -862,8 +862,8 @@ function NestedFailure(E: Exception): Boolean;
 begin
   { an exception of the host's own, which the sandbox host gave this engine to carry: its abort is pending }
   if E is EGocciaSandboxHostException then Exit(False);
-  { as recursion in one engine: nothing of the nested run was made }
-  if E is EGocciaSandboxStackLow then Exit(ThrowError('RangeError', E.Message));
+  { as recursion in one engine: nothing of the nested run was made, or a command of the shell stopped }
+  if (E is EGocciaSandboxStackLow) or (E is ESandboxShellStackLow) then Exit(ThrowError('RangeError', E.Message));
   if (E is EGocciaSandboxNestingLimitExceeded) or (E is ESandboxFsQuotaExceeded) then Exit(SandboxCeiling(E.Message));
   { a guest reaches it with what it hands to the shell and to runScript. A run that there is no memory for has a result
     (TGocciaSandboxHost.ExecuteNested) }

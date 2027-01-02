@@ -1214,7 +1214,6 @@ begin
 end;
 
 begin
-  RaiseMaxFrameCount := 0;
   if ParamStr(1) <> 'cases' then CopyFixture;
   RefuseMemory;
   CheckCase('the first request', FirstRequest);

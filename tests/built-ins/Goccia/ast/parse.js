@@ -164,6 +164,22 @@ describe("ast.parse", () => {
     expect(parse("const a = 1;\n").comments).toEqual([]);
   });
 
+  test("a comment's text in a regular expression is no comment", () => {
+    const source = [
+      "const match = (value) => value;",
+      "match(1 / /[/* class */]/.source.length);",
+      "match(1 / /[// class]/.source.length); /* after */",
+      "match(`${1 / /[/* class */]/.source.length}`);",
+      "",
+    ].join("\n");
+
+    expect(
+      parse(source).comments.map((comment) =>
+        source.slice(comment.start, comment.end),
+      ),
+    ).toEqual(["/* after */"]);
+  });
+
   test("jsx is off unless asked for", () => {
     expect(() => parse("const a = <div />;\n")).toThrow();
   });

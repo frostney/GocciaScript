@@ -434,10 +434,11 @@ static char *reserve_at(size_t size, enum place place) {
     if ((memory > &here) == (place == ABOVE_THE_THREAD)) return memory;
     munmap(memory, size);
   }
-  /* Linux puts the main thread's stack at random up to 16 GiB below the end of the memory, now and then with little room
-     above it. The cases also run on a thread that has room */
+  /* Linux puts the main thread's stack at random up to 16 GiB below the end of the memory, on 64-bit ARM up to 1 GiB, now
+     and then with little room above it. The cases also run on a thread that has room */
   if (place == BELOW_THE_THREAD) fail("no memory below the thread's stack");
-  printf("  no %lu KiB above the thread's stack: below it instead\n", (unsigned long)(size / KIB));
+  /* not to the standard output: library-test.sh compares what a fault prints there */
+  fprintf(stderr, "  no %lu KiB above the thread's stack: below it instead\n", (unsigned long)(size / KIB));
   return reserve_at(size, BELOW_THE_THREAD);
 }
 

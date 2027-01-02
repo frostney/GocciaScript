@@ -39,7 +39,8 @@ procedure NextRefusal(AEachOfTheFirst, AStepDivisor: Integer);
 { An engine for scripts in the whole language, with arm(), which arms for RefuseAt. ATransport answers its requests }
 function NewTestEngine(const ATransport: IGocciaFetchTransport = nil): TGocciaEngine;
 { What the script gives, '<out of memory>' when the run ended so, or '<…>' with its error. Disarms }
-function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
+function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString;
+  const AFileName: UnicodeString = '/case.js'): UnicodeString;
 
 procedure Fail(const AMessage: UnicodeString);
 { Whether the test's first argument asks for the case: it is the case's name, or left out for all. With 'cases' the
@@ -101,26 +102,19 @@ begin
   if Elsewhere then Armed := False else Disarm;
   Refused := True;
   if Assigned(OnRefused) then OnRefused();
-  raise EOutOfMemory.Create('refused by the test');
-end;
-
-{ the record that each raise makes, with GetMem on 64-bit Windows and with AllocMem elsewhere: a raise that is refused it
-  ends the program (#4103). Another thread meets that, whose requests fail with an exception of their own. A test that
-  sets Elsewhere sets RaiseMaxFrameCount to 0, because a raise takes memory for the stack's addresses too }
-function OfARaise(ASize: PtrUInt): Boolean;
-begin
-  Result := Elsewhere and (ASize = SizeOf(TExceptObject));
+  { as System and SysUtils do when memory runs out: the exception is an object they made at the start }
+  OutOfMemoryError;
 end;
 
 function RefusingGetMem(ASize: PtrUInt): Pointer;
 begin
-  if not OnlyShrinks {$IFDEF MSWINDOWS}and not OfARaise(ASize){$ENDIF} then MeetAllocation;
+  if not OnlyShrinks then MeetAllocation;
   Result := OldManager.GetMem(ASize);
 end;
 
 function RefusingAllocMem(ASize: PtrUInt): Pointer;
 begin
-  if not OnlyShrinks and not OfARaise(ASize) then MeetAllocation;
+  if not OnlyShrinks then MeetAllocation;
   Result := OldManager.AllocMem(ASize);
 end;
 
@@ -178,19 +172,22 @@ begin
   DefineNative(GlobalObj, 'arm', @ArmNative, 0);
 end;
 
-function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
+function RunOf(const AEngine: TGocciaEngine; const ASource, AFileName: UnicodeString): UnicodeString;
 var
   R: TGocciaRunResult;
 begin
   try
-    R := AEngine.Run('/case.js', ASource);
+    try
+      R := AEngine.Run(AFileName, ASource);
+    finally
+      Disarm;
+    end;
     if R.Ok then Result := R.ResultText
     else Result := '<' + R.ErrorMessage + '>';
   except
     on E: EOutOfMemory do Result := '<out of memory>';
     on E: Exception do Result := '<' + UnicodeString(E.ClassName) + ' ' + UnicodeString(E.Message) + '>';
   end;
-  Disarm;
 end;
 
 procedure Fail(const AMessage: UnicodeString);

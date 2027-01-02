@@ -47,7 +47,9 @@ address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working rul
 routine with labels can overwrite a register it still reads (0251 in 3.3.1+22); up to 3.3.1+22, a routine on Windows x64
 can change the upper half of one of `xmm6` to `xmm15`, which its C caller needs (0296 in 3.3.1+23); up to 3.3.1+23,
 setting the machine's time on Linux changes how long a wait or a time limit takes (0347 in 3.3.1+24); up to 3.3.1+24,
-refused memory while a script is parsed can end the process with an access violation (0408 in 3.3.1+25):
+refused memory while a script is parsed can end the process with an access violation (0408 in 3.3.1+25); up to 3.3.1+25,
+on ARM Linux what a C library prints to a file or a pipe is lost, as the process does not end through the C library
+(0409 in 3.3.1+26), and refused memory can end the process with exit status 217 and no message (0435 in 3.3.1+26):
 
 ```sh
 lwpt build --mode release engine             # build/engine/goccia
@@ -342,7 +344,7 @@ fires after the request settles, but a request that a [host's function](../embed
 
 `--coverage` (and `--coverage-format`, `--coverage-output`) report through GocciaScript's tracker and writers
 (`Goccia.Coverage`, `Goccia.Coverage.Report`), with Istanbul's definitions of a statement, a line, a branch and a
-function ([docs/testing.md](../testing.md#coverage)). Under coverage the compiler registers each Istanbul site of a
+function ([Coverage](../coverage.md)). Under coverage the compiler registers each Istanbul site of a
 covered source with the thread's tracker (by source name and location, so compiling a site again finds the same
 index) and emits a counter at it: `opCovStmt` at a statement, `opCovBranch` at the start of a branch path and
 `opCovFn` at the start of a function's body; every function compiles eagerly, so one never called still lists its
