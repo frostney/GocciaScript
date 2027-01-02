@@ -499,6 +499,44 @@ const work = async (input) => {
   }
 }
 
+/** The bound verifyNestedScansStayLinear holds a compile of eight times the source to, against eight compiles of the
+ * smaller size. On Linux x86-64 this engine gave 0.4 to 1.6, and the scans before #4168 and #4170 gave 2.9 to 4.8. Not measured
+ * on the macOS Intel runner. */
+const NESTED_SCANS_BOUND = 2.2;
+
+/** The compiler's scans of nested loops (#4168) and of nested assignments to properties of a local (#4170) take time
+ * in proportion to their size. The compiler looks through a loop's body for closures, and through a computed key and an
+ * assigned value for a write of the local; a scan of its own for each level read the innermost statements once for every level around
+ * them. The work growth.ts times is a realm's evaluate of source that runs nothing: a nest whose levels and innermost
+ * items both grow. It includes the realm and the parse, which has walks over nested blocks of its own (#4164). */
+export function verifyNestedScansStayLinear(): void {
+  const tmp = mkdtemp("goccia-nested-scans-");
+  // A "#" stands for the number of the level.
+  const nests: Array<[string, string, string, string, string, string]> = [
+    ["for-of loops", "if (0) { ", "for (const a of []) { ", "1;", "}", " }"],
+    ["for-of loops with a closure at their end", "if (0) { ", "for (const a of []) { ", "1;", "(() => 1); }", " }"],
+    ["labeled while loops left by a break", "if (0) { ", "l#: while (0) { ", "1;", "{ let x = 1; break l0; } }", " }"],
+    ["assignments to a property", "(() => { let p = {}; ", "p.a = [", "1,", "]", "; }); 1"],
+    ["assignments to an element", "(() => { let p = {}; ", "p[0] = [", "1,", "]", "; }); 1"],
+    ["assignments in a computed key", "(() => { let p = {}; ", "p[[", "1,", "]] = 1", "; }); 1"],
+  ];
+  try {
+    for (const [label, before, open, item, close, after] of nests)
+      expectGrowsLinearly(`nested ${label}`, tmp, {
+        source: `const levels = (size, text) => Array.from({ length: size }, (_, i) => text.replaceAll("#", i)).join("");
+const prepare = (size) => ${JSON.stringify(before)} + levels(size, ${JSON.stringify(open)}) +
+  ${JSON.stringify(item)}.repeat(size * 25) + ${JSON.stringify(close)}.repeat(size) + ${JSON.stringify(after)};
+const work = (text) => new ShadowRealm().evaluate(text);`,
+        unit: "levels",
+        run: "compile",
+        runs: "compiles",
+        args: ["--unsafe-shadowrealm", "--compat-while-loops", "--compat-label"],
+      }, 40, { bound: NESTED_SCANS_BOUND, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
 /** A module's names cost lookups in proportion to their count (#3001). Each
  * import, each export, each name of an export list, each exported local and
  * each name a namespace gathers was once found by walking the names before
@@ -1428,6 +1466,8 @@ if (import.meta.main) {
   console.log("Module name lookup checks passed (a module's names cost lookups in proportion to their count).");
   verifyCollidingModuleNamesStayLinear();
   console.log("Colliding module name checks passed (names built to collide under a fixed hash load in linear time).");
+  verifyNestedScansStayLinear();
+  console.log("Nested scan checks passed (the compiler's scans of nested loops and assignments take time in proportion to their size).");
   verifyModuleRecordLookupBound();
   console.log("Module record lookup checks passed (a program's modules cost lookups in proportion to their count).");
   verifyModuleEntryParsedOnce();
