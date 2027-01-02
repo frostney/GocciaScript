@@ -5717,6 +5717,8 @@ static void run_out_of_memory(void) {
   engine = create_with(config);
   lib.goccia_unref(evaluate(engine, "__gocciaInjectFault('out-of-memory@fetch-worker'); globalThis.answer = 'none';"
                                     "fetch('http://127.0.0.1:9/').catch((e) => { answer = e.message })"));
+  /* the step that waits for it says so, and the next one tells the script, whose work stays */
+  FAILS_ONCE(GOCCIA_OUT_OF_MEMORY, goccia_run_pending, engine, 10000);
   WORKS(goccia_run_pending, engine, 10000);
   expect(engine, GOCCIA_OK, "answer", "fetch failed: the request ended without an answer");
   destroy(engine);

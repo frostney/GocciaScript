@@ -44,6 +44,8 @@ function BlockLength(B: PSharedBlock): Int64; inline;
 function GrowBlock(B: PSharedBlock; NewLen: Int64): Boolean;
 
 { This engine's SharedArrayBuffer objects: a block reference is released when its object is collected. }
+{ room for one more, without which RegisterSharedBuffer must not be called }
+procedure ReserveSharedBuffer;
 procedure RegisterSharedBuffer(O: PObj; B: PSharedBlock);
 { the engine ends (EngineDone, before its heap goes): the references its objects still hold are released, and the
   thread's async waiters and mailbox go }
@@ -80,6 +82,9 @@ function SharedAsyncCancel(Token: Integer): Boolean;
 
 { waits up to TimeoutMs for this thread's async waiters to be notified; returns their tokens }
 function SharedAsyncPoll(TimeoutMs: Cardinal; AWait: TAsyncEventWait): TBoundArray;
+{ the first Count of those tokens are settled. Until then they stay: refused memory for a promise's settling, the next
+  poll has its token again }
+procedure SharedAsyncTaken(Count: Integer);
 { whether an async waiter of this thread was notified and not yet polled for }
 function SharedAsyncNotified: Boolean;
 { while a host that runs pending work in steps waits for every kind of work at once, a notified async waiter of this
@@ -117,13 +122,18 @@ begin
   Result := nil;
   if MaxLen >= 0 then Cap := MaxLen else Cap := Len;
   if (Len < 0) or (Cap < Len) or (Cap > High(PtrInt) - 64) then Exit;
+  Raw := nil;
   try
     Raw := AllocMem(Cap + 1);   { +1: a zero-length block still has an address }
+    if Raw = nil then Exit;
+    New(Result);
   except
-    on EOutOfMemory do Exit;   { the caller throws a RangeError (25.2.2.1 CreateByteDataBlock) }
+    on EOutOfMemory do   { the caller throws a RangeError (25.2.2.1 CreateByteDataBlock) }
+    begin
+      FreeMem(Raw);
+      Exit(nil);
+    end;
   end;
-  if Raw = nil then Exit;
-  New(Result);
   Result^.RefCount := 1;
   Result^.Holds := 1;
   Result^.GrowLock := 0;
@@ -208,7 +218,7 @@ begin
   SharedCount := J;
 end;
 
-procedure RegisterSharedBuffer(O: PObj; B: PSharedBlock);
+procedure ReserveSharedBuffer;
 begin
   if SharedCount = Length(SharedObjs) then
   begin
@@ -216,6 +226,10 @@ begin
     { last: it is asked for the room }
     SetLength(SharedObjs, SharedCount * 2 + 16);
   end;
+end;
+
+procedure RegisterSharedBuffer(O: PObj; B: PSharedBlock);
+begin
   SharedObjs[SharedCount] := O;
   SharedBlocks[SharedCount] := B;
   Inc(SharedCount);
@@ -348,14 +362,21 @@ threadvar
   MyMailbox: PMailbox;
 
 function Mailbox: PMailbox;
+var M: PMailbox;
 begin
   if MyMailbox = nil then
   begin
-    New(MyMailbox);
-    MyMailbox^.Event := RTLEventCreate;
-    MyMailbox^.Done := nil;
-    MyMailbox^.DoneCount := 0;
-    MyMailbox^.AlsoWakes := nil;
+    New(M);
+    M^.Done := nil;
+    M^.DoneCount := 0;
+    M^.AlsoWakes := nil;
+    try
+      M^.Event := RTLEventCreate;
+    except
+      Dispose(M);
+      raise;
+    end;
+    MyMailbox := M;
   end;
   Result := MyMailbox;
 end;
@@ -385,14 +406,16 @@ const InterruptCheckMs = 10;
   LongestWaitPieceMs = 1000000;
 var W: TWaiter; Ms: Cardinal; Deadline, Now_: QWord; Notified: Boolean;
 begin
+  { nothing asks for memory with the lock held: refused it, every other agent would wait for the lock without end }
+  W.Event := RTLEventCreate;
   EnterCriticalSection(WaitLock);
   if not Check(CheckData) then
   begin
     LeaveCriticalSection(WaitLock);
+    RTLEventDestroy(W.Event);
     Exit(wrNotEqual);
   end;
   W.Block := Block; W.ByteIndex := ByteIndex; W.Notified := False; W.Next := nil; W.Mailbox := nil; W.Token := 0;
-  W.Event := RTLEventCreate;
   if WaitTail = nil then WaitHead := @W else WaitTail^.Next := @W;
   WaitTail := @W;
   LeaveCriticalSection(WaitLock);
@@ -432,12 +455,27 @@ end;
 
 function SharedWaitAsyncAdd(Block: PSharedBlock; ByteIndex: Int64; Check: TWaitCheck; CheckData: Pointer;
   Token: Integer): TWaitResult;
-var W: PWaiter; M: PMailbox;
+var W: PWaiter; M: PMailbox; Room, Old: TBoundArray; I: Integer;
 begin
   M := Mailbox;
-  EnterCriticalSection(WaitLock);
-  if not Check(CheckData) then begin LeaveCriticalSection(WaitLock); Exit(wrNotEqual); end;
+  { a place for every token up to this one, so that a notify, which another agent may make, asks for no memory. Only
+    this thread changes the length }
+  Room := nil;
+  if Token >= Length(M^.Done) then SetLength(Room, Token * 2 + 8);
   New(W);
+  EnterCriticalSection(WaitLock);
+  if Room <> nil then
+  begin
+    for I := 0 to M^.DoneCount - 1 do Room[I] := M^.Done[I];
+    Old := M^.Done;
+    M^.Done := Room;
+  end;
+  if not Check(CheckData) then
+  begin
+    LeaveCriticalSection(WaitLock);
+    Dispose(W);
+    Exit(wrNotEqual);
+  end;
   W^.Block := Block; W^.ByteIndex := ByteIndex; W^.Event := nil; W^.Notified := False; W^.Next := nil;
   W^.Mailbox := M; W^.Token := Token;
   { the script may drop the buffer while the wait goes on: its bytes go, and no other block takes this one's address,
@@ -475,9 +513,22 @@ begin
   M := Mailbox;
   if (TimeoutMs > 0) and not SharedAsyncNotified then AWait(M^.Event, TimeoutMs);
   EnterCriticalSection(WaitLock);
-  SetLength(Result, M^.DoneCount);
-  for I := 0 to M^.DoneCount - 1 do Result[I] := M^.Done[I];
-  M^.DoneCount := 0;
+  try
+    SetLength(Result, M^.DoneCount);
+    for I := 0 to M^.DoneCount - 1 do Result[I] := M^.Done[I];
+  finally
+    LeaveCriticalSection(WaitLock);
+  end;
+end;
+
+procedure SharedAsyncTaken(Count: Integer);
+var M: PMailbox; I: Integer;
+begin
+  M := MyMailbox;
+  if (M = nil) or (Count = 0) then Exit;
+  EnterCriticalSection(WaitLock);
+  Dec(M^.DoneCount, Count);
+  for I := 0 to M^.DoneCount - 1 do M^.Done[I] := M^.Done[I + Count];
   LeaveCriticalSection(WaitLock);
 end;
 
@@ -504,18 +555,21 @@ begin
   if MyMailbox = nil then Exit;
   N := 0;
   EnterCriticalSection(WaitLock);
-  P := WaitHead;
-  while P <> nil do
-  begin
-    if (P^.Mailbox = MyMailbox) and (InterlockedCompareExchange(P^.Block^.RefCount, 0, 0) = 0) then
+  try
+    P := WaitHead;
+    while P <> nil do
     begin
-      if N = Length(Result) then SetLength(Result, N * 2 + 8);
-      Result[N] := P^.Token;
-      Inc(N);
+      if (P^.Mailbox = MyMailbox) and (InterlockedCompareExchange(P^.Block^.RefCount, 0, 0) = 0) then
+      begin
+        if N = Length(Result) then SetLength(Result, N * 2 + 8);
+        Result[N] := P^.Token;
+        Inc(N);
+      end;
+      P := P^.Next;
     end;
-    P := P^.Next;
+  finally
+    LeaveCriticalSection(WaitLock);
   end;
-  LeaveCriticalSection(WaitLock);
   SetLength(Result, N);
 end;
 
@@ -524,34 +578,37 @@ var P, Nx: PWaiter; M: PMailbox;
 begin
   Result := 0;
   EnterCriticalSection(WaitLock);
-  P := WaitHead;
-  while (P <> nil) and ((Count < 0) or (Result < Count)) do
-  begin
-    Nx := P^.Next;
-    if (P^.Block = Block) and (P^.ByteIndex = ByteIndex) then
+  try
+    P := WaitHead;
+    while (P <> nil) and ((Count < 0) or (Result < Count)) do
     begin
-      if P^.Mailbox <> nil then
+      Nx := P^.Next;
+      if (P^.Block = Block) and (P^.ByteIndex = ByteIndex) then
       begin
-        { an async waiter: hand its token to the owning thread }
-        M := P^.Mailbox;
-        if M^.DoneCount = Length(M^.Done) then SetLength(M^.Done, M^.DoneCount * 2 + 8);
-        M^.Done[M^.DoneCount] := P^.Token;
-        Inc(M^.DoneCount);
-        RTLEventSetEvent(M^.Event);
-        if M^.AlsoWakes <> nil then RTLEventSetEvent(M^.AlsoWakes);
-        FreeAsyncWaiter(P);
-      end
-      else
-      begin
-        Unlink(P);
-        P^.Notified := True;
-        RTLEventSetEvent(P^.Event);
+        if P^.Mailbox <> nil then
+        begin
+          { an async waiter: hand its token to the owning thread }
+          M := P^.Mailbox;
+          { SharedWaitAsyncAdd made the place }
+          M^.Done[M^.DoneCount] := P^.Token;
+          Inc(M^.DoneCount);
+          RTLEventSetEvent(M^.Event);
+          if M^.AlsoWakes <> nil then RTLEventSetEvent(M^.AlsoWakes);
+          FreeAsyncWaiter(P);
+        end
+        else
+        begin
+          Unlink(P);
+          P^.Notified := True;
+          RTLEventSetEvent(P^.Event);
+        end;
+        Inc(Result);
       end;
-      Inc(Result);
+      P := Nx;
     end;
-    P := Nx;
+  finally
+    LeaveCriticalSection(WaitLock);
   end;
-  LeaveCriticalSection(WaitLock);
 end;
 
 { this thread's mailbox goes, with its async waiters still in the list (their promises are the ending engine's) }
