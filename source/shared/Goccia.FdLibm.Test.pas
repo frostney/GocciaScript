@@ -12,7 +12,12 @@ program Goccia.FdLibm.Test;
   computed in Extended precision (the x87's 64-bit significand, accurate to
   about 0.001 ulp of a double here) instead, and the distance from glibc is
   only reported. fdlibm's cosh, sinh and tanh combine exp or expm1 with
-  further rounded operations and so exceed 1 ulp; their bound says so. }
+  further rounded operations and so exceed 1 ulp; their bound says so.
+
+  glibc 2.39's cos and tan are 8 and 14 ulp from the true value at
+  6381956970095103 * 2^797, the hardest number for argument reduction. So
+  that number is not among the special values: a test of its own, on every
+  platform, compares it with the true values' nearest Doubles. }
 
 {$I Goccia.inc}
 { the xorshift generator and the ulp distances wrap }
@@ -213,8 +218,7 @@ begin
   AddSpecialPair(Bits($413921FB54442D18)); { 2^19 * pi/2 }
   AddSpecialPair(Bits($413921FB54442D19));
   AddSpecialPair(Bits($4139220000000000));
-  AddSpecialPair(6381956970095103.0 * 1024.0); { a hard case for reduction }
-  AddSpecialPair(5.319372648326541e+255);
+  AddSpecialPair(6381956970095103.0 * 1024.0);
   AddSpecialPair(1.4e-45);
   AddSpecialPair(Bits($3E30000000000000)); { 2^-28 }
   AddSpecialPair(Bits($3E40000000000000)); { 2^-27 }
@@ -813,6 +817,46 @@ begin
 end;
 {$IFEND}
 
+type
+  TFdLibmReductionTests = class(TTestSuite)
+  private
+    procedure CheckBits(const AName: string; const AValue: Double;
+      const AExpected: UInt64);
+    procedure TestHardestReduction;
+  public
+    procedure SetupTests; override;
+  end;
+
+procedure TFdLibmReductionTests.SetupTests;
+begin
+  Test('sin, cos and tan of the number nearest a multiple of pi/2',
+    TestHardestReduction);
+end;
+
+procedure TFdLibmReductionTests.CheckBits(const AName: string;
+  const AValue: Double; const AExpected: UInt64);
+begin
+  Expect<string>(AName + ' ' + IntToHex(DoubleToBits(AValue), 16)).ToBe(
+    AName + ' ' + IntToHex(AExpected, 16));
+end;
+
+{ No Double beyond pi/4 lies nearer to a multiple of pi/2: it is 4.7e-19 away.
+  The expected values are the nearest Doubles to the true ones. }
+procedure TFdLibmReductionTests.TestHardestReduction;
+var
+  X: Double;
+begin
+  { 6381956970095103 * 2^797 = 5.319372648326541e+255, in bits because FPC
+    3.3.1+25 reads the decimal as the Double below it }
+  X := BitsToDouble($7506AC5B262CA1FF);
+  CheckBits('sin(x)', FdlibmSin(X), $3FF0000000000000);
+  CheckBits('cos(x)', FdlibmCos(X), UInt64($BC214AE72E6BA22F));
+  CheckBits('tan(x)', FdlibmTan(X), UInt64($C3BD9BA9A7975636));
+  CheckBits('sin(-x)', FdlibmSin(-X), UInt64($BFF0000000000000));
+  CheckBits('cos(-x)', FdlibmCos(-X), UInt64($BC214AE72E6BA22F));
+  CheckBits('tan(-x)', FdlibmTan(-X), $43BD9BA9A7975636);
+end;
+
 begin
   { the engine's floating-point environment: IEEE results, no traps }
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow,
@@ -821,6 +865,8 @@ begin
   FillSpecialValues;
   {$ENDIF}
   TestRunnerProgram.AddSuite(TFdLibmTests.Create('FdLibm'));
+  TestRunnerProgram.AddSuite(
+    TFdLibmReductionTests.Create('FdLibm argument reduction'));
   TestRunnerProgram.Run;
 
   ExitCode := TestResultToExitCode;
