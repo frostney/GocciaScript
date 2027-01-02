@@ -1631,7 +1631,8 @@ begin
   end
   else
   begin
-    Ok := CallValue(H, VUndefined, @V, 1, R);
+    { a built-in meets no call or back edge: a refusal of the memory limit, or a spent limit, stops it here }
+    Ok := PollInterrupt and CallValue(H, VUndefined, @V, 1, R);
     if not Ok then R := TakePending;
     Cap := VA(RootAt(TempTop - 2))^.Data[3];
     CapSettle(Cap, Ord(not Ok), R);
@@ -1645,6 +1646,16 @@ procedure RunThenableJob(P, Thenable, Then_: TValue);
 var Fns: array[0..1] of TValue; R, E: TValue;
 begin
   PushRoot(Thenable); PushRoot(Then_);
+  { a promise's own then meets no call or back edge: a refusal of the memory limit rejects P in its place }
+  PushRoot(P);
+  if not PollInterrupt then
+  begin
+    RejectPromise(RootAt(TempTop - 1), TakePending);
+    PopRoots(3);
+    Exit;
+  end;
+  P := RootAt(TempTop - 1);
+  PopRoots(1);
   MakeResolvingFunctions(P, Fns[0], Fns[1]);
   PushRoot(Fns[0]); PushRoot(Fns[1]);
   Fns[0] := RootAt(TempTop - 2); Fns[1] := RootAt(TempTop - 1);
@@ -1710,7 +1721,10 @@ begin
           { in the async context it was queued in }
           PushRoot(AsyncCtx);
           AsyncCtx := B;
-          Result := CallValue(A, VUndefined, nil, 0, R);
+          { a built-in that the script queued, as a built-in handler. The engine's own look at the limits themselves,
+            an import to reject its promise (EnqueueCallbackIn) }
+          Result := ((C = VTrue) or not (ObjOf(A)^.OKind in [okNative, okProxy, okBound]) or PollInterrupt) and
+            CallValue(A, VUndefined, nil, 0, R);
           AsyncCtx := RootAt(TempTop - 1);
           PopRoots(1);
           if not Result and not Aborting and IsNoFailure(Pending) then
@@ -2275,7 +2289,7 @@ end;
 
 procedure EnqueueCallbackIn(F, Ctx: TValue);
 begin
-  EnqueueJob(jkCallback, F, Ctx, VUndefined);
+  EnqueueJob(jkCallback, F, Ctx, VTrue);
 end;
 
 procedure ResolvePendingPromise(P, V: TValue);

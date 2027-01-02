@@ -5,6 +5,8 @@ features: [Intl]
 
 const isIntl = typeof Intl !== "undefined";
 const hasFullICU = isIntl && new Intl.NumberFormat("en-US").format(NaN) === "NaN";
+// without ICU a number has no locale's format
+const hasLocaleFormats = isIntl && new Intl.NumberFormat("en-US").format(1234) === "1,234";
 
 describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatRangeToParts", () => {
   test("formatRangeToParts is exposed", () => {
@@ -64,5 +66,13 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatRangeToParts", () => {
       expect(infinite.length).toBe(1);
       expect(infinite[0].type).toBe("infinity");
     }
+  });
+
+  test.runIf(hasLocaleFormats)("formatRangeToParts gives equal ends of a percent range the percentage once", () => {
+    expect(new Intl.NumberFormat("en", { style: "percent" }).formatRangeToParts(3, 3)).toEqual([
+      { type: "approximatelySign", value: "~", source: "shared" },
+      { type: "integer", value: "300", source: "shared" },
+      { type: "percentSign", value: "%", source: "shared" },
+    ]);
   });
 });
