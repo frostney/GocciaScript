@@ -778,7 +778,12 @@ begin
     Exit;
   end;
   try
-    AOption.Apply(AEntry.Value);
+    { The option only counts a definition that is read again, and refuses a
+      text that its list would change. }
+    if AEntry.Key = CONFIG_KEY_READ_AGAIN_FROM_CONFIG then
+      AOption.Apply(ToWellFormedUTF16(AEntry.Value))
+    else
+      AOption.Apply(AEntry.Value);
   except
     on E: TCLIUsageError do
       raise;
@@ -804,7 +809,11 @@ begin
 
     Effective := EffectiveConfigEntries(AEntries, Option);
     for J := 0 to High(Effective) do
+    begin
+      { one of these can come later in AEntries, unchecked so far }
+      CheckConfigEntry(Effective[J], Option);
       ApplyConfigEntry(Effective[J], Option);
+    end;
     { Cleared, by an empty array for one: present, without a value. }
     if (Option is TRepeatableOption) and (Length(Effective) = 0) then
       Option.MarkPresent;

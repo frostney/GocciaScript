@@ -728,7 +728,7 @@ scripts/engine/unit-fpc.sh engine \
   -obuild/collection-no-memory-test scripts/engine/collection-no-memory-test.pas
 export GOCCIA_NURSERY_KB=64 GOCCIA_GC_VERIFY=1
 # a case each, side by side
-seq 0 9 | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
+seq 0 10 | GOCCIA_JIT=0 xargs -P "$(nproc)" -I '{}' timeout 600 build/collection-no-memory-test '{}'
 # what the JIT keeps outside the heap
 timeout 120 build/collection-no-memory-test 6
 STEP

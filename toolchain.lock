@@ -2,8 +2,8 @@
 # Every workflow's frostney/fpc-toolchain action installs it, lwpt compiles with the fpc on
 # PATH, and `sh install.sh --lock toolchain.lock --default` puts this build there (docs/build-system.md, Prerequisites).
 # Moving to another build audits the Win32 SafeSEH manifest again (docs/contributing/win32-safeseh.md).
-# identity is what `fpc -iW` prints; the release tag is the same with -b (3.3.1+25 = tag 3.3.1-b25).
+# identity is what `fpc -iW` prints; the release tag is the same with -b (3.3.1+26 = tag 3.3.1-b26).
 repo = frostney/fpc-toolchain
-identity = 3.3.1+25
+identity = 3.3.1+26
 # sha256 of the release's SHA256SUMS asset, which `install.sh --lock` checks the release against (the action does not)
-sha256sums = 183f047fd25fb1674f4247a92bb3558b1cd572949ff77a068270c045b3303dad
+sha256sums = 6f42f29e9641364464e0dc9b0aeb3224ce5482f4b50157272667713767df54e0

@@ -472,6 +472,13 @@ for kind in pass broken; do
     fails=$((fails + 1))
   fi
 done
+# the sweep takes a refused test's error with or without a line of the file, as either can be right there. Where the
+# file's own code is what the limit refuses, far above the set-up's need, the error names its line
+printf '%s\n' 'test("t", () => {' '  const few = [1, 2, 3];' '  few.push(new Array(4000000).fill(0));' '});' > "$D/reason-line.test.js"
+got=$(timeout 20 "$ENGINE" --max-memory=16MiB --test "$D/reason-line.test.js" 2>&1); rc=$?
+if ! { in_test "$rc $got" && [[ $got =~ reason-line\.test\.js:3:[0-9]+\) ]]; }; then
+  echo "FAIL mem-test-reason-line (--max-memory=16MiB --test): exit $rc, output: $got"; fails=$((fails + 1))
+fi
 # a test whose promise never settles fails alone, once nothing is left to run, and the suites finish with the report
 printf '%s\n' 'test("pending", () => new Promise(() => {}));' > "$D/reason-pending.test.js"
 got=$(timeout 20 "$ENGINE" --test "$D/reason-pending.test.js" 2>&1); rc=$?
