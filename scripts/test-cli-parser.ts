@@ -19623,7 +19623,7 @@ const work = (text) => {
       // #4191: a return type with a line break after such a word is read once
       // to learn whether a '=>' ends it. Before, each level read all the levels
       // in it twice, and 22 of them took 13 s. One read of the larger size
-      // takes 1.0 to 1.1 times as many instructions as eight of the smaller.
+      // takes 0.9 to 1.6 times as long as eight of the smaller on x86_64 Linux.
       ...["keyof", "unique", "readonly", "q is", "asserts q is"].map((word) =>
         [`return types with a line break after '${word}'`, 50, false, { before: `${names}const g = `, open: `(q): ${word}\n { [(`, inner: "1", close: `)]: 1 }${word === "readonly" ? "[]" : ""} => 1`, after: ";\n" }]),
       ["return types with a line break after 'infer'", 50, false, { before: `${names}const g = `, open: "(q): a extends infer\n U ? { [(", inner: "1", close: ")]: 1 } : 2 => 1", after: ";\n" }],
