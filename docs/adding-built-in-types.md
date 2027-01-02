@@ -138,6 +138,38 @@ Rules the natives follow:
 - **One native, several methods.** `NewNativeFunctionData` stores a small integer in the function, which the native reads from `NativeData`.
 - **Loops the script sizes.** A loop that runs as often as a script-controlled length says, without calls or back edges, polls `PollInterrupt` each step so timeouts and the memory limit still apply.
 
+### Arguments and bytes
+
+```pascal
+{ repeat(text, times) }
+function Foo_Repeat(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Text: UnicodeString; Times: Int64;
+begin
+  if not StrArg(Args, Argc, 1, Text) then Exit(False);
+  if not IntArg(Args, Argc, 2, 1, Times) then Exit(False);
+  ...
+```
+
+A native does not declare readers of its own. `Goccia.NativeArguments` has them, and they come in two kinds.
+
+The first kind reads what a script passed. It converts as ECMA-262 does, so it can run the script's `valueOf`, collect and throw:
+
+| Reader | Left out | `undefined` | `NaN` | An object with `valueOf` |
+|--------|----------|-------------|-------|--------------------------|
+| `Arg`, the value as it is | `undefined` | `undefined` | `NaN` | the object |
+| `NumArg` | `NaN` | `NaN` | `NaN` | what `valueOf` returns, as a number |
+| `IntArg`, without a fraction | the default the caller gives | that default | 0 | the same, truncated |
+| `StrArg` | `'undefined'` | `'undefined'` | `'NaN'` | its `toString`'s text |
+
+The second kind, `ArgNum`, `ArgInt`, `ArgStr` and `ArgFlag`, reads what a prelude passed. It converts nothing and never fails: a value of another type is 0, `''` or `False`.
+
+Bytes go in and out through two pairs of functions:
+
+| To | Call | |
+|----|------|---|
+| make a typed array or an `ArrayBuffer` from bytes | `NewTypedArrayOf` (`NewUint8Array` for the common one), `NewArrayBufferOf` (`Goccia.TypedArrays`) | They reserve the memory first and answer with a `RangeError` when it does not fit the limit |
+| read the bytes of an `ArrayBuffer`, a typed array or a `DataView` | `ReadBytesOf`, `CopyBytesOf` (`Goccia.Typed`) | `ReadBytesOf`'s pointer is right until the next allocation. `CopyBytesOf` gives a copy that stays |
+
 ### Write the Init procedure
 
 The Init procedure builds the prototype and constructor on the running realm's global object:
@@ -344,7 +376,7 @@ none of them.
      end;
      ```
 
-   - **Host prelude.** Add a `CallPrelude('<goccia:foo>', FooSrc, pkBuiltins, Base, 3, R, Err)` to the chain in `InstallHostGlobals` (in `CallWebPreludes` for a web global, which every realm of the host's has), at the point in the install order where what it uses exists. The kind is `pkBuiltins` for a prelude that defines built-in objects of the language, the web platform or the host, and `pkLibrary` for the source of a library module, such as `node:async_hooks` or `goccia:test`, whose classes are ordinary classes (`TPreludeKind` in `Goccia.Instructions`): only a `pkBuiltins` prelude's private fields count as internal slots, which `structuredClone` refuses (Step 3). Host preludes take `(G, n, shared)`: the global object, the host's natives (`HostNatives`, where a new native is one more `DefineNative` line) and the preludes' shared internals. A global it installs is added to `shared.runtimeGlobals`, which the `runtimeGlobals` list on the `Goccia` global reports; a module is registered as `shared.hostModules['goccia:foo'] = () => exports`.
+   - **Host prelude.** Add a `CallPrelude('<goccia:foo>', FooSrc, pkBuiltins, Base, 3, R, Err)` to the chain in `InstallHostGlobals` (in `CallWebPreludes` for a web global, which every realm of the host's has), at the point in the install order where what it uses exists. The kind is `pkBuiltins` for a prelude that defines built-in objects of the language, the web platform or the host, and `pkLibrary` for the source of a library module, such as `node:async_hooks` or `goccia:test`, whose classes are ordinary classes (`TPreludeKind` in `Goccia.Instructions`): only a `pkBuiltins` prelude's private fields count as internal slots, which `structuredClone` refuses (Step 3). Host preludes take `(G, n, shared)`: the global object, the host's natives (`HostNatives`, where a new native is one more `DefineNative` line) and the preludes' shared internals. A global it installs is added to `shared.runtimeGlobals`, which the `runtimeGlobals` list on the `Goccia` global reports; a module is registered as `shared.hostModules['goccia:foo'] = () => exports` ([Adding a `goccia:` Module](adding-host-modules.md) does it step by step).
 
 5. Build. The build compiles each program once, runs it to snapshot the preludes it compiles (`Goccia.Snapshot`, `scripts/hooks/prelude-snapshot.pas`) and compiles it again with their bytecode embedded, so start-up does not parse them. `CompilePrelude` takes a snapshot entry only while the prelude's source still matches it, and otherwise parses the source.
 

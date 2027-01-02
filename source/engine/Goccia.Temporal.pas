@@ -23,7 +23,7 @@ function TemporalInternals: TValue;
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Classes, Goccia.BigInteger, Goccia.Instructions, Goccia.VM, Goccia.BigIntV,
+  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Classes, Goccia.BigInteger, Goccia.Instructions, Goccia.NativeArguments, Goccia.VM, Goccia.BigIntV,
   Goccia.Snapshot, Goccia.Temporal.Utils, Goccia.Temporal.Calendar, Goccia.Temporal.TimeZone,
   Goccia.Temporal.TimeZoneData, Goccia.EngineFault, Goccia.LazySetup,
   Goccia.ThreadState, Goccia.ProcessEncoding;
@@ -186,7 +186,7 @@ var Op: Integer; Cal: string; D: TTemporalDateRecord; Info: TTemporalCalendarDat
   Era: string; EraYear: Integer; HasEra: Boolean;
   function IArg(K: Integer): Int64;
   begin
-    if (K <= Argc) and IsNumber(Args[K]) then Result := Trunc(NumOf(Args[K])) else Result := 0;
+    Result := ArgInt(Args, Argc, K);
   end;
   function BArg(K: Integer): Boolean;
   begin
@@ -194,7 +194,7 @@ var Op: Integer; Cal: string; D: TTemporalDateRecord; Info: TTemporalCalendarDat
   end;
   function SArg(K: Integer): string;
   begin
-    if (K <= Argc) and IsString(Args[K]) then Result := string(StrToUnicode(StrOf(Args[K]))) else Result := '';
+    Result := ArgStr(Args, Argc, K);
   end;
   procedure Triple(const R: TTemporalDateRecord);
   begin

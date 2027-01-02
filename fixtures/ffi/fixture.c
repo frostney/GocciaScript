@@ -1504,11 +1504,19 @@ static void ffi_run_stack_call(uint32_t high, uint32_t low) {
 
 // Without `guarded`, other memory of the program's lies directly below the
 // stack, so that nothing tells where the stack ends.
+//
+// AWAY bytes of unused addresses lie on each side of that, for the memory-safety
+// job: Valgrind takes a move of the stack pointer by up to 2,000,000 bytes
+// (--max-stackframe) for a large frame instead of a switch to another stack, and
+// then reports errors where there are none.
 static bool ffi_run_on_another_stack(ffi_stack_call* call, int32_t size, bool guarded) {
-  enum { BELOW = 65536 };
+  enum { BELOW = 65536, AWAY = 4 << 20 };
   size_t mapped = BELOW + (size_t)size;
-  char* memory = mmap(NULL, BELOW + mapped, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  if (memory == MAP_FAILED) return false;
+  size_t reserved = AWAY + BELOW + mapped + AWAY;
+  char* all = mmap(NULL, reserved, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  char* memory;
+  if (all == MAP_FAILED) return false;
+  memory = all + AWAY;
   if (!guarded && mprotect(memory, BELOW, PROT_READ)) return false;
   if (mprotect(memory + BELOW, mapped, PROT_READ | PROT_WRITE)) return false;
   if (guarded && mprotect(memory + BELOW, BELOW, PROT_NONE)) return false;
@@ -1519,7 +1527,7 @@ static bool ffi_run_on_another_stack(ffi_stack_call* call, int32_t size, bool gu
   makecontext(&call->here, (void (*)(void))ffi_run_stack_call, 2,
     (uint32_t)((uint64_t)(uintptr_t)call >> 32), (uint32_t)(uintptr_t)call);
   swapcontext(&call->back, &call->here);
-  munmap(memory, BELOW + mapped);
+  munmap(all, reserved);
   return true;
 }
 #endif

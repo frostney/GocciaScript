@@ -1395,7 +1395,6 @@ end;
 
 { V as a loader's answer, a promise not among them; False with a TypeError pending }
 function ReadModuleAnswer(V: TValue; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
-var P: PByte; N: Int64;
 begin
   Result := True;
   AAnswer := Default(TGocciaModuleProviderAnswer);
@@ -1405,12 +1404,7 @@ begin
     AAnswer.Kind := mpaSource;
     AAnswer.Source := StrToUnicode(StrOf(V));
   end
-  else if IsObject(V) and (ReadBytesOf(V, P, N) = brRead) then
-  begin
-    AAnswer.Kind := mpaBytecode;
-    SetLength(AAnswer.Bytecode, N);
-    if N > 0 then Move(P^, AAnswer.Bytecode[0], N);
-  end
+  else if CopyBytesOf(V, AAnswer.Bytecode) = brRead then AAnswer.Kind := mpaBytecode
   else
     Result := ThrowTypeError('A module loader answers with source text, bytes, undefined or a promise of one of them');
 end;

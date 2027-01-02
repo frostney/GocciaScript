@@ -124,6 +124,7 @@ uses
   Goccia.Promise,
   Goccia.RegExpV,
   Goccia.ThreadState,
+  Goccia.NativeArguments,
   Goccia.VM,
   Goccia.Weak;
 
@@ -162,11 +163,6 @@ var
   { the last engine number given (LzSerial), in every thread: 64 bits, so that it never comes round to 0, the
     number of no engine (Default(TLazyHold)), or to a number given before }
   LzSerials: Int64 = 0;
-
-function Arg(AArgs: PValue; AArgc, I: Integer): TValue; inline;
-begin
-  if I <= AArgc then Result := AArgs[I] else Result := VUndefined;
-end;
 
 procedure Fault(const AMsg: UnicodeString);
 begin

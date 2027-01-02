@@ -15,17 +15,12 @@ procedure InitShadowRealm;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.ObjModel, Goccia.Promise,
+  SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.NativeArguments, Goccia.VM, Goccia.Eval, Goccia.ObjModel, Goccia.Promise,
   Goccia.LazySetup, Goccia.NumberBits, Goccia.ThreadState;
 
 threadvar
   ShadowRealmProto: TValue;
   RealmKey: PStr;   { the [[ShadowRealm]] internal slot: the realm's index }
-
-function Arg(Args: PValue; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
 
 { ValidateShadowRealmObject: R the realm of the ShadowRealm object V }
 function ThisRealm(V: TValue; var R: Integer): Boolean;

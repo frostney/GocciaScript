@@ -135,7 +135,8 @@ def follow(page, package, without):
         print(f"{page.relative_to(ROOT)}: all of its commands are left out")
         return None
 
-    with tempfile.TemporaryDirectory(prefix="goccia-guide-") as directory:
+    # Windows does not remove a directory that a running process is in, and a compiler can leave one behind for a while
+    with tempfile.TemporaryDirectory(prefix="goccia-guide-", ignore_cleanup_errors=WINDOWS) as directory:
         directory = Path(directory)
         shutil.copytree(package, directory / "libgoccia", symlinks=True)
         # the program that the page tells you to save

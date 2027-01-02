@@ -40,7 +40,7 @@ function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue; Rules: TCaseMap
 implementation
 
 uses
-  Goccia.NumericText, Goccia.ObjModel, Goccia.BigInteger, Goccia.BigIntV, Goccia.UnicodeNormalization, Goccia.Error.Messages
+  Goccia.NativeArguments, Goccia.NumericText, Goccia.ObjModel, Goccia.BigInteger, Goccia.BigIntV, Goccia.UnicodeNormalization, Goccia.Error.Messages
   {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, Goccia.FdLibm, Goccia.NumberExponentiation,
   Goccia.NumberBits, Goccia.ThreadState;
 
@@ -57,11 +57,6 @@ end;
 type
   TArgs = PValue;
 
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
-
 function ThisObj(Args: TArgs): PObj; inline;
 begin
   Result := ObjOf(Args[0]);
@@ -70,50 +65,6 @@ end;
 function NewObjWithProto(Proto: TValue): TValue;
 begin
   Result := MkPtr(NewPlainObject(Proto, 4));
-end;
-
-{ Convert argument I to a String and store it in Args[I] when present, so the
-  value stack keeps it rooted across any later conversion or allocation (as
-  ThisStr keeps Args[0]); a missing argument yields the permanent 'undefined' atom. }
-function StrArg(Args: TArgs; Argc, I: Integer; var S: PStr): Boolean; inline;
-var V: TValue;
-begin
-  if I <= Argc then
-  begin
-    if IsString(Args[I]) then begin S := StrOf(Args[I]); Exit(True); end;
-    if not ToStringV(Args[I], V) then Exit(False);
-    Args[I] := V;
-    S := StrOf(V);
-    Exit(True);
-  end;
-  S := AtomOf('undefined');
-  Result := True;
-end;
-
-function NumArg(Args: TArgs; Argc, I: Integer; var D: Double): Boolean; inline;
-var V: TValue;
-begin
-  V := Arg(Args, Argc, I);
-  if IsInt(V) then begin D := IntOf(V); Exit(True); end;
-  if IsDouble(V) then begin D := DoubleOf(V); Exit(True); end;
-  Result := ToNumberV(V, D);
-end;
-
-function IntArgWithNaN(Args: TArgs; Argc, I: Integer; Default, NaNVal: Int64; var R: Int64): Boolean;
-var D: Double;
-begin
-  if (I > Argc) or (Args[I] = VUndefined) then begin R := Default; Exit(True); end;
-  if not NumArg(Args, Argc, I, D) then Exit(False);
-  if IsNaN(D) then R := NaNVal
-  else if D > 9e15 then R := High(Int32)
-  else if D < -9e15 then R := Low(Int32)
-  else R := Trunc(D);
-  Result := True;
-end;
-
-function IntArg(Args: TArgs; Argc, I: Integer; Default: Int64; var R: Int64): Boolean; inline;
-begin
-  Result := IntArgWithNaN(Args, Argc, I, Default, 0, R);
 end;
 
 function IsArrayValue(V: TValue): Boolean; inline;

@@ -55,7 +55,7 @@ threadvar
 implementation
 
 uses
-  Goccia.Builtins2, Goccia.Promise, Goccia.ThreadCleanupRegistry,
+  Goccia.NativeArguments, Goccia.Builtins2, Goccia.Promise, Goccia.ThreadCleanupRegistry,
   Goccia.NumberBits, Goccia.ThreadState, Goccia.TimingUtils;
 
 threadvar
@@ -71,11 +71,6 @@ threadvar
 
 type
   TArgs = PValue;
-
-function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
-begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
 
 function IsSharedBuffer(V: TValue): Boolean;
 begin

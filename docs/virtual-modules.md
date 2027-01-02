@@ -4,7 +4,8 @@
 Virtual modules let a host supply ECMAScript modules without writing them to
 the ambient filesystem. Use them for host-provided application dependencies;
 use global injection only when application code must consume an implicit
-global binding.
+global binding. A module that belongs to the engine itself is a
+[`goccia:` module](adding-host-modules.md) instead.
 
 Virtual modules use the ordinary module loader. Static and dynamic imports,
 import attributes, Import Bytes, source and defer phases, relative imports,
