@@ -610,7 +610,7 @@ const
     '    webIDL(Headers, [''append'', ''delete'', ''get'', ''getSetCookie'', ''has'', ''set'', ''forEach'', ''entries'', ''keys'', ''values'']);'#10 +
     '    // what console.js prints for a Headers: each name once, in the order it first came, with its values joined with'#10 +
     '    // '', '', as Node''s util.inspect.custom of Headers prints them (console.js''s VIEW_HEADERS)'#10 +
-    '    if (shared.consoleView !== undefined) shared.consoleView(isHeadersObject, (h) => [2, combinedList(headersList(h))]);'#10 +
+    '    if (shared.consoleView !== undefined) shared.consoleView(''Headers'', isHeadersObject, (h) => [2, combinedList(headersList(h))]);'#10 +
     ''#10 +
     '    // ---------------- Response ----------------'#10 +
     '    // a body: its bytes and the content type it implies. A response''s bytes are a copy of its own. A request''s (sent)'#10 +
