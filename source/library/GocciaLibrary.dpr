@@ -483,7 +483,10 @@ var
   Texts: TGocciaErrorTextValues;
 begin
   Texts := Default(TGocciaErrorTextValues);
-  Texts[etMessage] := UnicodeString(AException.ClassName + ': ' + AException.Message);
+  if AException is EStackWithoutEnd then
+    Texts[etMessage] := StackWithoutEndText
+  else
+    Texts[etMessage] := UnicodeString(AException.ClassName + ': ' + AException.Message);
   Result := NewError(AStatus, Texts, 0, 0, Default(TGocciaHandle));
 end;
 
@@ -1081,6 +1084,30 @@ begin
   Config.MaxFileEntries := AMaxEntries;
 end;
 
+{ ---- the host's code ---- }
+
+type
+  ECallOrder = class(Exception);
+
+{ Around every callback of the host's. The host can suspend a callback and use the library on another stack meanwhile.
+  What the engine has for its calls is a stack too, so when the callback goes on before those calls have ended, their
+  part of it is on top, and nothing can put that right. }
+function LeaveToHost: Integer;
+begin
+  Result := CallDepth;
+  LeaveGocciaFloatingPointScope(HostSettings);
+end;
+
+procedure ReturnFromHost(const ACallDepth: Integer);
+var
+  Own: TGocciaFloatingPointState;
+begin
+  EnterGocciaFloatingPointScope(Own);
+  if CallDepth <> ACallDepth then
+    AbortOnEngineFault(FAULT_SITE, ECallOrder.Create(
+      'a callback returned before a later call of its thread, on another stack, had ended'));
+end;
+
 { ---- the callbacks of an engine ---- }
 
 procedure CleanUpHostCallback(AData: Pointer);
@@ -1088,7 +1115,7 @@ var
   Callback: THostCallback;
   CleanUp: TGocciaLibraryCleanUp;
   Data: Pointer;
-  Own: TGocciaFloatingPointState;
+  Depth: Integer;
 begin
   Callback := THostCallback(AData);
   CleanUp := Callback.CleanUp;
@@ -1096,9 +1123,9 @@ begin
   Callback.Free;
   if not Assigned(CleanUp) then
     Exit;
-  LeaveGocciaFloatingPointScope(HostSettings);
+  Depth := LeaveToHost;
   CleanUp(Data);
-  EnterGocciaFloatingPointScope(Own);
+  ReturnFromHost(Depth);
 end;
 
 procedure DropHold(const AEngine: TGocciaEngineObject; const ACallback: THostCallback);
@@ -1172,7 +1199,7 @@ procedure CallCallback(const AEngine: TGocciaEngineObject; const AKind: THostCal
 var
   Callback: THostCallback;
   Code: THostCode;
-  Own: TGocciaFloatingPointState;
+  Depth: Integer;
   Error: PErrorRecord;
   Status: TGocciaLibraryStatus;
 begin
@@ -1180,9 +1207,9 @@ begin
   Inc(Callback.Holds);
   Error := nil;
   AEngine.Table.BeginHostCode(Code);
-  LeaveGocciaFloatingPointScope(HostSettings);
+  Depth := LeaveToHost;
   Status := ACall(Callback, @Error);
-  EnterGocciaFloatingPointScope(Own);
+  ReturnFromHost(Depth);
   AEngine.Table.EndHostCode(Code);
   DropHold(AEngine, Callback);
   if (Status <> GOCCIA_OK) and ((Status <> GOCCIA_THROWN) or (AKind <> hcConsole)) then
@@ -1290,10 +1317,15 @@ var
   Fresh: THostCallback;
 begin
   Fresh := NewCallback(@ACallback, AData, ACleanUp);
-  if @ACallback <> nil then
-    AEngine.Engine.OnUnhandledRejection := AEngine.Rejected
-  else
-    AEngine.Engine.OnUnhandledRejection := nil;
+  try
+    if @ACallback <> nil then
+      AEngine.Engine.OnUnhandledRejection := AEngine.Rejected
+    else
+      AEngine.Engine.OnUnhandledRejection := nil;
+  except
+    Fresh.Free;
+    raise;
+  end;
   SetCallback(AEngine, hcRejection, Fresh);
 end;
 
@@ -2039,7 +2071,7 @@ procedure CallHost(const AValues: IGocciaValues; AData: Pointer; const AThis: TG
   const AArgs: array of TGocciaHandle; var ARes: TGocciaHandle);
 var
   Target: THostFunction;
-  Own: TGocciaFloatingPointState;
+  Depth: Integer;
   Arguments: PGocciaLibraryValue;
   Error: PErrorRecord;
   Status: TGocciaLibraryStatus;
@@ -2049,9 +2081,9 @@ begin
   if Length(AArgs) > 0 then
     Arguments := @AArgs[0];
   Error := nil;
-  LeaveGocciaFloatingPointScope(HostSettings);
+  Depth := LeaveToHost;
   Status := Target.Callback(Target.Engine.Number, Target.Data, @AThis, Arguments, Length(AArgs), @ARes, @Error);
-  EnterGocciaFloatingPointScope(Own);
+  ReturnFromHost(Depth);
   if Status = GOCCIA_OK then
   begin
     FreeError(Error);
@@ -2069,15 +2101,15 @@ end;
 procedure CleanUpHost(AData: Pointer);
 var
   Target: THostFunction;
-  Own: TGocciaFloatingPointState;
+  Depth: Integer;
 begin
   Target := PHostFunction(AData)^;
   Dispose(PHostFunction(AData));
   if not Assigned(Target.CleanUp) then
     Exit;
-  LeaveGocciaFloatingPointScope(HostSettings);
+  Depth := LeaveToHost;
   Target.CleanUp(Target.Data);
-  EnterGocciaFloatingPointScope(Own);
+  ReturnFromHost(Depth);
 end;
 
 procedure DoNewFunction(const AEngine: TGocciaEngineObject; const AName: UnicodeString; const ALength: Int32;
@@ -2152,15 +2184,15 @@ type
 procedure CleanUpTied(AData: Pointer);
 var
   Tied: TTiedPointer;
-  Own: TGocciaFloatingPointState;
+  Depth: Integer;
 begin
   Tied := PTiedPointer(AData)^;
   Dispose(PTiedPointer(AData));
   if not Assigned(Tied.CleanUp) then
     Exit;
-  LeaveGocciaFloatingPointScope(HostSettings);
+  Depth := LeaveToHost;
   Tied.CleanUp(Tied.Data);
-  EnterGocciaFloatingPointScope(Own);
+  ReturnFromHost(Depth);
 end;
 
 procedure DoAttach(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue; const ATag: Pointer;
@@ -2263,6 +2295,8 @@ begin
 end;
 
 begin
+  { as Goccia.EngineSwitch does, but for every call: one without an engine can raise on a coroutine's stack too }
+  RaiseMaxFrameCount := 0;
   MakeLocks;
   VersionText := UTF8Encode(GetVersion);
 end.

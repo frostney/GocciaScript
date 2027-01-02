@@ -2127,7 +2127,7 @@ if (!canCapMemory) {
   // A length above 2**31 - 1 takes fill's sparse path, which assigns every
   // index as a property. That loop is bound only by the JS-controlled length,
   // so the deadline and the instruction budget have to reach it
-  // (PollInterrupt, docs/engine/README.md#execution-limits).
+  // (PollInterrupt, docs/engine/limits-in-built-ins.md).
   const cases: [string, string][] = [
     ["an Array", "const a = new Array(2 ** 31 + 10);\na.fill(1);\n0;\n"],
     ["an array-like", "Array.prototype.fill.call({ length: 2 ** 40 }, 1);\n0;\n"],
@@ -3198,6 +3198,38 @@ console.log(padding.byteLength);
       await assertRefusedBeforeCommitted(run, [RUNNER, "--max-memory=4MiB", "--timeout=10000", controlPath],
         `RegExp ${name} workspace refusal`);
     }
+    // The matcher's table of lazy loops (about 340 bytes for each, in a table
+    // that doubles). Both patterns are short: counted repetitions unroll them.
+    const withRoom = (roomMib: number, body: string) => `
+${ROOM_PROBE}
+const padding = new ArrayBuffer(lo - ${roomMib} * 1024 * 1024);
+${body}
+console.log(padding.byteLength);
+`;
+    const compile = (source: string) => `console.log(new RegExp(${JSON.stringify(source)}).source.length);`;
+    const argv = (script: string) => [RUNNER, "--max-memory=32MiB", "--timeout=10000", script];
+    const assertRefused = (run: PeakRssRun, label: string) => {
+      if (run.exitCode !== 1 || !run.output.includes("RangeError") ||
+          !run.output.includes("Allocation failed: GC heap size exceeds the configured memory limit"))
+        throw new Error(`${label} should report a memory-limit RangeError: ${run.output}`);
+    };
+    // The table alone is over the room, and is refused before it grows past it:
+    // unrefused it grows to 21 MiB.
+    writeFileSync(path, withRoom(8, compile("(?:a*?b){33000}")));
+    writeFileSync(controlPath, withRoom(8, ""));
+    const lazyLoops = await runWithPeakRss(argv(path));
+    assertRefused(lazyLoops, "A RegExp with many lazy loops");
+    await assertRefusedBeforeCommitted(lazyLoops, argv(controlPath), "RegExp lazy loop table refusal");
+    // The table is made first, and what the rest of the analysis makes beside it
+    // is over the room only together with it. On Linux x64 the pattern needs
+    // 22.7 MiB, and would pass from 19 MiB on if the table were not counted.
+    const starts = Array.from({ length: 100 }, (_, i) => `${String.fromCharCode(0x9c + i)}1`).join("|");
+    const beside = compile(`(?:a*?b){8200}(?:x*(?:${starts})){700}`);
+    writeFileSync(path, withRoom(21, beside));
+    assertRefused(await runWithPeakRss(argv(path)), "A RegExp whose lazy loops leave too little room for the rest");
+    writeFileSync(path, withRoom(26, beside));
+    const fitting = await runWithPeakRss(argv(path));
+    if (fitting.exitCode !== 0) throw new Error(`The same RegExp should compile with more room: ${fitting.output}`);
   } finally {
     clean(dir);
   }

@@ -193,12 +193,14 @@ begin
   Result := MkPtr(O);
 end;
 
-{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message. LimitIsError: see
-  Goccia.VM's RegExpValidateHook }
-function ValidateLiteral(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message. LimitIsError and
+  Transient: see Goccia.VM's RegExpValidateHook }
+function ValidateLiteral(const Pattern, Flags: UnicodeString; LimitIsError: Boolean;
+  out Transient: Boolean): UnicodeString;
 var C: PCompiled; Canon, Shown: UnicodeString; Refusal: ExceptClass;
 begin
   Result := '';
+  Transient := False;
   Refusal := nil;
   { the literal is created with its flags in the order dgimsuvy (opRegExp keeps them as a bitmask), so it is compiled
     and cached under that string; flags that are not each one of dgimsuvy once keep their own order, for the error }
@@ -214,6 +216,7 @@ begin
       Exit('');
     end;
   end;
+  Transient := Refusal.InheritsFrom(EOutOfMemory) or Refusal.InheritsFrom(ERegExpStackLimit);
   { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
     the order dgimsuvy: opRegExp keeps only which flags are set) }
   Shown := 'Invalid regular expression: /' + Pattern + '/';
@@ -568,7 +571,8 @@ begin
 end;
 
 { the groups object of the current match (22.2.7.2 steps 33-34): a name shared by several groups gets the
-  value of the one that participated. False with the memory limit's RangeError when a group's copy does not fit }
+  value of the one that participated. False with the memory limit's RangeError when a group's copy, or its property,
+  does not fit }
 function GroupsObject(Sc: TRegexMatcher; S: PStr; Indices: TValue; out Res: TValue): Boolean;
 var G: PObj; NG: TGocciaRegExpNamedGroups; I, K: Integer; V: TValue; Seen: array of PStr; Key: PStr;
   Dup: Boolean;
@@ -592,7 +596,12 @@ begin
       Res := VUndefined;
       Exit(False);
     end;
-    DefineOwn(RootAt(TempTop - 1), Key, V, pfDefault);
+    if not DefineOwnChecked(RootAt(TempTop - 1), Key, V, pfDefault) then
+    begin
+      PopRoots(3);
+      Res := VUndefined;
+      Exit(False);
+    end;
     if V <> VUndefined then
     begin
       SetLength(Seen, Length(Seen) + 1);
@@ -1247,17 +1256,15 @@ const
 
 { walks the replacement template: with Dest nil it only counts the result's length (Len), else it writes the
   result there (Len characters, the count a first walk gave) }
-procedure SubstituteWalk(const Rep, Subject: UnicodeString; Caps: PInteger; Base, N: Integer;
+procedure SubstituteWalk(const Rep: UnicodeString; Subject: PStr; Caps: PInteger; Base, N: Integer;
   const NG: TGocciaRegExpNamedGroups; Dest: PWideChar; out Len: Int64);
 var I, G, K, J, MS, ME: Integer; C: WideChar; Name: UnicodeString; Found: Boolean;
 
-  { Count characters of S from its 1-based index From }
-  procedure Put(const S: UnicodeString; From, Count: Integer);
+  { Count characters of the subject from its index From }
+  procedure Put(From, Count: Integer);
   begin
-    if From < 1 then begin Inc(Count, From - 1); From := 1; end;
-    if Count > Length(S) - From + 1 then Count := Length(S) - From + 1;
     if Count <= 0 then Exit;
-    if Dest <> nil then Move(S[From], Dest[Len], Count * SizeOf(WideChar));
+    if Dest <> nil then Move(StrChars(Subject)[From], Dest[Len], Count * SizeOf(WideChar));
     Inc(Len, Count);
   end;
 
@@ -1278,9 +1285,9 @@ begin
     begin
       case Rep[I + 1] of
         '$': begin PutChar('$'); Inc(I, 2); Continue; end;
-        '&': begin Put(Subject, MS + 1, ME - MS); Inc(I, 2); Continue; end;
-        '`': begin Put(Subject, 1, MS); Inc(I, 2); Continue; end;
-        '''': begin Put(Subject, ME + 1, Length(Subject) - ME); Inc(I, 2); Continue; end;
+        '&': begin Put(MS, ME - MS); Inc(I, 2); Continue; end;
+        '`': begin Put(0, MS); Inc(I, 2); Continue; end;
+        '''': begin Put(ME, Subject^.Len - ME); Inc(I, 2); Continue; end;
         '0'..'9':
           begin
             G := Ord(Rep[I + 1]) - 48;
@@ -1293,7 +1300,7 @@ begin
             if (G >= 1) and (G <= N) then
             begin
               if Caps[Base + G * 2] >= 0 then
-                Put(Subject, Caps[Base + G * 2] + 1, Caps[Base + G * 2 + 1] - Caps[Base + G * 2]);
+                Put(Caps[Base + G * 2], Caps[Base + G * 2 + 1] - Caps[Base + G * 2]);
               Inc(I, K);
               Continue;
             end;
@@ -1310,7 +1317,7 @@ begin
                 if not Found and (UnicodeString(NG[J].Name) = Name) and (Caps[Base + NG[J].Index * 2] >= 0) then
                 begin
                   G := NG[J].Index;
-                  Put(Subject, Caps[Base + G * 2] + 1, Caps[Base + G * 2 + 1] - Caps[Base + G * 2]);
+                  Put(Caps[Base + G * 2], Caps[Base + G * 2 + 1] - Caps[Base + G * 2]);
                   Found := True;
                 end;
               Inc(I, K + 2);
@@ -1324,25 +1331,65 @@ begin
   end;
 end;
 
-{ the substitution, appended to Out_; False when Out_ would pass ReplaceMaxLen (nothing appended): the result's
-  length is counted first, so an expansion past the limit allocates nothing (on a heap whose realloc copies,
-  building it piece by piece was quadratic) }
-function AppendSubstitution(var Out_: UnicodeString; const Rep, Subject: UnicodeString; Caps: PInteger;
-  Base, N: Integer; const NG: TGocciaRegExpNamedGroups): Boolean;
-var Len, Written: Int64; At: Integer;
+{ the replacements of a replace, one after the other }
+type
+  TReplacements = record
+    Text: UnicodeString;     { its first Len code units }
+    Len: Integer;
+    { room for Count more code units: where they go }
+    function Extend(Count: Integer): PWideChar;
+  end;
+
+function TReplacements.Extend(Count: Integer): PWideChar;
+begin
+  { half as much again: a text grown to each new length would be copied once per match }
+  if Count > Length(Text) - Len then SetLength(Text, Int64(Len) + Count + Len shr 1);
+  Result := PWideChar(Text) + Len;
+  Inc(Len, Count);
+end;
+
+{ the substitution, appended to Made; False when the result, which has Before code units outside Made so far, would
+  pass ReplaceMaxLen (nothing appended): the length is counted first, so an expansion past the limit allocates
+  nothing }
+function AppendSubstitution(var Made: TReplacements; Before: Integer; const Rep: UnicodeString; Subject: PStr;
+  Caps: PInteger; Base, N: Integer; const NG: TGocciaRegExpNamedGroups): Boolean;
+var Len, Written: Int64;
 begin
   SubstituteWalk(Rep, Subject, Caps, Base, N, NG, nil, Len);
-  if Int64(Length(Out_)) + Len > ReplaceMaxLen then Exit(False);
-  At := Length(Out_);
-  SetLength(Out_, At + Len);
-  if Len > 0 then SubstituteWalk(Rep, Subject, Caps, Base, N, NG, @Out_[At + 1], Written);
+  if Int64(Before) + Made.Len + Len > ReplaceMaxLen then Exit(False);
+  if Len > 0 then SubstituteWalk(Rep, Subject, Caps, Base, N, NG, Made.Extend(Len), Written);
+  Result := True;
+end;
+
+const
+  { the code units of a replace's result copied between two looks at the limits }
+  RESULT_COPY_UNITS = 65536;
+
+{ copies Count code units to Dest and moves it past them, with a look at the run's limits when UntilLook of them are
+  done. A look runs no collection, so the strings stay where they are }
+function CopyUnits(From: PWideChar; var Dest: PWideChar; Count: Integer; var UntilLook: Integer): Boolean; inline;
+begin
+  while Count > UntilLook do
+  begin
+    Move(From^, Dest^, UntilLook * SizeOf(WideChar));
+    Inc(From, UntilLook);
+    Inc(Dest, UntilLook);
+    Dec(Count, UntilLook);
+    UntilLook := RESULT_COPY_UNITS;
+    if not PollDeadlineLimits then Exit(False);
+  end;
+  Move(From^, Dest^, Count * SizeOf(WideChar));
+  Inc(Dest, Count);
+  Dec(UntilLook, Count);
   Result := True;
 end;
 
 { 22.2.6.11 for an unmodified RegExp: every match is recorded first, then the replacements are made (a
-  replacer function runs after the matching, as in the spec) }
+  replacer function runs after the matching, as in the spec). The subject is read in place, and may move when a
+  collection runs: the replacements are collected first, and then the result is made once, at its length }
 function ReplaceWithRegExp(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; C: PCompiled; Subject, Out_, Rep: UnicodeString; Sc: TRegexMatcher; Ok, Global, IsFn: Boolean;
+var S, R: PStr; C: PCompiled; Rep: UnicodeString; Made: TReplacements; MadeEnd: array of Integer;
+  From, Dest, Piece: PWideChar; Kept, SLen, UntilLook: Integer; Sc: TRegexMatcher; Ok, Global, IsFn: Boolean;
   St, En, G, K, N, NM, Pos_, I: Integer; RV, SV, GV: TValue; CallArgs: array of TValue; Start: Int64;
   CapsDyn: array of Integer; CapsBuf: array[0..63] of Integer; Caps: PInteger; CapsLen: Integer;
   NG: TGocciaRegExpNamedGroups; Rooted: Integer; GObj: PObj; Key: PStr; PollLeft, Owed: Integer;
@@ -1351,7 +1398,7 @@ begin
   Global := C^.Global;
   IsFn := IsCallable(Arg(Args, Argc, 2));
   if not IsFn then Rep := StrToUnicode(StrOf(Args[2]));
-  Subject := StrToUnicode(StrOf(Args[0]));
+  SLen := StrOf(Args[0])^.Len;
   Start := 0;
   if Global then
   begin
@@ -1369,7 +1416,7 @@ begin
   St := Start;
   PollLeft := MATCH_LOOP_POLL_STEPS;
   Owed := 0;
-  while St <= Length(Subject) do
+  while St <= SLen do
   begin
     { a look at the run's limits every MATCH_LOOP_POLL_STEPS matches, each match one instruction unit }
     Dec(PollLeft);
@@ -1425,14 +1472,16 @@ begin
   if not PollMatchLoop(PollLeft, Owed) then Exit(False);
   { the replacements, with a look at the run's limits every MATCH_LOOP_POLL_STEPS of them, or sooner by the length of
     the template each one walks (the matches are charged) }
-  Out_ := '';
+  Made := Default(TReplacements);
+  SetLength(MadeEnd, NM);
+  Kept := 0;   { the code units of the subject up to the last match that stay }
   Pos_ := 0;
   for I := 0 to NM - 1 do
   begin
     Dec(PollLeft, 1 + Length(Rep) shr 6);
     if (PollLeft <= 0) and not PollMatchLoop(PollLeft, Owed) then Exit(False);
     St := Caps[I * (N + 1) * 2]; En := Caps[I * (N + 1) * 2 + 1];
-    Out_ := Out_ + Copy(Subject, Pos_ + 1, St - Pos_);
+    Inc(Kept, St - Pos_);
     if IsFn then
     begin
       if Length(NG) > 0 then SetLength(CallArgs, N + 4) else SetLength(CallArgs, N + 3);
@@ -1443,7 +1492,7 @@ begin
         { a capture, as long as the subject: reserved (the captures before it are rooted) }
         if K >= 0 then
         begin
-          if not StrFromUnicodeChecked(Copy(Subject, K + 1, Caps[I * (N + 1) * 2 + G * 2 + 1] - K), SV) then
+          if not SubStringValue(StrOf(Args[0]), K, Caps[I * (N + 1) * 2 + G * 2 + 1] - K, SV) then
           begin
             PopRoots(Rooted);
             Exit(False);
@@ -1467,7 +1516,11 @@ begin
             if Caps[I * (N + 1) * 2 + NG[G].Index * 2] < 0 then Continue;
           end;
           GV := RootAt(TempTop - 1 - (N + 1) + NG[G].Index);
-          DefineOwn(RootAt(TempTop - 1), Key, GV, pfDefault);
+          if not DefineOwnChecked(RootAt(TempTop - 1), Key, GV, pfDefault) then
+          begin
+            PopRoots(Rooted);
+            Exit(False);
+          end;
         end;
       end;
       for G := 0 to N do CallArgs[G] := RootAt(TempTop - Rooted + G);
@@ -1477,16 +1530,44 @@ begin
       if not CallValue(Args[2], VUndefined, @CallArgs[0], Length(CallArgs), RV) then begin PopRoots(Rooted); Exit(False); end;
       PopRoots(Rooted);
       if not ToStringV(RV, SV) then Exit(False);
-      Out_ := Out_ + StrToUnicode(StrOf(SV));
+      S := StrOf(SV);
+      if Int64(Kept) + Made.Len + S^.Len > ReplaceMaxLen then
+        Exit(ThrowError('RangeError', 'Invalid string length'));
+      if S^.Len > 0 then
+      begin
+        Dest := Made.Extend(S^.Len);
+        Move(StrChars(S)^, Dest^, S^.Len * SizeOf(WideChar));
+      end;
     end
     else
-      if not AppendSubstitution(Out_, Rep, Subject, Caps, I * (N + 1) * 2, N, NG) then
+      if not AppendSubstitution(Made, Kept, Rep, StrOf(Args[0]), Caps, I * (N + 1) * 2, N, NG) then
         Exit(ThrowError('RangeError', 'Invalid string length'));
-    if Length(Out_) > ReplaceMaxLen then Exit(ThrowError('RangeError', 'Invalid string length'));
+    MadeEnd[I] := Made.Len;
     Pos_ := En;
   end;
-  Out_ := Out_ + Copy(Subject, Pos_ + 1, MaxInt);
-  Result := StrFromUnicodeChecked(Out_, Res);
+  Inc(Kept, SLen - Pos_);
+  if Int64(Kept) + Made.Len > ReplaceMaxLen then Exit(ThrowError('RangeError', 'Invalid string length'));
+  if Kept + Made.Len = 0 then begin Res := MkPtr(AtomOf('')); Exit(True); end;
+  if not NewStringChecked(Kept + Made.Len, R) then Exit(False);
+  From := StrChars(StrOf(Args[0]));
+  Dest := StrChars(R);
+  Piece := PWideChar(Made.Text);
+  UntilLook := RESULT_COPY_UNITS;
+  Pos_ := 0;
+  K := 0;
+  for I := 0 to NM - 1 do
+  begin
+    Dec(PollLeft);
+    if (PollLeft <= 0) and not PollMatchLoop(PollLeft, Owed) then Exit(False);
+    St := Caps[I * (N + 1) * 2];
+    if not CopyUnits(From + Pos_, Dest, St - Pos_, UntilLook) then Exit(False);
+    if not CopyUnits(Piece + K, Dest, MadeEnd[I] - K, UntilLook) then Exit(False);
+    K := MadeEnd[I];
+    Pos_ := Caps[I * (N + 1) * 2 + 1];
+  end;
+  if not CopyUnits(From + Pos_, Dest, SLen - Pos_, UntilLook) then Exit(False);
+  Res := MkPtr(R);
+  Result := True;
 end;
 
 { the replace value is a string or a function: converting it runs no code }

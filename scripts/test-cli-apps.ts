@@ -15877,8 +15877,9 @@ const REGEXP_DEADLINE_CASES: {
   { name: "A search", build: (scale) => `("a".repeat(5000) + "c").repeat(${2 * scale})`, call: "/(?:a|x)*b/.test(text)" },
   // a lookbehind that walks back from every start position: each of its runs stays below one look's steps
   { name: "A lookbehind", build: (scale) => `"a".repeat(${2_000 * scale})`, call: "/(?<=b[a]{0,15000})a/.test(text)" },
-  // a lookbehind that matches at every start position, and the rest of the pattern fails after it
-  { name: "A lookbehind that matches", build: (scale) => `"a".repeat(${1_500 * scale})`, call: "/(?<=[a]{0,15000})ab/.test(text)" },
+  // a lookbehind that matches at every start position, and the rest of the pattern fails after it: only one character
+  // of that rest is the same in every match, so the search cannot skip the positions
+  { name: "A lookbehind that matches", build: (scale) => `"a".repeat(${1_500 * scale})`, call: "/(?<=[a]{0,15000})a[bc]/.test(text)" },
   // a lookahead inside a lookahead: the inner one's steps count toward the outer search's looks too
   { name: "A nested lookahead", build: (scale) => `"a".repeat(${1_500 * scale})`, call: "/(?=a(?=[a]{0,10000}Z))/.test(text)" },
   // a back reference compares its whole group in one step of the matcher: few steps, each as long as the input
@@ -15896,7 +15897,7 @@ const REGEXP_DEADLINE_CASES: {
   {
     name: "A search that clears the slots of a pattern of many groups at each start position",
     build: () => '"a".repeat(20000)',
-    setup: (scale) => `const re = new RegExp("a" + "(b)".repeat(${32_000 * scale}));`,
+    setup: (scale) => `const re = new RegExp("a[bc]" + "(b)".repeat(${32_000 * scale}));`,
     call: "re.test(text)",
   },
   // one attempt below one look of the matcher's steps, whose every choice point saves all the capture slots: its work
@@ -15907,6 +15908,8 @@ const REGEXP_DEADLINE_CASES: {
     setup: (scale) => `const re = new RegExp("^b" + "(a?)".repeat(${1_000 * scale}) + "c");`,
     call: "re.test(text)",
   },
+  // grows with the square of the text: each attempt's lazy loop runs to the end
+  { name: "A search through a lazy loop", build: (scale) => `"a".repeat(${100_000 * scale})`, call: "/a[^;]*?b/.test(text)" },
   { name: "A global match", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.match(/a/g).length" },
   { name: "A global replace", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: 'text.replace(/a/g, "b").length' },
   // each match's search stays below one look of the matcher, and the result is short: the loop that collects the
@@ -26260,6 +26263,80 @@ await section("Memory budget: a substring of a built string is reserved before i
           `${made === 1 ? "copy" : "copies"}, got exit ${run.exitCode}: ${JSON.stringify(json.error ?? json.stdout)}`);
       if (typeof gc?.peakLiveBytes !== "number" || gc.peakLiveBytes > gc.limitBytes)
         failures.push(`${label}: the live heap should stay within the limit, peak ${gc?.peakLiveBytes} of ${gc?.limitBytes}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A promise job that calls a built-in, or settles a promise with another one,
+// runs no script, so nothing looked at the memory limit between such jobs: a
+// queue of them ran on past a refusal, and what they made took the heap to
+// three times the limit (#3747, ADR 0449). Each program queues more of them
+// than the limit has room for. Once the jobs are queued, the run must end with
+// the limit's error, and the live heap may pass the limit by what one job makes
+// and what the nursery's floor lets through, less than 1 %.
+await section("Memory budget: a queue of jobs that run no script stays within the limit (#3747)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const pending = "const pending = new Promise(() => {});";
+    const settled = "const settled = Promise.resolve(1);";
+    const cases: Record<string, [jobsPerMiB: number, setup: string, queue: string, fill?: boolean]> = {
+      "promises resolved with a promise": [7000, pending, "kept.push(new Promise((resolve) => resolve(pending)))"],
+      "async functions that return a promise": [4300, `${pending} const f = async () => pending;`, "kept.push(f())"],
+      "a bound built-in as the handler": [4000, `${settled} const f = Promise.resolve.bind(Promise);`, "kept.push(settled.then(f))"],
+      "a proxy of a built-in as the handler": [4000, `${settled} const f = new Proxy(Promise.resolve.bind(Promise), {});`,
+        "kept.push(settled.then(f))"],
+      "a built-in as a thenable's then": [4000, `${pending} const t = { then: pending.then.bind(pending, 1) };`,
+        "kept.push(new Promise((resolve) => resolve(t)))"],
+      // the queue itself takes more than these jobs make, so the heap is filled up once they are queued. What the
+      // jobs that have run leave free is room enough for the rest, so none has to be refused
+      "a built-in in queueMicrotask": [2500, `${pending} const f = pending.then.bind(pending, 1);`, "queueMicrotask(f)", true],
+    };
+    const failures: string[] = [];
+    for (const [label, [jobsPerMiB, setup, queue, fill]] of Object.entries(cases)) {
+      for (const limit of [16, 28, 40]) {
+        const file = join(tmp, "jobs.js");
+        writeFileSync(
+          file,
+          [
+            "const kept = [];",
+            setup,
+            `for (const _ of Array.from({ length: ${jobsPerMiB * limit} }).keys()) ${queue};`,
+            ...(fill
+              ? [
+                  "try {",
+                  "  for (const _ of Array.from({ length: 10000 }).keys()) kept.push(new Array(600).fill(0));",
+                  "} catch (e) {",
+                  "  kept.length -= 40;",
+                  "}",
+                ]
+              : []),
+            'console.log("queued");',
+            "",
+          ].join("\n"),
+        );
+        const run = spawnSync([RUNNER, `--max-memory=${limit}MiB`, "--output=json", file], {
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 60_000,
+        });
+        let json;
+        try {
+          json = JSON.parse(run.stdout.toString());
+        } catch {
+          failures.push(`${label} under ${limit} MiB: expected a JSON report, got exit ${run.exitCode}:\n${run.stdout}${run.stderr}`);
+          continue;
+        }
+        const gc = json.memory?.gc;
+        if ((json.stdout ?? "").trim() !== "queued" || !(fill ? /^(RangeError|MemoryLimitError)?$/ : /^(RangeError|MemoryLimitError)$/).test(json.error?.type ?? ""))
+          failures.push(`${label} under ${limit} MiB: the jobs should be queued${fill ? "" : " and one of them refused"}, got ` +
+            `${JSON.stringify(json.stdout)}, ${JSON.stringify(json.error)}`);
+        if (typeof gc?.peakLiveBytes !== "number" || gc.peakLiveBytes > gc.limitBytes * 1.01)
+          failures.push(`${label} under ${limit} MiB: the live heap should stay within the limit, ` +
+            `peak ${gc?.peakLiveBytes} of ${gc?.limitBytes}`);
+      }
     }
     if (failures.length > 0) throw new Error(failures.join("\n"));
   } finally {

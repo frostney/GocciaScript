@@ -230,10 +230,22 @@ Linux and the pinned handle on Windows, and from its path just before the
 load on macOS and other Unix systems. The descriptor or handle fixes which
 file is loaded, not its contents, so everywhere a library rewritten in place
 between the hash and the load is not detected (see
-[Permissions](permissions.md#read-and-ffi-paths)). A package's native library
-must not load sibling libraries through `$ORIGIN` or `@loader_path`: on Linux
-the library is loaded through `/proc/self/fd`, so such a lookup fails, and on
-macOS a sibling would load without a pin check.
+[Permissions](permissions.md#read-and-ffi-paths)).
+
+A package's native library can need others from its own directory. Each of them
+must be pinned too, so a module of the package has to name it. What happens then
+depends on the platform:
+
+- **Linux** — `FFI.open` checks each one that the library's run path (`$ORIGIN`)
+  finds against its pin and loads it first. One without a pin is refused.
+- **Windows** — they are not looked for in the library's directory. Open them
+  first, those that need nothing before those that need them: each is checked,
+  and Windows takes a library that is already loaded. One that was not opened
+  first loads without a pin check when the program's directory, a system
+  directory, the working directory or `PATH` has it, or when the process has
+  loaded one of that name.
+- **macOS** — a sibling found through `@loader_path` loads without a pin check,
+  so a package must not rely on one.
 
 ## Package files
 
