@@ -279,7 +279,7 @@ begin
     on E: EHostOutputRefused do
       Message := E.Message;
   end;
-  Expect<Boolean>(Pos('missing does not exist', Message) > 0).ToBe(True);
+  Expect<Boolean>(Pos('missing" does not exist', Message) > 0).ToBe(True);
   Expect<Boolean>(Pos('symbolic link', Message) > 0).ToBe(False);
 end;
 
@@ -382,8 +382,8 @@ begin
     on E: EHostOutputRefused do
     begin
       Raised := True;
-      Expect<string>(E.Message).ToBe('Refusing to write ' + ConfinedPath +
-        #0 + 'zzz: ' + HOST_PATH_MALFORMED_REASON + '; a config may only ' +
+      Expect<string>(E.Message).ToBe('Refusing to write "' + ConfinedPath +
+        #0 + 'zzz": ' + HOST_PATH_MALFORMED_REASON + '; a config may only ' +
         'write inside its own directory');
     end;
   end;

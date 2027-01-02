@@ -353,14 +353,14 @@ begin
         '--profile-output=', PathRefusal)
     else if StartsStr('--', Arg) or
        ((Length(Arg) = 2) and (Arg[1] = '-') and (Arg[2] <> '-')) then
-      raise Exception.Create('Unknown option: ' + Arg)
+      raise TCLIUsageError.Create('Unknown option: ' + Arg)
     else if not AOptions.FileNameExplicit then
     begin
       AOptions.FileName := HostPathArgument(I, Arg, '', PathRefusal);
       AOptions.FileNameExplicit := True;
     end
     else
-      raise Exception.Create('Unexpected argument: ' + Arg);
+      raise TCLIUsageError.Create('Unexpected argument: ' + Arg);
   end;
   if PathRefusal <> '' then
     raise TCLIUsageError.Create(PathRefusal);
@@ -370,7 +370,7 @@ begin
     AOptions.SourceType := stModule;
   if (AOptions.ProfileOutputPath <> '') and
      not AOptions.ProfileModePresent then
-    raise Exception.Create(
+    raise TCLIUsageError.Create(
       '--profile-output requires --profile=opcodes|functions|all');
 end;
 

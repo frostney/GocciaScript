@@ -806,9 +806,10 @@ never reachable from the guest.
   built on `Goccia.CLI.Application`, for `GocciaScriptLoaderBare` and for the
   `goccia` binary ([Build System](build-system.md#executive-summary)), while
   the development tools, the test262 runner among them, read their arguments
-  as ADR 0340 describes. On Windows an argument is UTF-16 text: an input path, a
-  repeatable option's value or a scope with an unpaired surrogate is refused
-  before the run (exit 1), since no file has such a name
+  as ADR 0340 describes. On Windows an argument is UTF-16 text, and one with an
+  unpaired surrogate is refused before the run, since no file has such a name:
+  an input path as a usage error (exit 2), a repeatable option's value or a
+  scope as an invalid value (exit 1)
   ([ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)).
 - A config path is read as written there.
 - The default target is `/<basename>`, for files and directories alike, so

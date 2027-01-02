@@ -1568,7 +1568,7 @@ begin
   {$ELSE}
   if LogPath = AuditPath then
   {$ENDIF}
-    raise Exception.Create(
+    raise TCLIUsageError.Create(
       '--log and --audit-log must write to different files');
 end;
 
@@ -2269,19 +2269,29 @@ begin
     ValidateOutputPaths;
     RefuseRereadPipeInputs(Paths);
 
-    if FLog.Present then
-      OpenLogFile;
-    if FAuditLog.Present then
-      OpenAuditLog;
-
-    InitializeSingletons;
     try
-      ExecuteWithPaths(Paths);
-      AfterExecute;
-    finally
-      ShutdownSingletons;
-      CloseAuditLog;
-      CloseLogFile;
+      if FLog.Present then
+        OpenLogFile;
+      if FAuditLog.Present then
+        OpenAuditLog;
+
+      InitializeSingletons;
+      try
+        ExecuteWithPaths(Paths);
+        AfterExecute;
+      finally
+        ShutdownSingletons;
+        CloseAuditLog;
+        CloseLogFile;
+      end;
+    except
+      { an output of the run, such as its log or its coverage report }
+      on E: EHostOutputRefused do
+      begin
+        if Assigned(FEngineOptions) then
+          FEngineOptions.ShowRefusedOutputWhen(E, FEngineOptions.HidePaths.Present);
+        raise;
+      end;
     end;
   finally
     Paths.Free;

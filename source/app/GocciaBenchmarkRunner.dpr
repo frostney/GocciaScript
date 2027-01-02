@@ -237,7 +237,6 @@ begin
       Exit(I);
 end;
 
-{ --profile-format implies --profile=functions, --profile-deterministic --profile=all }
 { the inputs each file's engine reads: the engine options' }
 procedure TGocciaBenchmarkRunnerApp.AddPerFileInputs(const AInputs: TStrings);
 begin
@@ -247,14 +246,7 @@ end;
 procedure TGocciaBenchmarkRunnerApp.Validate;
 begin
   inherited Validate;
-  if ProfilerOptions.Format.Present and not ProfilerOptions.Mode.Present then
-    ProfilerOptions.Mode.Apply('functions');
-  if FProfileDeterministic.Present and not ProfilerOptions.Mode.Present then
-    ProfilerOptions.Mode.Apply('all');
-  if ProfilerOptions.OutputPath.Present and not ProfilerOptions.Mode.Present then
-    raise TParseError.Create('--profile-output requires --profile=opcodes|functions|all|compile.');
-  if ProfilerOptions.Format.Matches(pfFlamegraph) and not ProfilerOptions.OutputPath.Present then
-    raise TParseError.Create('--profile-format=flamegraph requires --profile-output=<path>.');
+  ProfilerOptions.ResolveMode(FProfileDeterministic.Present);
 end;
 
 function TGocciaBenchmarkRunnerApp.UsageLine: string;
@@ -706,11 +698,8 @@ begin
   if HasStructuredStdout then
     FCanPrintProfile := False;
   if HasStructuredStdout and HasReadableStdout then
-  begin
-    WriteLn(ErrOutput, 'Error: Cannot write structured and human-readable formats both to stdout. Provide an --output file for one of them.');
-    ExitCode := 1;
-    Exit;
-  end;
+    raise TCLIUsageError.Create('Cannot write structured and human-readable formats both to stdout. Provide an --output ' +
+      'file for one of them.');
   { the progress lines stay out of a structured report on stdout, and the scripts' console lines go to stderr }
   if HasStructuredStdout then
     FShowProgress := False;
@@ -729,14 +718,7 @@ begin
   { stdin when there are no paths or the only one is "-"; "-" among others is refused }
   UseStdin := (APaths.Count = 0) or ((APaths.Count = 1) and IsStdinPath(APaths[0]));
   FFromStdin := UseStdin;
-  if not UseStdin then
-    for I := 0 to APaths.Count - 1 do
-      if IsStdinPath(APaths[I]) then
-      begin
-        WriteLn(ErrOutput, 'Error: stdin is supported only as the sole input.');
-        ExitCode := 1;
-        Exit;
-      end;
+  RequireStdinAlone(APaths);
   Files := TStringList.Create;
   StdinSource := nil;
   try

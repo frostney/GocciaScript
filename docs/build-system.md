@@ -279,7 +279,6 @@ printf "const f = () => Promise.resolve().then(f); f();" | ./build/GocciaRunner 
 # each section as an independent file across the worker pool
 ./build/GocciaRunner scenarios.js --multifile
 ./build/GocciaTestRunner suites.js --multifile --jobs=4
-mkdir -p dist   # the output root must already exist
 ./build/GocciaBundler scenarios.js --multifile --output=dist/
 printf '1;\n---\n2;\n---\n3;\n' | ./build/GocciaRunner --multifile
 
@@ -478,8 +477,7 @@ GocciaBundler is a dedicated tool for compiling source files to `.gbc` bytecode 
 # Compile a single file (output: example.gbc alongside the source)
 ./build/GocciaBundler example.js
 
-# Custom output path (the directory must already exist)
-mkdir -p dist
+# Custom output path (a missing directory is created)
 ./build/GocciaBundler example.js --output=dist/example.gbc
 
 # Compile all source files in a directory (1:1 .gbc output alongside each source)
@@ -507,8 +505,8 @@ printf "const x = 2 + 2; x;" | ./build/GocciaBundler --output=out.gbc
 ./build/GocciaBundler src/ --jobs=4
 ```
 
-The `--output` root must already exist; directory inputs preserve their relative
-paths below it. See [output layout and collision checks](bytecode-loading.md#output-layout-and-collision-checks)
+The bundler creates the directories `--output` names. Directory inputs preserve
+their relative paths below it. See [output layout and collision checks](bytecode-loading.md#output-layout-and-collision-checks)
 for nested directories, multifile sections, source maps and invocation preflight.
 
 See [bytecode-vm.md](bytecode-vm.md) for the bytecode VM architecture and binary format.

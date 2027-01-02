@@ -66,7 +66,7 @@ The codes actually in use, which new commands should follow:
 |---|---|
 | `0` | Success |
 | `1` | The work was attempted and failed — a script threw, a test failed, a path did not exist, an option value was invalid |
-| `2` | The command could not be run as invoked — no input at a terminal, a missing required argument, a removed flag or config key, a value given to a boolean flag, an `--allow-*` or limit the binary cannot honor, a command-line-only key or malformed `permissions` block in a config file, a config whose permission requests are not trusted, `--trust` without confirmation, a conflicting combination of the trust options |
+| `2` | The command could not be run as invoked — no input at a terminal, a missing required argument, a removed flag or config key, a value given to a boolean flag, an `--allow-*` or limit the binary cannot honor, a command-line-only key or malformed `permissions` block in a config file, a config whose permission requests are not trusted, `--trust` without confirmation, an unknown option, an option without the value it needs, options or inputs that cannot be combined |
 | `70` | An engine fault stopped the run: every application, after the two `Engine fault:` lines on stderr |
 
 Code `70` is sysexits' `EX_SOFTWARE`, "an internal software error has been detected", and it says something `1` cannot: the run stopped because the engine caught itself in an unsound state (a use-after-free, an invalid dereference, a broken heap, a failed internal assertion — see [ADR 0109](../adr/0109-engine-integrity-faults-are-uncatchable.md)), so no result the process produced should be believed. `1` means the opposite — the work was done and the answer is "failed". A harness that only distinguishes zero from non-zero keeps working unchanged; one that reports build health should surface `70` separately, because a suite that aborted is not a suite that failed.
@@ -77,16 +77,19 @@ Code `2` is the narrower one: it means the process did no work because the invoc
 
 Raise `TCLIUsageError` (in `CLI.Options`, from lwpt's `cli` package) for a usage error. `TGocciaApplication.Run` catches it, prints `Error: <message>` to stderr, and exits `2` (`EXIT_CODE_USAGE`); binaries with their own argument parser do the same. The option layer already raises it for:
 
+- an option the program does not have, such as `--no-such-option`, and an option without the value it needs, such as `--jobs` at the end of the line or `--allow-import` without a scope;
 - a removed flag or config key, with a message naming the replacement (see [Removed flags and keys](../permissions.md#removed-flags-and-keys));
 - a value given to a boolean flag, such as `--print=false`;
 - an `--allow-*` flag for a capability, or a limit, the binary does not honor;
 - a command-line-only key, such as `allow-net`, at the top level of a config file, and a malformed `permissions` block;
-- a path argument whose bytes are not UTF-8, and a working directory whose name is not UTF-8, checked after `--help` ([ADR 0340](../adr/0340-a-file-name-is-utf-8-in-every-locale.md)), and the same for `--module`'s name and the import-map key of `--add`, `--remove` and `--update` ([ADR 0366](../adr/0366-a-module-name-or-import-map-key-argument-is-utf-8-in-every-locale-and.md));
+- a path argument whose bytes are not UTF-8 or, on Windows, that has an unpaired surrogate, and a working directory whose name is not UTF-8, checked after `--help` ([ADR 0340](../adr/0340-a-file-name-is-utf-8-in-every-locale.md)), and the same for `--module`'s name and the import-map key of `--add`, `--remove` and `--update` ([ADR 0366](../adr/0366-a-module-name-or-import-map-key-argument-is-utf-8-in-every-locale-and.md));
 - a config whose permission requests are not trusted (`EGocciaConfigTrustError`, whose message is the whole [untrusted report](../permissions.md#when-trust-is-checked)), `--trust` with no terminal and no `--yes`, and conflicting trust options such as `-P` with `--ignore-config-permissions`.
+
+An application raises it for a combination it cannot run, such as `--host-environment` with `--deterministic`, `-` beside file paths, or a flame graph from a profile without call stacks.
 
 An invalid *value* for an accepted option — a bad unit, an empty or malformed scope, a config flag that is not exactly `true` or `false` (`deterministic` also takes a seed) — is still a `TParseError` and exits `1`.
 
-Be aware that the boundary is not clean everywhere yet. Other errors raised out of `Execute` are caught centrally and become exit `1` regardless of whether they were a bad flag or a failed script, so some invocation errors — an unknown option, a rejected flag combination — still exit `1`. Do not treat that as the pattern to copy; route genuinely new usage errors to `2` through `TCLIUsageError`.
+Any other exception raised out of `Execute` is caught centrally and becomes exit `1`, so a new check of the command line raises `TCLIUsageError` itself.
 
 ## Streams
 

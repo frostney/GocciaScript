@@ -1097,14 +1097,7 @@ var
 begin
   { stdin when there are no paths or the only one is "-"; "-" among others is refused }
   UseStdin := (APaths.Count = 0) or ((APaths.Count = 1) and IsStdinPath(APaths[0]));
-  if not UseStdin and (APaths.Count > 1) then
-    for I := 0 to APaths.Count - 1 do
-      if IsStdinPath(APaths[I]) then
-      begin
-        WriteLn(ErrOutput, 'Error: stdin is supported only as the sole input.');
-        ExitCode := 1;
-        Exit;
-      end;
+  RequireStdinAlone(APaths);
   Files := TStringList.Create;
   StdinSource := nil;
   try

@@ -31,7 +31,6 @@ uses
   Goccia.CLI.Permissions,
   Goccia.CLI.SourceMaps,
   Goccia.CLI.Stdin,
-  Goccia.DiagnosticPaths,
   Goccia.FileExtensions,
   Goccia.JSX.Transformer,
   Goccia.ScriptLoader.Input,
@@ -49,7 +48,6 @@ type
     InputFile: string;
     OutputPath: string;
     MapOutputPath: string;
-    CreateParents: Boolean;
   end;
 
   { a file that did not compile: Message the report as GocciaRunner prints it, Detail the error alone (a
@@ -231,7 +229,7 @@ begin
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
     WriteSourceMapIfAvailable(Transformed.SourceMap, AOutput.MapOutputPath,
-      AOutput.OutputPath, SourceName, EngineOptions.ShownPathWhen(AOutput.MapOutputPath, AHidePaths));
+      AOutput.OutputPath, SourceName, EngineOptions, AHidePaths);
   finally
     Transformed.SourceMap.Free;
     Transformed.OriginMap.Free;
@@ -288,16 +286,15 @@ begin
   finally
     Engine.Free;
   end;
-  if AOutput.CreateParents then
-    EnsureHostOutputParent(AOutput.OutputPath);
   try
+    { --output may name a directory that is not there yet; without it the output goes beside its input }
+    if FOutputPath.Present then
+      EnsureHostOutputParent(AOutput.OutputPath);
     Stream := CreateHostOutputStream(AOutput.OutputPath);
   except
     on E: Exception do
     begin
-      if (E is EFCreateError) or (E is EHostOutputRefused) then
-        E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath,
-          EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide));
+      EngineOptions.ShowOutputErrorWhen(E, AOutput.OutputPath, Hide);
       raise;
     end;
   end;
@@ -316,7 +313,11 @@ end;
 
 function TBundlerApp.OutputPathIsDirectory: Boolean;
 begin
-  if IsConfinedHostOutput(FOutputPath.Value) then
+  { `--output=dist/` names a directory, also one that is not there yet }
+  if (FOutputPath.Value <> '') and
+     IsPathDelimiter(FOutputPath.Value, Length(FOutputPath.Value)) then
+    Result := True
+  else if IsConfinedHostOutput(FOutputPath.Value) then
     Result := UTF8HostDirectoryExists(FOutputPath.Value)
   else
     Result := DirectoryExists(FOutputPath.Value);
@@ -417,8 +418,6 @@ begin
       FPlan[Index].OutputPath := FOutputPath.Value
     else
       FPlan[Index].OutputPath := ResolveOutputPath(AFiles[I], AInputRoot);
-    FPlan[Index].CreateParents := (AInputRoot <> '') and
-      FOutputPath.Present and OutputPathIsDirectory;
     if FSourceMap.Present then
     begin
       FPlan[Index].MapOutputPath := FSourceMap.ValueOr('');
@@ -574,30 +573,35 @@ end;
 
 { TBundlerApp - ExecuteWithPaths }
 
+const
+  NEW_DIRECTORY_HINT = 'End the path with "/" to name a directory that does not exist yet.';
+
 procedure TBundlerApp.ExecuteWithPaths(const APaths: TStringList);
 var
   I, Jobs: Integer;
   Inputs, Found, Files, StdinNames: TStringList;
   InputRoot: string;
 begin
+  RequireStdinAlone(APaths);
   if FOutputPath.Present and (FOutputPath.Value <> '') and
      not OutputPathIsDirectory and
      ((APaths.Count > 1) or
       ((APaths.Count = 1) and DirectoryExists(APaths[0]))) then
-    raise TParseError.Create(
-      '--output must be a directory when compiling multiple files.');
+    raise TCLIUsageError.Create(
+      '--output must be a directory when compiling multiple files. '
+      + NEW_DIRECTORY_HINT);
 
   if MultifileEnabled and FOutputPath.Present and
      (FOutputPath.Value <> '') and not OutputPathIsDirectory then
-    raise TParseError.Create(
+    raise TCLIUsageError.Create(
       '--output=<file> cannot be combined with --multifile (an input '
       + 'may expand to multiple sections); pass a directory or omit '
-      + '--output.');
+      + '--output. ' + NEW_DIRECTORY_HINT);
 
   // Use Present rather than the value to catch the bare --source-map
   // form too — see ScriptLoader for the rationale.
   if FSourceMap.Present and MultifileEnabled then
-    raise TParseError.Create(
+    raise TCLIUsageError.Create(
       '--source-map cannot be combined with --multifile (an input '
       + 'may expand to multiple sections).');
 
@@ -616,13 +620,14 @@ begin
       if (APaths.Count = 0) or IsStdinPath(Inputs[I]) then
       begin
         if not FOutputPath.Present then
-          raise TParseError.Create(
+          raise TCLIUsageError.Create(
             '--output=<path> is required when compiling from stdin.');
         if MultifileEnabled and not OutputPathIsDirectory then
-          raise TParseError.Create(
-            '--output must be a directory when --multifile is set with stdin.');
+          raise TCLIUsageError.Create(
+            '--output must be a directory when --multifile is set with stdin. '
+            + NEW_DIRECTORY_HINT);
         if not MultifileEnabled and OutputPathIsDirectory then
-          raise TParseError.Create(
+          raise TCLIUsageError.Create(
             '--output must be a file when compiling from stdin.');
         ValidateFileConfig(STDIN_FILE_NAME);
         if StdinNames = nil then

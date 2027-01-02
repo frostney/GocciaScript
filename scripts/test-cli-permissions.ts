@@ -526,7 +526,7 @@ console.log("Binaries with their own parser follow the same grammar...");
     expectExit(test262Realm, 2, "Test262 --unsafe-shadowrealm=1");
     expectIncludes(test262Realm.stderr, "--unsafe-shadowrealm does not take a value", "Test262 --unsafe-shadowrealm=1");
     const bareShort = run(BARE, ["-A", "main.js"], { cwd: tmp });
-    expectExit(bareShort, 1, "Bare -A");
+    expectExit(bareShort, 2, "Bare -A");
     expectIncludes(bareShort.stderr, "Unknown option: -A", "Bare -A");
 
     // Grammar comes before support, as in the shared parser: a malformed
@@ -2020,8 +2020,20 @@ console.log("Output paths set in a config stay inside the config's directory..."
     writeFileSync(join(project, "goccia.json"), '{"coverage-output": "missing/cov.lcov", "coverage-format": "lcov"}\n');
     const missingDirectory = run(RUNNER, ["main.js"], { cwd: project });
     expectExit(missingDirectory, 1, "config output under a missing directory");
-    expectIncludes(missingDirectory.combined, `the directory ${join(realpathSync(project), "missing")} does not exist`, "config output under a missing directory");
+    expectIncludes(missingDirectory.combined, `the directory "${join(realpathSync(project), "missing")}" does not exist`, "config output under a missing directory");
     expectExcludes(missingDirectory.combined, "symbolic link", "config output under a missing directory");
+    // --hide-paths holds for every output a config names.
+    writeFileSync(join(project, "view.jsx"), "const h = <a>1</a>;\n");
+    for (const [key, name, args] of [
+      ["coverage-output", "cov.lcov", ["main.js", "--coverage-format=lcov"]],
+      ["log", "run.log", ["main.js"]],
+      ["source-map", "view.map", ["view.jsx"]],
+    ] as const) {
+      writeFileSync(join(project, "goccia.json"), JSON.stringify({ [key]: `missing/${name}` }));
+      const hidden = run(RUNNER, [...args, "--hide-paths"], { cwd: project });
+      expectExit(hidden, 1, `config "${key}" with --hide-paths`);
+      expectIncludes(hidden.combined, `Cannot write "missing/${name}": the directory "missing" does not exist`, `config "${key}" with --hide-paths`);
+    }
 
     // A link at the name, or a linked directory on the way, cannot carry the
     // write out.
@@ -2092,7 +2104,7 @@ if (!isWindows) {
       symlinkSync(outside, join(project, "out"));
       const swapped = await running;
       expectExit(swapped, 1, `config "${key}" with out/ swapped mid-run`);
-      expectIncludes(swapped.combined, `Refusing to write ${join(project, "out", file)}`, `config "${key}" with out/ swapped mid-run`);
+      expectIncludes(swapped.combined, `Refusing to write "${join(project, "out", file)}"`, `config "${key}" with out/ swapped mid-run`);
       if (existsSync(join(outside, file))) throw new Error(`config "${key}" followed the swapped directory to ${outside}`);
       removeLink(join(project, "out"));
       rmSync(join(project, "out.real"), { recursive: true, force: true });

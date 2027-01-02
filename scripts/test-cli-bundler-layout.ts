@@ -175,6 +175,94 @@ export function verifyBundlerLayout(bundler = BUNDLER, runner = RUNNER): void {
     });
   }
 
+  function usageError(args: string[], message: string, input?: string, cwd?: string): void {
+    const result = invoke(bundler, args, input, cwd);
+    if (result.code !== 2 || !result.output.startsWith(`Error: ${message}`))
+      throw new Error(`Expected exit 2 with "${message}", got exit ${result.code}\n${result.output}`);
+  }
+
+  check("missing output directories are created", (tmp) => {
+    const source = write(join(tmp, "a.jsx"), jsx);
+    const other = write(join(tmp, "b.js"));
+    succeeds([source, `--output=${join(tmp, "file", "deep", "a.gbc")}`, "--source-map"]);
+    has(join(tmp, "file", "deep", "a.gbc"));
+    has(join(tmp, "file", "deep", "a.map"));
+    succeeds([source, `--output=${join(tmp, "one")}/`]);
+    has(join(tmp, "one", "a.gbc"));
+    succeeds([source, other, `--output=${join(tmp, "two")}/`, "--jobs=2"]);
+    for (const name of ["a", "b"]) has(join(tmp, "two", `${name}.gbc`));
+    write(join(tmp, "src", "nested", "index.js"));
+    succeeds([join(tmp, "src"), `--output=${join(tmp, "tree")}/`]);
+    has(join(tmp, "tree", "nested", "index.gbc"));
+    succeeds([other, "--multifile", `--output=${join(tmp, "parts")}/`]);
+    has(join(tmp, "parts", "b.gbc"));
+    succeeds([`--output=${join(tmp, "stdin", "s.gbc")}`], "1;\n");
+    has(join(tmp, "stdin", "s.gbc"));
+    succeeds(["--multifile", `--output=${join(tmp, "sections")}/`], "1;\n---\n2;\n");
+    has(join(tmp, "sections", "_stdin_[part1].gbc"));
+    const relative = invoke(bundler, ["b.js", "--output=dist/x.gbc"], undefined, tmp);
+    if (relative.code !== 0) throw new Error(`exit ${relative.code}\n${relative.output}`);
+    has(join(tmp, "dist", "x.gbc"));
+  });
+  check("an output directory is only created for a file that compiles", (tmp) => {
+    const source = write(join(tmp, "bad.js"), "const = ;\n");
+    const result = invoke(bundler, [source, `--output=${join(tmp, "dist", "x.gbc")}`]);
+    if (result.code !== 1) throw new Error(`exit ${result.code}\n${result.output}`);
+    if (existsSync(join(tmp, "dist"))) throw new Error("A failed compile created its output directory");
+  });
+  check("an output directory that cannot be created is named", (tmp) => {
+    const source = write(join(tmp, "a.js"));
+    write(join(tmp, "taken"), "a file");
+    const result = invoke(bundler, [source, `--output=${join(tmp, "taken", "x.gbc")}`]);
+    if (result.code !== 1 || !result.output.includes(`Cannot create output directory "${join(tmp, "taken")}"`))
+      throw new Error(`exit ${result.code}\n${result.output}`);
+    const hidden = invoke(bundler, ["a.js", `--output=${join("taken", "x.gbc")}`, "--hide-paths"], undefined, tmp);
+    if (hidden.code !== 1 || hidden.output.includes(tmp) || !hidden.output.includes("Cannot create output directory"))
+      throw new Error(`exit ${hidden.code}\n${hidden.output}`);
+  });
+  check("a configured output that cannot be written is named as --hide-paths says", (tmp) => {
+    write(join(tmp, "a.js"));
+    write(join(tmp, "taken"), "a file");
+    write(join(tmp, "goccia.json"), JSON.stringify({ output: "taken/x.gbc" }));
+    const shown = invoke(bundler, ["a.js"], undefined, tmp);
+    if (shown.code !== 1 || !shown.output.includes(`Refusing to write "${join(tmp, "taken", "x.gbc")}"`))
+      throw new Error(`exit ${shown.code}\n${shown.output}`);
+    const hidden = invoke(bundler, ["a.js", "--hide-paths"], undefined, tmp);
+    if (hidden.code !== 1 || hidden.output.includes(tmp) || !hidden.output.includes('Refusing to write "taken/x.gbc": '))
+      throw new Error(`exit ${hidden.code}\n${hidden.output}`);
+    write(join(tmp, "b.jsx"), jsx);
+    write(join(tmp, "goccia.json"), JSON.stringify({ output: "b.gbc", "source-map": "missing/b.map" }));
+    const map = invoke(bundler, ["b.jsx", "--hide-paths"], undefined, tmp);
+    if (map.code !== 1 || !map.output.includes('Cannot write "missing/b.map": the directory "missing" does not exist'))
+      throw new Error(`exit ${map.code}\n${map.output}`);
+  });
+  check("output that names no usable destination is a usage error", (tmp) => {
+    const first = write(join(tmp, "a.js"));
+    const second = write(join(tmp, "b.js"));
+    const out = join(tmp, "out");
+    usageError([first, second, `--output=${out}`], "--output must be a directory when compiling multiple files.");
+    usageError([first, "--multifile", `--output=${out}`], "--output=<file> cannot be combined with --multifile");
+    usageError(["--multifile", `--output=${out}`], "--output=<file> cannot be combined with --multifile", "1;\n");
+    for (const mixed of [[first, "-"], ["-", first]])
+      usageError([...mixed, "--multifile", `--output=${out}/`], "stdin is supported only as the sole input.", "1;\n");
+    usageError([`--output=${out}/`], "--output must be a file when compiling from stdin.", "1;\n");
+    if (existsSync(out)) throw new Error("A usage error created the output");
+  });
+  check("configured output creates its directory inside its root only", (tmp) => {
+    const project = join(tmp, "project");
+    const source = write(join(project, "src", "input.js"));
+    const config = write(join(project, "goccia.json"), JSON.stringify({ output: "dist/js/" }));
+    succeeds([source, `--config=${config}`]);
+    has(join(project, "dist", "js", "input.gbc"));
+    for (const output of ["../outside/x.gbc", "../outside/"]) {
+      writeFileSync(config, JSON.stringify({ output }));
+      const result = invoke(bundler, [source, `--config=${config}`]);
+      if (result.code !== 1 || !result.output.includes("inside its own directory"))
+        throw new Error(`${output}: exit ${result.code}\n${result.output}`);
+      if (existsSync(join(tmp, "outside"))) throw new Error(`${output} created a directory outside the config's`);
+    }
+  });
+
   check("output and source map share a destination", (tmp) => {
     const input = write(join(tmp, "input.jsx"), jsx);
     const out = write(join(tmp, "result.gbc"), "keep me");
@@ -194,8 +282,6 @@ export function verifyBundlerLayout(bundler = BUNDLER, runner = RUNNER): void {
     succeeds(["--multifile", `--output=${out}`], "1;\n---\n2;\n");
     has(join(out, "_stdin_[part1].gbc"));
     has(join(out, "_stdin_[part2].gbc"));
-    const file = write(join(tmp, "_stdin_[part1].js"));
-    collision(tmp, [file, "-", "--multifile", `--output=${out}`], [file, "<stdin>[part1]"], join(out, "_stdin_[part1].gbc"), "3;\n---\n4;\n");
   });
   check("relocated module tree retains companion resolution", (tmp) => {
     const source = join(tmp, "src");

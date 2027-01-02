@@ -761,7 +761,7 @@ begin
     Empty, CommandLine)).ToBe('TParseError: Invalid value for --diff: ' +
     'patch (use --diff=json, --diff=json-contents or --diff=unified)');
   Expect<string>(ResolveError(['main.js', '--sandbox', '--diff='], Empty,
-    CommandLine)).ToBe('TParseError: --diff= needs a format: use ' +
+    CommandLine)).ToBe('TCLIUsageError: --diff= needs a format: use ' +
     '--diff=json, --diff=json-contents or --diff=unified, or --diff ' +
     'alone for json');
 end;

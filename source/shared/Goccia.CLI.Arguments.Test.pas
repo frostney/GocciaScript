@@ -244,17 +244,17 @@ begin
     Jobs.AllowAttachedShortValue := True;
     SetLength(Options, 1);
     Options[0] := Jobs;
-    { The same parse error as `--jobs` with no value, so one option has one
+    { The same usage error as `--jobs` with no value, so one option has one
       exit code. }
     Expect<string>(ParseMessage(['t.js', '--jobs'], Options, IsUsageError))
       .ToBe('--jobs requires a value');
-    Expect<Boolean>(IsUsageError).ToBe(False);
+    Expect<Boolean>(IsUsageError).ToBe(True);
     Expect<string>(ParseMessage(['t.js', '-j'], Options, IsUsageError))
       .ToBe('-j requires a value');
-    Expect<Boolean>(IsUsageError).ToBe(False);
+    Expect<Boolean>(IsUsageError).ToBe(True);
     Expect<string>(ParseMessage(['-j', '--jobs=4'], Options, IsUsageError))
       .ToBe('-j requires a value');
-    Expect<Boolean>(IsUsageError).ToBe(False);
+    Expect<Boolean>(IsUsageError).ToBe(True);
     Expect<Boolean>(Jobs.Present).ToBe(False);
   finally
     Jobs.Free;
@@ -304,17 +304,17 @@ begin
     { `-j2` is an option of its own, so the option before it has no value. }
     Expect<string>(ParseMessage(['--jobs', '-j2'], Options, IsUsageError))
       .ToBe('--jobs requires a value');
-    Expect<Boolean>(IsUsageError).ToBe(False);
+    Expect<Boolean>(IsUsageError).ToBe(True);
     Expect<string>(ParseMessage(['-j', '-j2'], Options, IsUsageError))
       .ToBe('-j requires a value');
-    Expect<Boolean>(IsUsageError).ToBe(False);
+    Expect<Boolean>(IsUsageError).ToBe(True);
     Expect<string>(ParseMessage(['-j', '-j=2'], Options, IsUsageError))
       .ToBe('-j requires a value');
-    Expect<Boolean>(IsUsageError).ToBe(False);
+    Expect<Boolean>(IsUsageError).ToBe(True);
     { A string option would otherwise take `-j2` as its value silently. }
     Expect<string>(ParseMessage(['--log', '-j2'], Options, IsUsageError))
       .ToBe('--log requires a value');
-    Expect<Boolean>(IsUsageError).ToBe(False);
+    Expect<Boolean>(IsUsageError).ToBe(True);
     Expect<Boolean>(Log.Present).ToBe(False);
     Expect<Boolean>(Jobs.Present).ToBe(False);
     { `--log=-j2` names its value explicitly, so it keeps it. }
@@ -842,15 +842,20 @@ begin
       Name := 'a' + Surrogate + '.js';
       Expect<string>(ParseMessage([Name], Options, IsUsageError))
         .ToBe('Invalid argument: ' + SHOWN + REASON);
+      Expect<Boolean>(IsUsageError).ToBe(True);
       Expect<string>(ParseMessage(['--', Name], Options, IsUsageError))
         .ToBe('Invalid argument: ' + SHOWN + REASON);
+      Expect<Boolean>(IsUsageError).ToBe(True);
       Expect<string>(ParseMessage(['--global=' + Name], Options, IsUsageError))
         .ToBe('Invalid value for --global: ' + SHOWN + REASON);
+      Expect<Boolean>(IsUsageError).ToBe(False);
       Expect<string>(ParseMessage(['--global', Name], Options, IsUsageError))
         .ToBe('Invalid value for --global: ' + SHOWN + REASON);
+      Expect<Boolean>(IsUsageError).ToBe(False);
       Expect<string>(ParseMessage(['--allow-read=b.js,' + Name], Options,
         IsUsageError)).ToBe('Invalid value for --allow-read: b.js,' + SHOWN +
         REASON);
+      Expect<Boolean>(IsUsageError).ToBe(False);
     end;
     Expect<Integer>(Repeatable.Values.Count).ToBe(0);
     Expect<Integer>(Scopes.Scopes.Count).ToBe(0);

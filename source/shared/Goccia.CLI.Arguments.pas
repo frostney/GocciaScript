@@ -17,7 +17,7 @@ uses
 
 const
   PARSE_RULES = [prFlagsTakeNoValue, prSeparateValueUnlessOption,
-    prAttachedShortValueAfterEquals];
+    prAttachedShortValueAfterEquals, prRejectionsAreUsageErrors];
 
 type
   TCommandLineArguments = CLI.Parser.TCommandLineArguments;

@@ -266,6 +266,21 @@ async function runLoaderJsonAsync(
   }
 }
 
+/** Runs a command line that no program can use, with a program on stdin: exit 2, the error alone on stderr. */
+function expectUsageError(command: string[], message: string): void {
+  const proc = spawnSync(command, {
+    stdin: new TextEncoder().encode("0;\n"),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const stdout = proc.stdout.toString();
+  const stderr = normalizeLineEndings(proc.stderr.toString());
+  if (proc.exitCode !== 2 || stdout !== "" || stderr !== `Error: ${message}\n`)
+    throw new Error(
+      `${command.join(" ")} should exit 2 with "${message}" on stderr, got exit ${proc.exitCode}: ${JSON.stringify(stdout)} ${JSON.stringify(stderr)}`,
+    );
+}
+
 function assertValidSourceMap(path: string): void {
   const raw = readFileSync(path, "utf-8");
   const map = JSON.parse(raw);
@@ -5757,8 +5772,8 @@ await section("Loader: --log and --audit-log reject the same output path...", as
         stderr: "pipe",
       },
     );
-    if (proc.exitCode === 0)
-      throw new Error("Loader should reject colliding log output paths");
+    if (proc.exitCode !== 2)
+      throw new Error(`Loader should reject colliding log output paths with exit 2, got ${proc.exitCode}`);
     const diagnostic = proc.stdout.toString() + proc.stderr.toString();
     if (!diagnostic.includes("must write to different files"))
       throw new Error(`Loader collision error mismatch: ${diagnostic}`);
@@ -5852,33 +5867,10 @@ await section("Loader: --host-environment module controls time, zone, and random
         `console.time should measure on the host environment's clock, got ${JSON.stringify(result.json.output)}`,
       );
 
-    const conflict = runLoaderJson("0;\n", [
-      `--host-environment=${providerPath}`,
-      "--deterministic",
-    ]);
-    const conflictOutput = JSON.stringify(conflict.json) + conflict.stderr;
-    if (
-      conflict.exitCode === 0 ||
-      !conflictOutput.includes("cannot be combined with --deterministic")
-    )
-      throw new Error(
-        `Loader should reject conflicting host environment options, got: ${conflictOutput}`,
-      );
-
-    const profileConflict = runLoaderJson("0;\n", [
-      `--host-environment=${providerPath}`,
-      "--profile-deterministic",
-    ]);
-    const profileConflictOutput =
-      JSON.stringify(profileConflict.json) + profileConflict.stderr;
-    if (
-      profileConflict.exitCode === 0 ||
-      !profileConflictOutput.includes(
-        "cannot be combined with --profile-deterministic",
-      )
-    )
-      throw new Error(
-        `Loader should name --profile-deterministic when it conflicts with a host environment, got: ${profileConflictOutput}`,
+    for (const option of ["--deterministic", "--profile-deterministic"])
+      expectUsageError(
+        [RUNNER, "--output=json", `--host-environment=${providerPath}`, option],
+        `--host-environment cannot be combined with ${option}.`,
       );
   } finally {
     clean(tmp);
@@ -14065,11 +14057,7 @@ await section("Loader: source maps...", async () => {
     if (existsSync(noMapPath)) throw new Error("No .map file should exist without --source-map");
 
     console.log("Loader: stdin --source-map rejection...");
-    const stdinRes = await $`echo 'const x = 1;' | ${RUNNER} --source-map 2>&1`.nothrow();
-    const stdinOut = stdinRes.text().toLowerCase();
-    if (!stdinOut.includes("error") && !stdinOut.includes("cannot") && !stdinOut.includes("require")) {
-      throw new Error(`Stdin --source-map should produce an error, got: ${stdinRes.text()}`);
-    }
+    expectUsageError([RUNNER, "--source-map"], "--source-map=<file> is required when reading source from stdin.");
   } finally {
     clean(tmp);
   }
@@ -14142,8 +14130,7 @@ await section("Bundler: compile, output paths, stdin, directories and source map
     if (!containsLine(stdinRoundtrip, "10")) throw new Error(`Stdin roundtrip should print 10 on its own line, got: ${stdinRoundtrip}`);
 
     console.log("Bundler: stdin without --output should fail...");
-    const stdinNoOutput = await $`echo '1 + 1;' | ${BUNDLER} 2>&1`.nothrow();
-    if (stdinNoOutput.exitCode === 0) throw new Error("Stdin without --output should exit non-zero");
+    expectUsageError([BUNDLER], "--output=<path> is required when compiling from stdin.");
 
     console.log("Bundler: directory compile...");
     const dirSrc = join(tmp, "dir-src");
@@ -23025,13 +23012,13 @@ await section("Runner sandbox mode: --diff prints JSON with metadata, or unified
         throw new Error(`Sandbox mode --diff-file=${file} should write nothing when the format is unknown`);
     }
 
-    for (const [flag, needle] of [
-      ["--diff=xml", "Invalid value for --diff: xml (use --diff=json, --diff=json-contents or --diff=unified)"],
-      ["--diff=", "--diff= needs a format: use --diff=json, --diff=json-contents or --diff=unified, or --diff alone for json"],
-    ]) {
+    for (const [flag, exitCode, needle] of [
+      ["--diff=xml", 1, "Invalid value for --diff: xml (use --diff=json, --diff=json-contents or --diff=unified)"],
+      ["--diff=", 2, "--diff= needs a format: use --diff=json, --diff=json-contents or --diff=unified, or --diff alone for json"],
+    ] as const) {
       const run = runSandboxCli([...base, flag], { cwd: tmp });
-      if (run.exitCode === 0 || !(run.stdout + run.stderr).includes(needle))
-        throw new Error(`Sandbox mode ${flag} should fail with ${JSON.stringify(needle)}, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
+      if (run.exitCode !== exitCode || !(run.stdout + run.stderr).includes(needle))
+        throw new Error(`Sandbox mode ${flag} should exit ${exitCode} with ${JSON.stringify(needle)}, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
     }
 
     writeFileSync(join(tmp, "host.js"), "1;");
@@ -32125,7 +32112,7 @@ await section("Runner, TestRunner, BenchmarkRunner, Bundler, Bare and REPL: a re
       ["Runner, a script that throws", [runner, "throws.js", ...flags], 1],
       ["Runner --output=json", [runner, "two.js", "--output=json", ...flags], 0],
       ["Runner with two workers", [runner, "many", "--jobs=2", ...flags], 0],
-      ["Runner, an unknown option", [runner, "--no-such-option"], 1],
+      ["Runner, an invalid option value", [runner, "--jobs=two"], 1],
       ["Runner, a usage error", [runner, "--print=false"], 2],
       ["TestRunner", [testRunner, "pass.test.js", ...flags], 0],
       ["TestRunner, a test that fails", [testRunner, "fail.test.js", ...flags], 1],

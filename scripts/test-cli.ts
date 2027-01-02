@@ -687,21 +687,62 @@ console.log("Stdin smoke (BenchmarkRunner)...");
   if (!outDash.includes("sum")) throw new Error(`BenchmarkRunner stdin ("-" arg) expected "sum" benchmark, got: ${outDash}`);
 }
 
-// -- Stdin mixed-with-paths rejection (all three runners) ----------------------
+// -- Stdin mixed-with-paths rejection (every app that takes several inputs) -----
 
-console.log("Stdin mixed-with-paths rejection (Loader, TestRunner, BenchmarkRunner)...");
+console.log("Stdin mixed-with-paths rejection (Loader, TestRunner, BenchmarkRunner, Bundler)...");
 {
   const tmp = mkdtemp("goccia-stdin-mix-");
   try {
     const f = join(tmp, "x.js");
     writeFileSync(f, "1;\n");
 
-    for (const [bin, label] of [[RUNNER, "Loader"], [TESTRUNNER, "TestRunner"], [BENCHRUNNER, "BenchmarkRunner"]] as const) {
+    for (const [bin, label] of [[RUNNER, "Loader"], [TESTRUNNER, "TestRunner"], [BENCHRUNNER, "BenchmarkRunner"], [BUNDLER, "Bundler"]] as const) {
       const proc = await $`${bin} - ${f} 2>&1`.nothrow();
-      if (proc.exitCode === 0) throw new Error(`${label} should reject "-" mixed with file paths`);
+      if (proc.exitCode !== 2) throw new Error(`${label} should reject "-" mixed with file paths with exit 2, got ${proc.exitCode}`);
       if (!proc.text().includes("stdin is supported only as the sole input"))
         throw new Error(`${label} mixed-path error missing unified message, got: ${proc.text()}`);
     }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Usage errors exit 2 -------------------------------------------------------
+
+console.log("Usage errors exit 2 in every app...");
+{
+  const tmp = mkdtemp("goccia-usage-");
+  try {
+    const script = join(tmp, "x.js");
+    writeFileSync(script, "1;\n");
+    const cases: [string, string[], string][] = [];
+    for (const binary of [RUNNER, TESTRUNNER, BENCHRUNNER, BUNDLER, REPL, BARE]) {
+      cases.push([binary, ["--no-such-option"], "Unknown option: --no-such-option"]);
+      cases.push([binary, ["-Z"], "Unknown option: -Z"]);
+    }
+    for (const binary of [RUNNER, TESTRUNNER, BENCHRUNNER, BUNDLER])
+      cases.push([binary, [script, "--jobs"], "--jobs requires a value"]);
+    for (const binary of [RUNNER, TESTRUNNER, BENCHRUNNER, REPL])
+      cases.push([binary, ["--timeout"], "--timeout requires a value"]);
+    cases.push([RUNNER, [script, script, "--source-map=x.map"], "--source-map=<file> supports a single input file or stdin."]);
+    cases.push([RUNNER, [script, "--multifile", "--source-map"], "--source-map cannot be combined with --multifile"]);
+    cases.push([BUNDLER, [script, "--multifile", "--source-map"], "--source-map cannot be combined with --multifile"]);
+    cases.push([BENCHRUNNER, [script, "--format=json", "--format=console"], "Cannot write structured and human-readable formats both to stdout."]);
+    cases.push([BARE, ["a.js", "b.js"], "Unexpected argument: b.js"]);
+    for (const binary of [RUNNER, BENCHRUNNER]) {
+      cases.push([binary, [script, "--profile-output=p.json"], "--profile-output requires --profile="]);
+      cases.push([binary, [script, "--profile-format=flamegraph"], "--profile-format=flamegraph requires --profile-output=<path>."]);
+    }
+    for (const [binary, args, message] of cases) {
+      const proc = spawnSync([resolve(binary), ...args], { cwd: tmp, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      const stderr = proc.stderr.toString();
+      if (proc.exitCode !== 2 || proc.stdout.toString() !== "" || !stderr.startsWith(`Error: ${message}`))
+        throw new Error(`${binary} ${args.join(" ")} should exit 2 with "${message}" on stderr, got exit ${proc.exitCode}: ${proc.stdout}${stderr}`);
+    }
+    // A value the option does not take is no usage error.
+    const invalid = spawnSync([RUNNER, script, "--jobs=two"], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    if (invalid.exitCode !== 1)
+      throw new Error(`Loader --jobs=two should exit 1, got ${invalid.exitCode}: ${invalid.stdout}${invalid.stderr}`);
   } finally {
     clean(tmp);
   }
@@ -927,7 +968,7 @@ console.log("--compat-asi (Loader + Bundler)...");
     if (!noAsi.text().includes("SyntaxError")) throw new Error("Expected SyntaxError without --compat-asi");
 
     const oldAsi = await $`${RUNNER} ${src} --asi 2>&1`.nothrow();
-    if (oldAsi.exitCode === 0) throw new Error("Loader should reject removed --asi alias");
+    if (oldAsi.exitCode !== 2) throw new Error(`Loader should reject removed --asi alias with exit 2, got ${oldAsi.exitCode}`);
     if (!oldAsi.text().includes("Unknown option: --asi")) throw new Error(`Expected unknown --asi, got: ${oldAsi.text()}`);
 
     // Loader with --compat-asi should succeed
@@ -939,7 +980,7 @@ console.log("--compat-asi (Loader + Bundler)...");
     if (bundleNoAsi.exitCode === 0) throw new Error("Bundler should reject without --compat-asi");
 
     const bundleOldAsi = await $`${BUNDLER} ${src} --asi 2>&1`.nothrow();
-    if (bundleOldAsi.exitCode === 0) throw new Error("Bundler should reject removed --asi alias");
+    if (bundleOldAsi.exitCode !== 2) throw new Error(`Bundler should reject removed --asi alias with exit 2, got ${bundleOldAsi.exitCode}`);
     if (!bundleOldAsi.text().includes("Unknown option: --asi")) throw new Error(`Expected unknown --asi, got: ${bundleOldAsi.text()}`);
 
     // Bundler with --compat-asi should succeed

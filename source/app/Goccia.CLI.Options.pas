@@ -5,6 +5,8 @@ unit Goccia.CLI.Options;
 interface
 
 uses
+  SysUtils,
+
   CLI.Options,
 
   Goccia.Capabilities,
@@ -12,6 +14,7 @@ uses
   Goccia.CLI.ConfigFile,
   Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
+  Goccia.HostOutputFiles,
   Goccia.SourcePipeline;
 
 type
@@ -140,6 +143,11 @@ type
     function ShownPath(const APath: string): string;
     { APath hidden under DiagnosticPathRoot when AHide, as it is otherwise }
     function ShownPathWhen(const APath: string; const AHide: Boolean): string;
+    { Shows each path that AError's message names as ShownPathWhen does. Only
+      the first call for an error counts, so a file's own setting stands. }
+    procedure ShowRefusedOutputWhen(const AError: EHostOutputRefused; const AHide: Boolean);
+    { The same for any error from writing AOutputPath }
+    procedure ShowOutputErrorWhen(const AError: Exception; const AOutputPath: string; const AHide: Boolean);
     property WarningUnsupportedFeatures: TFlagOption read FWarningUnsupportedFeatures;
     property StrictTypes: TFlagOption read FStrictTypes;
     property ExperimentalAST: TFlagOption read FExperimentalAST;
@@ -182,6 +190,13 @@ type
     destructor Destroy; override;
 
     function Options: TOptionArray;
+
+    { Selects the mode that the other options imply when --profile is not
+      given: functions for --profile-format, all for --profile-deterministic
+      (ADeterministic). Raises TCLIUsageError for an output without a mode,
+      and for a flamegraph without a file or from a mode that records no call
+      stacks. }
+    procedure ResolveMode(const ADeterministic: Boolean);
 
     property Mode: TEnumOption<TGocciaProfileMode> read FMode;
     property OutputPath: TStringOption read FOutputPath;
@@ -254,9 +269,9 @@ function ResolveCapabilities(const AOptions: TGocciaCapabilityOptions;
 
 { For binaries with their own argument parser: True when AArgument is an
   --allow-<cap> or --deny-<cap> flag, validated exactly as the shared parser
-  validates it (scope syntax and scope values raise TParseError). An
-  --allow-* for a capability outside AHonored raises TCLIUsageError; a
-  well-formed --deny-* is accepted. }
+  validates it (scope syntax and scope values raise TParseError, a missing
+  scope TCLIUsageError). An --allow-* for a capability outside AHonored raises
+  TCLIUsageError; a well-formed --deny-* is accepted. }
 function TryHandleCapabilityArgument(const AArgument, AProgramName: string;
   const AHonored: TGocciaHonoredCapabilities): Boolean;
 
@@ -289,7 +304,6 @@ implementation
 
 uses
   Classes,
-  SysUtils,
 
   Goccia.DiagnosticPaths,
   Goccia.FileUtils,
@@ -634,8 +648,8 @@ begin
   if (not TryParseCapabilityName(Name, Capability)) or
      (Name <> CapabilityName(Capability)) then
     Exit(False);
-  { The shared parser's order: grammar (exit 1), then support (exit 2),
-    then scope values (exit 1). }
+  { The shared parser's order: grammar (exit 1, or 2 without a scope that is
+    needed), then support (exit 2), then scope values (exit 1). }
   Options := TGocciaCapabilityOptions.Create;
   try
     ParseArguments([AArgument], Options.Options).Free;
@@ -913,6 +927,24 @@ begin
     Result := APath;
 end;
 
+procedure TGocciaEngineOptions.ShowRefusedOutputWhen(const AError: EHostOutputRefused; const AHide: Boolean);
+var
+  Path: string;
+begin
+  for Path in AError.Paths do
+    AError.Message := MessageNamingFileAs(AError.Message, Path, ShownPathWhen(Path, AHide));
+  AError.Paths := nil;
+end;
+
+procedure TGocciaEngineOptions.ShowOutputErrorWhen(const AError: Exception; const AOutputPath: string;
+  const AHide: Boolean);
+begin
+  if AError is EHostOutputRefused then
+    ShowRefusedOutputWhen(EHostOutputRefused(AError), AHide)
+  else
+    AError.Message := MessageNamingFileAs(AError.Message, AOutputPath, ShownPathWhen(AOutputPath, AHide));
+end;
+
 destructor TGocciaEngineOptions.Destroy;
 var
   Flag: TGocciaCompatibility;
@@ -1101,6 +1133,28 @@ begin
   Result[2] := FFormat;
 end;
 
+procedure TGocciaProfilerOptions.ResolveMode(const ADeterministic: Boolean);
+begin
+  if not FMode.Present then
+  begin
+    if FFormat.Present then
+      FMode.Apply('functions')
+    else if ADeterministic then
+      FMode.Apply('all');
+  end;
+  if FOutputPath.Present and not FMode.Present then
+    raise TCLIUsageError.Create(
+      '--profile-output requires --profile=opcodes|functions|all|compile.');
+  if not FFormat.Matches(pfFlamegraph) then
+    Exit;
+  if not (FMode.Matches(pmFunctions) or FMode.Matches(pmAll)) then
+    raise TCLIUsageError.Create('--profile-format=flamegraph requires ' +
+      '--profile=functions or --profile=all: the other modes record no call ' +
+      'stacks.');
+  if not FOutputPath.Present then
+    raise TCLIUsageError.Create(
+      '--profile-format=flamegraph requires --profile-output=<path>.');
+end;
 
 { TGocciaSandboxOptions }
 
@@ -1149,7 +1203,7 @@ procedure TSandboxDiffOption.ApplyExplicit(const AValue: string;
   const AHasEquals: Boolean);
 begin
   if AHasEquals and (AValue = '') then
-    raise TParseError.Create(
+    raise TCLIUsageError.Create(
       '--diff= needs a format: use --diff=json, --diff=json-contents or ' +
       '--diff=unified, or --diff alone for json');
   Apply(AValue);
