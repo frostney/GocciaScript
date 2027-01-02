@@ -19525,18 +19525,23 @@ console.log((c ? async(y) : (y) => [await / 2]) + "/ [)] 2:", c ? async(c) : y =
         throw new Error(`${desc} should be a SyntaxError ${JSON.stringify(message)}, got exit ${refused.exitCode} ${JSON.stringify(refused.json.error ?? refused.json.output)}`);
     }
 
-    // Where no '=>' ends what follows such a word, the word is a name, and what
-    // was read for a type is an expression, whose '/' can start a regular
-    // expression (#4191).
+    // Where what follows such a word is no type with a '=>' after it, the word
+    // is a name. What was read for a type is an expression or a block then,
+    // where a '/' can start a regular expression and a '}' can close the
+    // template around it (#4191). types-as-comments/return-type-words-at-line-ends.ts
+    // has the programs that run.
     for (const [source, message, line, column] of [
       ["const f = (a): (p = ((c ? (x) : keyof\n{ k: function* () { yield /[)]/; } }))) => 1 => 1;", 'Unexpected "{" in expression', 2, 1],
       ["const f = ((q): keyof\n { [(c ? c ? (x) : keyof\nc ? (yield) : 's' : ((f(/[)]/, q))))]: 1 } => 1) => 1;", 'Unexpected "c" in expression', 3, 1],
+      ["let v: { [() => { c ? (b) : unique\n{ k: c } / 2 => c : c }]: 1 } = 1;", "Unterminated regular expression literal", 2, 35],
+      ["const g = (): { [`${c ? (b) : unique\n{ k: c }}`]: 1 } => 1;", "Expected expression", 1, 12],
+      ["const h = (p = (): `${a extends b ? (a) : keyof\n{}}` => 7) => p;", 'Expected ";" after variable declaration', 2, 12],
+      ["type Z = { [((q: number): unique\n{ [((q: number): unique\nf<a> => 1)]: f<>=readonly\n's'> } => 1)]: 1 };", '">=" is not valid type syntax', 3, 16],
+      // Each level would else read all the levels in it at least twice.
+      [`const g = ${"(q): keyof\n { [(".repeat(40)}1${")]: 1 } + 1".repeat(40)};`, 'Expected ";" after variable declaration', 1, 14],
     ] as const) {
       writeFileSync(path, `${source}\n`);
-      const refused = runLoaderJson("", [path]);
-      const error = refused.json.error;
-      if (refused.exitCode === 0 || error?.type !== "SyntaxError" || error.message !== message || error.line !== line || error.column !== column)
-        throw new Error(`${JSON.stringify(source)} should be a SyntaxError ${JSON.stringify(message)} at ${line}:${column}, got exit ${refused.exitCode} ${JSON.stringify(error ?? refused.json.output)}`);
+      assertSyntaxError("", JSON.stringify(source), [path], { message, line, column, timeout: 60_000 });
     }
 
     // Each piece of an expression in a nest is read once: the type grammar
@@ -19622,7 +19627,7 @@ const work = (text) => {
       ["divisions after await in the return types of async arrow functions in each other's bodies", 30, false, { before: `${names}const h = async () => { const g = (p = `, open: "a ? async (b): { [await / 2]: 1 } => ", inner: "1", close: " : 2", after: ") => p; };\n" }],
       // #4191: a return type with a line break after such a word is read once
       // to learn whether a '=>' ends it. Before, each level read all the levels
-      // in it twice, and 22 of them took 13 s. One read of the larger size
+      // in it at least twice, and 22 of them took 13 s. One read of the larger size
       // takes 0.9 to 1.6 times as long as eight of the smaller on x86_64 Linux.
       ...["keyof", "unique", "readonly", "q is", "asserts q is"].map((word) =>
         [`return types with a line break after '${word}'`, 50, false, { before: `${names}const g = `, open: `(q): ${word}\n { [(`, inner: "1", close: `)]: 1 }${word === "readonly" ? "[]" : ""} => 1`, after: ";\n" }]),

@@ -19564,13 +19564,15 @@ var
   // return type read from that ':' reaches a '=>', the word is a name, as
   // `keyof` is in JavaScript, and the line break may end the expression. A
   // '=>' after the ':' may be a function type's, `(q): () => keyof` / `T => a`:
-  // where the type ends is the reader's to say. The cursor and the lexer are
-  // left as they were.
+  // where the type ends is the reader's to say. The cursor is left where it
+  // was.
   //
   // The answer is kept for the scans that come to the same ':' again, and the
-  // tokens the read took stay for them where they lex alike whoever reads them:
+  // tokens of a type that reaches a '=>' stay where those scans lex them alike:
   // the type may hold such an arrow function again, and each level would else
-  // read, or lex, all the levels inside it anew (#4191).
+  // read, or lex, all the levels inside it anew (#4191). Where no '=>' follows,
+  // what was read is no type, and its tokens go: kept, they let some broken code
+  // through. So each level of a nest of such words lexes the levels inside it.
   function ReturnTypeGoesOn: Boolean;
   var
     Word: TGocciaToken;
@@ -19578,7 +19580,7 @@ var
     StartLexer: TGocciaLexerCheckpoint;
     Key, TypeKey: Int64;
     ReturnType: TGocciaReturnTypeEnd;
-    SavedRefused, Ended, Keeps, ReadsAsType: Boolean;
+    SavedRefused, Keeps, ReadsAsType, Stays: Boolean;
   begin
     Word := Previous;
     if (Word.TokenType <> gttIdentifier) or Word.ContainsEscape or
@@ -19642,7 +19644,7 @@ var
       SavedDepth := FNestingDepth;
       SavedRefused := FProbeRefused;
       FProbeRefused := False;
-      Ended := False;
+      Stays := False;
       if Assigned(FLexer) then
       begin
         StartLexer := FLexer.CreateCheckpoint;
@@ -19656,31 +19658,37 @@ var
           CollectTypeAnnotationTokens([gttArrow, gttAssign, gttComma,
             gttSemicolon], '', '', False, False, '', False, False);
           if CheckWithLexicalGoal(gttArrow, glgInputElementDiv) then
+          begin
             ReturnType.ArrowOffset := FTokens[FCurrent].StartOffset;
-          Ended := True;
+            Stays := Assigned(FLexer) and ReadsAsType and
+              (FLexer.HasGoalSensitiveTokenSince(StartLexer.TokenCount) or
+               (FLexer.SplitFrom(Start) < FTokens.Count)) and
+              LookReadsType(Levels[Depth].ReturnColon + 1, FCurrent);
+          end;
         except
           // What does not read as a type reaches no '=>'.
           on E: TGocciaLexerError do
             ;
           on E: TGocciaSyntaxError do
-            Ended := True;
+            ;
         end;
       finally
         FNestingDepth := SavedDepth;
         ReturnType.Refused := FProbeRefused;
         FProbeRefused := FProbeRefused or SavedRefused;
-        // A scan in a type goes on in this one as the read did, so the tokens
-        // stay. Where no '=>' follows, what the read took for a type is none.
-        ReadsAsType := ReadsAsType and (ReturnType.ArrowOffset >= 0);
-        if ReadsAsType then
+        // The read took a '/', the '}' of a template and a '>' of a longer
+        // operator as a type has them. Another reading can have them
+        // otherwise, so they stay for a scan in a type alone, and only where
+        // what was read is one. The collector does not ask that: it reads up
+        // to the '=>' in `keyof` / `{ k: a } /b => c/` too.
+        if Stays then
           FCurrent := Start
         else
           RewindTo(Start);
         if Assigned(FLexer) then
-          if not PutBackTakenTokens(Start) and not ReadsAsType and
-             (not Ended or
-              (FLexer.SplitFrom(StartLexer.TokenCount) < FTokens.Count) or
-              not TokensLexAlike(StartLexer.TokenCount - 1)) then
+          if not PutBackTakenTokens(Start) and not Stays and
+             ((ReturnType.ArrowOffset < 0) or
+              FLexer.HasGoalSensitiveTokenSince(StartLexer.TokenCount)) then
             FLexer.RestoreCheckpoint(StartLexer);
       end;
       Levels[Depth].ReturnArrowOffset := ReturnType.ArrowOffset;
