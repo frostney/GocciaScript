@@ -94,7 +94,7 @@ accept ([ADR 0302](adr/0302-goccia-ast-parse-accepts-per-call-language-modes.md)
 
 Every node is `{ kind, start, end, loc, children }`, plus `typeOnly` on the
 kinds a type-level declaration or a module specifier can have (below), and every comment is
-`{ kind, start, end, loc }` with `kind` either `"Line"` or `"Block"`.
+`{ kind, start, end, loc }` with `kind` either `"Line"`, which an HTML-like comment is too, or `"Block"`.
 `start` and `end` are zero-based offsets into `source`, `end` exclusive;
 `loc.start` and `loc.end` are `{ line, column }` with one-based lines and columns.
 

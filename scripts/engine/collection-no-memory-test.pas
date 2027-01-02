@@ -8,8 +8,10 @@ program CollectionNoMemoryTest;
   and its values are right then, and after two further collections. So are the host's: handles, and pointers attached
   to objects, whose clean-up runs once and only for the objects that are gone. Then the same with a shortage that lasts:
   all that is asked for from the refused allocation to the end of the run is refused, and so is all that a collection
-  of the next run asks for. Every other refusal of the first kind has such a next run too. The last case has two
-  engines under one memory limit: the inner one collects the outer one, which waits.
+  of the next run asks for. The raise of EOutOfMemory is refused its memory too then, and raises it all the same
+  (#4103). Every other refusal of the first kind has such a next run too. Then a case compiles and runs one script
+  (COMPILED) again and again, each time with the next allocation refused, once for either kind of shortage. The last
+  case has two engines under one memory limit: the inner one collects the outer one, which waits.
 
   GOCCIA_NURSERY_KB=64 makes the collections many and the test short; GOCCIA_GC_VERIFY=1 checks the heap after each.
   A number as the argument runs that case alone.
@@ -101,6 +103,32 @@ const
      Check: 'heads.every((h) => map.get(map.get(map.get(h)))?.i === h.i)')
   );
 
+  { a little of everything the parser and the compiler read, which ask for memory in far more places than a collection.
+    Its TypeScript makes the engine compile the whole script at once: scripts/engine/setup-no-memory-test.pas has functions
+    that are compiled at their first call }
+  COMPILED: UnicodeString =
+    '(function () {'#10 +
+    'const o = { a: 1, "b": 2, 3: 4, [`c${1}`]: 5, get d() { return 6; }, set d(v) { this.a = v; }, e(x = 1, ...r) { return x + r.length; },'#10 +
+    '  async *f() { yield 1; }, g: null, ...{ h: 1 }, get ["i" + 1]() { return 1; } };'#10 +
+    'class A<T> { static #p = 1; #q: number = 2; x; static s = 1; [Symbol.iterator]() { return null; } get y() { return this.#q; }'#10 +
+    '  set y(v) { this.#q = v; } static { A.z = A.#p; } static get w() { return 1; } constructor(a, b = 2) { this.a = a; this.b = b; }'#10 +
+    '  #m() { return 1; } n() { return this.#m(); } static async t() { await 1; } }'#10 +
+    'class B extends A { constructor() { super(...[1]); } n() { return super.n() + super["n"](); } }'#10 +
+    'const { a, b: [c, ...d], e: { f = 3 } = {}, ...rest } = { a: 1, b: [2, 3], g: 4 };'#10 +
+    'let n = 0, m; [n, m = 5] = [1]; ({ a: n, ...m } = { a: 2, q: 1 });'#10 +
+    'outer: for (let i = 0; i < 3; i++) { for (const v of [1, 2]) { if (v === 2) continue outer; else n += v; } }'#10 +
+    'for (const k in { a: 1 }) n += k.length; var w = 0; while (w < 2) w++; do { w--; } while (w > 0);'#10 +
+    'switch (n) { case 1: n = 0; break; case 5: { n++; } default: n += 1; }'#10 +
+    'try { throw new Error(`t${n}u${w}`); } catch ({ message }) { n += message.length; } finally { n ||= 1; }'#10 +
+    'const tag = (s, ...v) => s.raw.length + v.length; n += tag`x${1}y${2}`; n = (1, n); n ??= 3; n **= 1;'#10 +
+    'function* gen(x) { const r = yield x; yield* [r, 2]; } const g = [...gen(1)];'#10 +
+    'const h = async (x) => { await x; for await (const y of [1]) n += y; }; h?.(1); o.e?.<number>(1, ...[2]); o?.["a"]?.b; new.target?.a;'#10 +
+    'const re = /a(b)|[c-d]+/giu, big = 12n * 3n; delete o.a; void 0; typeof n === "number" && !(n in o) || -n + +n - ~n;'#10 +
+    'function typed<T>(x: T, y?: number): T { return x as T; } typed<number>(1); new A<string>(1);'#10 +
+    'enum E { P, Q = 5 } namespace N { export const z = 1; } type U = string | number; interface I { a: number }'#10 +
+    'function sloppy(a, b) { arguments[0] = 2; return a + b; } if (sloppy(1, 2) === 4) debugger; label: { break label; }'#10 +
+    'return [n, new B().n() + E.Q].join(); })()';
+
   OBJECTS = 60;
   SHARED_LIMIT = 64 * 1024 * 1024;
 
@@ -114,8 +142,8 @@ const
 var
   { the allocations still let through before one is refused (Armed), and whether one was }
   Armed, Refused: Boolean;
-  { every allocation after that one is refused too, but what raising the exception takes (Raising) }
-  Lasting, Raising: Boolean;
+  { every allocation after that one is refused too, and with it what raising the exception asks for }
+  Lasting: Boolean;
   { heap verification, as the environment asks for it }
   Verify: Boolean;
   { the thread whose allocations count: an engine's timer thread allocates too }
@@ -149,21 +177,16 @@ end;
 { an allocation of any kind: refused when its turn has come }
 procedure MeetAllocation;
 begin
-  if not Armed or Raising or (GetCurrentThreadId <> TestThread) then Exit;
+  if not Armed or (GetCurrentThreadId <> TestThread) then Exit;
   Dec(Remaining);
   if Remaining > 0 then Exit;
-  if Lasting then Raising := True else Disarm;
+  if not Lasting then Disarm;
   Refused := True;
   if GCInMinor then Inc(Collections);
   if InMajor then Inc(Majors);
   if (WaitingShare <> nil) and (HeapShare = WaitingShare) then Inc(InWaiting);
-  raise EOutOfMemory.Create('refused by the test');
-end;
-
-{ (System's RaiseProc) the exception is made }
-procedure Raised(AObject: TObject; AAddress: CodePointer; AFrameCount: LongInt; AFrames: PCodePointer);
-begin
-  Raising := False;
+  { as System and SysUtils do when memory runs out: the exception is an object they made at the start }
+  OutOfMemoryError;
 end;
 
 function CountedGetMem(ASize: PtrUInt): Pointer;
@@ -187,7 +210,6 @@ end;
 procedure Arm;
 begin
   Remaining := RefuseAt;
-  Raising := False;
   Armed := True;
   GCVerify := False;
 end;
@@ -226,12 +248,13 @@ begin
 end;
 
 { what Source gives, '<out of memory>' when the run ended so, or the error it threw }
-function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
+function RunOf(const AEngine: TGocciaEngine; const ASource: UnicodeString; const AFileName: UnicodeString = '/case.js'): UnicodeString;
 var
   R: TGocciaRunResult;
 begin
   try
-    R := AEngine.Run('/case.js', ASource);
+    R := AEngine.Run(AFileName, ASource);
+    Disarm;
     if R.Ok then Result := R.ResultText
     else Result := '<' + R.ErrorMessage + '>';
   except
@@ -351,6 +374,51 @@ begin
     ' in major ones');
 end;
 
+{ refuses each allocation of a compile and its run in turn, in an engine that ran the script before: what the parser and
+  the compiler had built by then is not freed twice, and the same engine compiles the same script right after }
+procedure CheckCompile;
+const
+  TURNS_OF_ONE_ENGINE = 50;
+  EXPECTED = '16,7';
+var
+  Engine: TGocciaEngine;
+  Got, Turn: UnicodeString;
+  Turns: Integer;
+begin
+  RefuseAt := 1;
+  Turns := 0;
+  Engine := nil;
+  try
+    repeat
+      Turn := 'a script being compiled, allocation ' + IntToStr(RefuseAt) + ' refused: ';
+      if Lasting then Turn := 'a script being compiled, allocations from ' + IntToStr(RefuseAt) + ' on refused: ';
+      if Turns mod TURNS_OF_ONE_ENGINE = 0 then
+      begin
+        FreeAndNil(Engine);
+        Engine := NewEngine;
+        Got := RunOf(Engine, COMPILED, '/case.ts');
+        if Got <> EXPECTED then Fail('a script being compiled: ' + Got);
+      end;
+      Refused := False;
+      Arm;
+      Got := RunOf(Engine, COMPILED, '/case.ts');
+      if (Got <> EXPECTED) and not (Refused and (Got = '<out of memory>')) then Fail(Turn + Got);
+      if not Refused then Break;
+      Inc(Turns);
+      Got := RunOf(Engine, COMPILED, '/case.ts');
+      if Got <> EXPECTED then Fail(Turn + 'the next run: ' + Got);
+      if Failures > 5 then Exit;
+      Inc(RefuseAt);
+    until False;
+  finally
+    Engine.Free;
+  end;
+  if Turns = 0 then Fail('a script being compiled: nothing was refused');
+  Write('a script being compiled');
+  if Lasting then Write(', a shortage that lasts');
+  WriteLn(': ', Turns, ' refusals');
+end;
+
 procedure ArmHost(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
   const AArgs: array of TGocciaHandle; var ARes: TGocciaHandle);
 begin
@@ -442,16 +510,16 @@ begin
   NewManager.AllocMem := @CountedAllocMem;
   NewManager.ReallocMem := @CountedReallocMem;
   SetMemoryManager(NewManager);
-  RaiseProc := @Raised;
   for Mode := False to True do
   begin
     Lasting := Mode;
     for I := Low(CASES) to High(CASES) do
       if (ParamStr(1) = '') or (IntToStr(I) = ParamStr(1)) then CheckCase(CASES[I]);
+    if (ParamStr(1) = '') or (ParamStr(1) = IntToStr(Length(CASES))) then CheckCompile;
   end;
   Lasting := False;
-  if (ParamStr(1) = '') or (ParamStr(1) = IntToStr(Length(CASES))) then CheckWaitingEngine;
-  if Collections = 0 then Fail('no collection was refused memory');
+  if (ParamStr(1) = '') or (ParamStr(1) = IntToStr(Length(CASES) + 1)) then CheckWaitingEngine;
+  if (Collections = 0) and (ParamStr(1) <> IntToStr(Length(CASES))) then Fail('no collection was refused memory');
   if Failures > 0 then
   begin
     WriteLn(Failures, ' checks failed');
