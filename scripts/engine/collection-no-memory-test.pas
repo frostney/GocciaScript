@@ -9,9 +9,9 @@ program CollectionNoMemoryTest;
   to objects, whose clean-up runs once and only for the objects that are gone. Then the same with a shortage that lasts:
   all that is asked for from the refused allocation to the end of the run is refused, and so is all that a collection
   of the next run asks for. The raise of EOutOfMemory is refused its memory too then, and raises it all the same
-  (#4103). Every other refusal of the first kind has such a next run too. After these cases the same script is compiled
-  and run again and again, each time with the next allocation refused. The last case has two engines under one memory
-  limit: the inner one collects the outer one, which waits.
+  (#4103). Every other refusal of the first kind has such a next run too. Then a case compiles and runs one script
+  (COMPILED) again and again, each time with the next allocation refused, once for either kind of shortage. The last
+  case has two engines under one memory limit: the inner one collects the outer one, which waits.
 
   GOCCIA_NURSERY_KB=64 makes the collections many and the test short; GOCCIA_GC_VERIFY=1 checks the heap after each.
   A number as the argument runs that case alone.
@@ -103,7 +103,9 @@ const
      Check: 'heads.every((h) => map.get(map.get(map.get(h)))?.i === h.i)')
   );
 
-  { a little of everything the parser and the compiler read, which ask for memory in far more places than a collection }
+  { a little of everything the parser and the compiler read, which ask for memory in far more places than a collection.
+    Its TypeScript makes the engine compile the whole script at once: scripts/engine/setup-no-memory-test.pas has functions
+    that are compiled at their first call }
   COMPILED: UnicodeString =
     '(function () {'#10 +
     'const o = { a: 1, "b": 2, 3: 4, [`c${1}`]: 5, get d() { return 6; }, set d(v) { this.a = v; }, e(x = 1, ...r) { return x + r.length; },'#10 +
@@ -125,7 +127,7 @@ const
     'function typed<T>(x: T, y?: number): T { return x as T; } typed<number>(1); new A<string>(1);'#10 +
     'enum E { P, Q = 5 } namespace N { export const z = 1; } type U = string | number; interface I { a: number }'#10 +
     'function sloppy(a, b) { arguments[0] = 2; return a + b; } if (sloppy(1, 2) === 4) debugger; label: { break label; }'#10 +
-    'return new B().n() + E.Q; })()';
+    'return [n, new B().n() + E.Q].join(); })()';
 
   OBJECTS = 60;
   SHARED_LIMIT = 64 * 1024 * 1024;
@@ -252,6 +254,7 @@ var
 begin
   try
     R := AEngine.Run(AFileName, ASource);
+    Disarm;
     if R.Ok then Result := R.ResultText
     else Result := '<' + R.ErrorMessage + '>';
   except
@@ -371,11 +374,12 @@ begin
     ' in major ones');
 end;
 
-{ refuses each allocation of a compile and its run in turn: what the parser and the compiler had built by then is
-  freed once, and the same engine compiles the same script right after }
+{ refuses each allocation of a compile and its run in turn, in an engine that ran the script before: what the parser and
+  the compiler had built by then is not freed twice, and the same engine compiles the same script right after }
 procedure CheckCompile;
 const
   TURNS_OF_ONE_ENGINE = 50;
+  EXPECTED = '16,7';
 var
   Engine: TGocciaEngine;
   Got, Turn: UnicodeString;
@@ -393,16 +397,16 @@ begin
         FreeAndNil(Engine);
         Engine := NewEngine;
         Got := RunOf(Engine, COMPILED, '/case.ts');
-        if Got <> '7' then Fail('a script being compiled: ' + Got);
+        if Got <> EXPECTED then Fail('a script being compiled: ' + Got);
       end;
       Refused := False;
       Arm;
       Got := RunOf(Engine, COMPILED, '/case.ts');
-      if (Got <> '7') and not (Refused and (Got = '<out of memory>')) then Fail(Turn + Got);
+      if (Got <> EXPECTED) and not (Refused and (Got = '<out of memory>')) then Fail(Turn + Got);
       if not Refused then Break;
       Inc(Turns);
       Got := RunOf(Engine, COMPILED, '/case.ts');
-      if Got <> '7' then Fail(Turn + 'the next run: ' + Got);
+      if Got <> EXPECTED then Fail(Turn + 'the next run: ' + Got);
       if Failures > 5 then Exit;
       Inc(RefuseAt);
     until False;

@@ -164,8 +164,9 @@ var
   LimitRefusals: Int64;
   { the thread whose allocations count: an engine's timer thread allocates too }
   TestThread: TThreadID;
-  RefuseAt: Integer;
-  Remaining: Int64;
+  Remaining, RefuseAt: Integer;
+  { the next allocation is the record of an exception of the host's, and does not count }
+  HostRaises: Boolean;
   OldManager, NewManager: TMemoryManager;
   Failures: Integer = 0;
   { a refused run may finish (MayFinish), and how many of a case's did }
@@ -283,11 +284,13 @@ begin
 end;
 
 { AStep with the allocation at RefuseAt refused, and then also one of those after it until the run ends: each of them
-  in turn, or the first AEach, the last AEach and some between }
+  in turn, or the first AEach, the last AEach and some between. The raise of the first refusal asks for its record and
+  its stack frames before those }
 procedure RefuseASecond(AEach: Integer; AStep: TStep);
 var
   Count: Integer;
 begin
+  Inc(AEach, 2);
   SecondAt := High(Integer);
   OnNewThread(AStep);
   Count := Followed;
@@ -353,13 +356,18 @@ begin
   WriteLn;
 end;
 
-{ an allocation of any kind: refused when its turn has come, one that the run-time library makes to raise an exception
-  too, which raises it all the same (#4103) }
+{ an allocation of any kind: refused when its turn has come. One that the run-time library makes to raise an exception
+  counts too (#4103): refused it, EOutOfMemory arrives instead, as it does for an exception of the engine's }
 procedure MeetAllocation;
 var
   E: EOutOfMemory;
 begin
   if not Armed or (GetCurrentThreadId <> TestThread) then Exit;
+  if HostRaises then
+  begin
+    HostRaises := False;
+    Exit;
+  end;
   if LimitFirst and not Refused and ((MemoryRefusalCount > LimitRefusals) or (LimitAbortKind <> 0)) then
   begin
     Refused := True;
@@ -407,6 +415,7 @@ function ArmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   Remaining := RefuseAt;
   LimitRefusals := MemoryRefusalCount;
+  HostRaises := False;
   Armed := True;
   Res := VUndefined;
   Result := True;
@@ -423,6 +432,7 @@ end;
 procedure ArmNow;
 begin
   Remaining := RefuseAt;
+  HostRaises := False;
   Armed := True;
 end;
 
@@ -826,12 +836,23 @@ var
   E: EAbort;
 begin
   E := EAbort.Create(THE_HOSTS_OWN);
-  { the allocation after this is the record of E, which asks for no list of stack frames. It does not count: an exception
-    raised for it here takes the place of E, where System's heap raises none }
+  { the allocation after this is the record of E, which asks for no list of stack frames. Refused, it would put the
+    EOutOfMemory of this test in E's place, where System's heap raises none and the run-time library has a record set
+    aside }
   RaiseMaxFrameCount := 0;
   ArmNow;
-  Inc(Remaining);
+  HostRaises := True;
   raise E;
+end;
+
+var
+  ModulesLeave: procedure;
+
+{ (HostExceptionLeaves) the engine, which kept the host's exception, raises it again once this returns }
+procedure RaisesAgain;
+begin
+  ModulesLeave;
+  HostRaises := True;
 end;
 
 { catches(f): calls f, and handles that exception }
@@ -1388,6 +1409,8 @@ end;
 
 begin
   JitOn := GetEnvironmentVariable('GOCCIA_JIT') <> '0';
+  ModulesLeave := HostExceptionLeaves;
+  HostExceptionLeaves := @RaisesAgain;
   GetMemoryManager(OldManager);
   NewManager := OldManager;
   NewManager.GetMem := @CountedGetMem;
